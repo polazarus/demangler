@@ -300,7 +300,13 @@ impl Demangler {
             decoration,
         } = detection;
         let result = match parsed {
-            Some(parsed) => self.dispatch_parsed(parsed, parse_symbol, allow_rust_fallback)?,
+            // Detection parsed the symbol with both linker suffixes stripped.
+            Some(parsed) => self
+                .dispatch_parsed(parsed, parse_symbol, allow_rust_fallback)?
+                .with_linker_split(crate::scheme::split_linker_suffixes(
+                    symbol,
+                    crate::scheme::SuffixRule::Both,
+                )),
             None => self.dispatch_bytes(scheme, symbol, allow_rust_fallback)?,
         };
         #[cfg(feature = "coff")]
@@ -517,7 +523,24 @@ impl Demangler {
     /// backend did not produce is [`Error::Parse`]. The detected path
     /// (`allow_rust_fallback`) keeps the historical C++ to Rust fallback: when
     /// a C++ candidate fails, the same bytes are parsed as a rustc symbol and
-    /// reported with the precise encoding that parsed.
+    /// reported with the precise encoding that parsed. The linker suffixes the
+    /// scheme ignores are stripped first and reported on the result.
+    pub(crate) fn dispatch_bytes<'a>(
+        &self,
+        scheme: Scheme,
+        symbol: &'a [u8],
+        allow_rust_fallback: bool,
+    ) -> Result<Demangled<'a>, Error> {
+        let split = crate::scheme::split_linker_suffixes(
+            symbol,
+            crate::scheme::SuffixRule::for_scheme(scheme),
+        );
+        self.dispatch_stripped(scheme, split.symbol, allow_rust_fallback)
+            .map(|result| result.with_linker_split(split))
+    }
+
+    /// Dispatch a symbol whose linker suffixes [`Self::dispatch_bytes`]
+    /// stripped by the scheme's [`SuffixRule`](crate::scheme::SuffixRule).
     #[expect(
         clippy::too_many_lines,
         reason = "one arm per scheme the dispatch routes"
@@ -541,12 +564,13 @@ impl Demangler {
         )),
         expect(clippy::unused_self, reason = "no parsing backend is compiled")
     )]
-    pub(crate) fn dispatch_bytes<'a>(
+    fn dispatch_stripped<'a>(
         &self,
         scheme: Scheme,
-        symbol: &'a [u8],
+        stripped: &'a [u8],
         allow_rust_fallback: bool,
     ) -> Result<Demangled<'a>, Error> {
+        let symbol = stripped;
         #[cfg(not(all(
             feature = "rust",
             any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2")
@@ -559,7 +583,6 @@ impl Demangler {
             ),
             #[cfg(feature = "rust")]
             Scheme::RustLegacy | Scheme::RustV0 => {
-                let stripped = crate::scheme::strip_decorations_bytes(symbol);
                 match crate::rust::parse_bytes_with_budget(stripped, self.effective_budget(scheme))
                 {
                     Ok(parsed)
@@ -578,12 +601,6 @@ impl Demangler {
             | Scheme::CppArm
             | Scheme::CppEdg
             | Scheme::CppHp => {
-                let stripped = crate::scheme::strip_thin_lto_bytes(symbol);
-                let stripped = if stripped.starts_with(b"?") || stripped.starts_with(b".?") {
-                    stripped
-                } else {
-                    crate::scheme::strip_version_suffix_bytes(stripped)
-                };
                 let cpp_error = match crate::cpp::parse_bytes_with_budget(
                     stripped,
                     self.effective_budget(scheme),
@@ -616,7 +633,6 @@ impl Demangler {
             }
             #[cfg(feature = "swift")]
             Scheme::SwiftStable | Scheme::SwiftLegacy => {
-                let stripped = crate::scheme::strip_thin_lto_bytes(symbol);
                 match crate::swift::parse_bytes_with_budget(stripped, self.effective_budget(scheme))
                 {
                     Ok(parsed)
@@ -634,15 +650,12 @@ impl Demangler {
                 .map(|parsed| Demangled::go(scheme, parsed))
                 .map_err(|error| parse_error(scheme, error)),
             #[cfg(feature = "kotlin-native")]
-            Scheme::KotlinNative => {
-                let stripped = crate::scheme::strip_thin_lto_bytes(symbol);
-                crate::kotlin_native::parse_bytes_with_budget(
-                    stripped,
-                    self.effective_budget(scheme),
-                )
-                .map(|parsed| Demangled::kotlin_native(scheme, parsed))
-                .map_err(|error| parse_error(scheme, error))
-            }
+            Scheme::KotlinNative => crate::kotlin_native::parse_bytes_with_budget(
+                stripped,
+                self.effective_budget(scheme),
+            )
+            .map(|parsed| Demangled::kotlin_native(scheme, parsed))
+            .map_err(|error| parse_error(scheme, error)),
             #[cfg(feature = "d")]
             Scheme::D => {
                 let parsed =
@@ -656,7 +669,6 @@ impl Demangler {
             }
             #[cfg(feature = "jni")]
             Scheme::Jni => {
-                let stripped = crate::scheme::strip_decorations_bytes(symbol);
                 crate::jni::parse_bytes_with_budget(stripped, self.effective_budget(scheme))
                     .map(|parsed| Demangled::jni(scheme, parsed))
                     .map_err(|error| parse_error(scheme, error))
@@ -687,11 +699,6 @@ impl Demangler {
             }
             #[cfg(feature = "objc")]
             Scheme::ObjC => {
-                let stripped = crate::scheme::strip_decorations_bytes(symbol);
-                let stripped = stripped
-                    .iter()
-                    .position(|byte| *byte == b'@')
-                    .map_or(stripped, |index| &stripped[..index]);
                 crate::objc::parse_bytes_with_budget(stripped, self.effective_budget(scheme))
                     .map(|parsed| Demangled::objc(scheme, parsed))
                     .map_err(|error| parse_error(scheme, error))
