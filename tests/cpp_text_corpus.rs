@@ -13,7 +13,9 @@
 //!
 //! `error` must stay empty: the corpus is fully covered. The one documented
 //! exception is [`BARE_TYPE_MANGLINGS`], which lists corpus entries that are
-//! not symbol names at all. The floors below record the measured coverage.
+//! not symbol names at all. [`THIN_LTO_DIVERGENCES`] lists the rows whose
+//! expected text differs from this crate's documented output on purpose; they
+//! count as exact against that output. The floors below record the measured coverage.
 //! Raise `MIN_EXACT` when coverage improves; never lower it. Setting
 //! `CPP_TEXT_MISMATCHES` in the environment dumps the mismatches, the printer
 //! refusals and the parse rejections (with the failing byte offset) to
@@ -48,6 +50,17 @@ const MAX_PRINT_FAILURES: usize = 0;
 /// still rejected as [`ParseErrorKind::NotThisScheme`], and that nothing else
 /// fails, so the exclusion cannot silently grow to cover new rejections.
 const BARE_TYPE_MANGLINGS: &[&str] = &["i", "PKFvRiE", "PVFvRmOE", "PFvRmOE"];
+
+/// Corpus rows whose expected text keeps a ThinLTO `.llvm.<hex>` ending.
+///
+/// LLVM prints that ending as a `(.llvm.<hex>)` clone suffix. This crate
+/// treats it as a linker suffix, as every backend and `Demangler` do, so
+/// [`cpp::parse`] strips it first. Each entry is the mangled name and this
+/// crate's output; the harness asserts that each is still in the corpus.
+const THIN_LTO_DIVERGENCES: &[(&str, &str)] = &[(
+    "__alloc_token__Znwm.llvm.1234",
+    "operator new(unsigned long) (.alloc_token)",
+)];
 
 #[test]
 fn itanium_text_corpus() {
@@ -104,7 +117,8 @@ fn itanium_text_corpus() {
             }
             continue;
         }
-        if printed == *expected {
+        let expected = expected_text(mangled, expected);
+        if printed == expected {
             exact += 1;
             continue;
         }
@@ -135,6 +149,7 @@ fn itanium_text_corpus() {
         BARE_TYPE_MANGLINGS.len(),
         "a documented exclusion is missing from the corpus"
     );
+    assert_divergences_listed(&pairs);
     assert_eq!(error, 0, "undocumented parse failures: {parse_failures:?}");
     assert!(
         exact >= MIN_EXACT,
@@ -155,6 +170,26 @@ fn itanium_text_corpus() {
 /// The file is C++ source: pairs may span lines, adjacent string literals are
 /// concatenated, and `//` comments may appear between tokens. This mirrors the
 /// parser in `tests/cpp_corpus.rs`.
+/// The text `mangled` must print: the corpus text, or this crate's output for
+/// a [`THIN_LTO_DIVERGENCES`] row.
+fn expected_text<'a>(mangled: &str, expected: &'a str) -> &'a str {
+    THIN_LTO_DIVERGENCES
+        .iter()
+        .find(|(name, _)| *name == mangled)
+        .map_or(expected, |(_, ours)| ours)
+}
+
+/// Every [`THIN_LTO_DIVERGENCES`] row is still in the corpus, so the list
+/// cannot outlive the rows it documents.
+fn assert_divergences_listed(pairs: &[(String, String)]) {
+    for (name, _) in THIN_LTO_DIVERGENCES {
+        assert!(
+            pairs.iter().any(|(mangled, _)| mangled == name),
+            "documented divergence {name} is missing from the corpus"
+        );
+    }
+}
+
 fn parse_corpus(source: &str) -> Result<Vec<(String, String)>, String> {
     let bytes = source.as_bytes();
     let mut pos = 0_usize;

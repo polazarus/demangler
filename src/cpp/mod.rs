@@ -620,9 +620,10 @@ pub(crate) fn is_alloc_token_bytes(symbol: &[u8]) -> bool {
 /// template parameter with no argument is
 /// [`Invalid`](crate::ParseErrorKind::Invalid): every returned tree prints.
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, ParseError> {
-    // A GNU `@`/`@@` symbol version is a linker suffix outside Microsoft
-    // names, where `@` is grammar. A ThinLTO `.llvm.<hex>` ending is kept: the
-    // Itanium printer renders it as a clone suffix, as LLVM does.
+    // Strip the linker suffixes `Demangler` strips: a ThinLTO `.llvm.<hex>`
+    // ending, then a GNU `@`/`@@` symbol version outside Microsoft names,
+    // where `@` is grammar.
+    let symbol = crate::scheme::strip_thin_lto_bytes(symbol);
     let symbol = if symbol.starts_with(b"?") || symbol.starts_with(b".?") {
         symbol
     } else {

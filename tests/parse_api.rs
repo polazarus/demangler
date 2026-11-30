@@ -83,16 +83,20 @@ fn cpp_trees_always_print() {
     assert_eq!(ast.to_string(), "void f<int>(int)");
 }
 
-/// Linker suffixes the demangler strips are stripped by the backends too,
-/// except the ThinLTO ending, which the Itanium printer renders as LLVM does.
+/// Linker suffixes the demangler strips are stripped by the backends too.
 #[test]
 fn linker_suffixes_match_the_demangler() {
     let cpp = demangler::cpp::parse(b"_Z3foov@@GLIBC_2.2", Budget::default()).unwrap();
     assert_eq!(cpp.to_string(), "foo()");
     let swift = demangler::swift::parse(b"$s4main3fooyySiF.llvm.12AB", Budget::default()).unwrap();
     assert_eq!(swift.to_string(), "main.foo(Swift.Int) -> ()");
-    let clone = demangler::cpp::parse(b"_Z3foov.llvm.1234", Budget::default()).unwrap();
-    assert_eq!(clone.to_string(), "foo() (.llvm.1234)");
+    let thin_lto = demangler::cpp::parse(b"_Z3foov.llvm.1234", Budget::default()).unwrap();
+    assert_eq!(thin_lto.to_string(), "foo()");
+    let both = demangler::cpp::parse(b"_Z3foov.llvm.9D1C9369@@16", Budget::default()).unwrap();
+    assert_eq!(both.to_string(), "foo()");
+    // Other clone suffixes are mangling and still print.
+    let clone = demangler::cpp::parse(b"_Z3foov.constprop.0", Budget::default()).unwrap();
+    assert_eq!(clone.to_string(), "foo() (.constprop.0)");
 }
 
 /// Every predicate takes raw bytes.
