@@ -37,6 +37,8 @@ pub struct Demangled<'a> {
     text: Text<'a>,
     #[cfg(feature = "coff")]
     coff_decoration: Option<crate::coff::Decoration<'a>>,
+    thin_lto_suffix: Option<&'a [u8]>,
+    version_suffix: Option<&'a [u8]>,
 }
 
 /// Backing text representation, chosen per backend.
@@ -101,6 +103,8 @@ impl<'a> Demangled<'a> {
             text,
             #[cfg(feature = "coff")]
             coff_decoration: None,
+            thin_lto_suffix: None,
+            version_suffix: None,
         }
     }
 
@@ -229,6 +233,35 @@ impl<'a> Demangled<'a> {
         decoration: crate::coff::Decoration<'a>,
     ) -> Self {
         self.coff_decoration = Some(decoration);
+        self
+    }
+
+    /// The ThinLTO `.llvm.<hex>` ending stripped before demangling, such as
+    /// `.llvm.9D1C9369`.
+    ///
+    /// LLVM's ThinLTO appends it to promoted local symbols. It is a linker
+    /// suffix, not mangling, so it is not part of the demangled text. A
+    /// version written after it (`.llvm.<hex>@@V`) is reported by
+    /// [`Self::version_suffix`] instead.
+    #[must_use]
+    pub const fn thin_lto_suffix(&self) -> Option<&'a [u8]> {
+        self.thin_lto_suffix
+    }
+
+    /// The GNU symbol version stripped before demangling, from its first `@`,
+    /// such as `@GLIBC_2.2` or `@@16`.
+    ///
+    /// Microsoft C++ names keep their `@`s, which are grammar, and Go names
+    /// keep every byte. The suffix is not part of the demangled text.
+    #[must_use]
+    pub const fn version_suffix(&self) -> Option<&'a [u8]> {
+        self.version_suffix
+    }
+
+    /// Record the linker suffixes stripped before the backend parsed.
+    pub(crate) const fn with_linker_split(mut self, split: crate::scheme::LinkerSplit<'a>) -> Self {
+        self.thin_lto_suffix = split.thin_lto;
+        self.version_suffix = split.version;
         self
     }
 

@@ -75,8 +75,12 @@ Java/JNI group is `Java`.
 
 `Scheme::detect` and `Scheme::detect_bytes` return a precise scheme. Linker
 decorations are removed before detection: COFF decorations are peeled first,
-then a ThinLTO `.llvm.<hex>` suffix and a GNU `@`/`@@` version suffix. Detection
-then runs in three stages, prefix tests first:
+then a ThinLTO `.llvm.<hex>` suffix and a GNU `@`/`@@` version suffix. A
+`Demangled` reports the suffixes stripped from it through
+`Demangled::thin_lto_suffix()` and `Demangled::version_suffix()`. Microsoft C++
+names keep their `@`s, Swift and Kotlin/Native strip only the ThinLTO suffix,
+and Go and plain names keep every byte. Detection then runs in three stages,
+prefix tests first:
 
 1. **Unambiguous prefixes** — Rust v0 `_R`, Rust legacy `_ZN` with the trailing
    `17h<hex>` hash, C++ Itanium `_Z`/`__Z`, MSVC `?` and Swift stable

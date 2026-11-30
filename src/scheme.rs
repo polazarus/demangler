@@ -405,6 +405,92 @@ impl SchemeSet {
     }
 }
 
+/// Which linker suffixes a scheme's parser ignores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SuffixRule {
+    /// Nothing is stripped: plain text and Go names keep every byte.
+    Keep,
+    /// Only a ThinLTO `.llvm.<hex>` ending (with any version inside it).
+    ThinLto,
+    /// A ThinLTO ending, then a GNU `@`/`@@` symbol version.
+    Both,
+    /// As [`Self::Both`], except that a Microsoft name keeps its `@`s.
+    Cpp,
+    /// As [`Self::Both`], then everything from the first remaining `@`.
+    ObjC,
+}
+
+impl SuffixRule {
+    /// The rule [`crate::Demangler`] applies before dispatching to `scheme`.
+    pub const fn for_scheme(scheme: Scheme) -> Self {
+        match scheme {
+            Scheme::CppItanium
+            | Scheme::CppMsvc
+            | Scheme::CppGnuV2
+            | Scheme::CppArm
+            | Scheme::CppEdg
+            | Scheme::CppHp => Self::Cpp,
+            Scheme::SwiftStable | Scheme::SwiftLegacy | Scheme::KotlinNative => Self::ThinLto,
+            Scheme::ObjC => Self::ObjC,
+            Scheme::C | Scheme::Unknown | Scheme::Go => Self::Keep,
+            _ => Self::Both,
+        }
+    }
+}
+
+/// A symbol split into the bytes a parser reads and the linker suffixes
+/// stripped from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkerSplit<'a> {
+    /// The symbol without its linker suffixes.
+    pub symbol: &'a [u8],
+    /// The ThinLTO ending, `.llvm.<hex>`.
+    pub thin_lto: Option<&'a [u8]>,
+    /// The symbol version, starting at its first `@`.
+    pub version: Option<&'a [u8]>,
+}
+
+/// Split `name` into the bytes its parser reads and the suffixes `rule`
+/// strips.
+///
+/// A version written after the ThinLTO ending (`.llvm.<hex>@@V`) is reported
+/// as the version, as is one written before it. A name with both (a
+/// malformed `@A.llvm.<hex>@B`) reports the first.
+pub fn split_linker_suffixes<'a>(name: &'a [u8], rule: SuffixRule) -> LinkerSplit<'a> {
+    let non_empty = |bytes: &'a [u8]| (!bytes.is_empty()).then_some(bytes);
+    if rule == SuffixRule::Keep {
+        return LinkerSplit {
+            symbol: name,
+            thin_lto: None,
+            version: None,
+        };
+    }
+    let symbol = strip_thin_lto_bytes(name);
+    let tail = name.get(symbol.len()..).unwrap_or_default();
+    let (thin_lto, version_after) = tail
+        .iter()
+        .position(|byte| *byte == b'@')
+        .map_or((tail, &[][..]), |at| tail.split_at(at));
+    let versioned = match rule {
+        SuffixRule::Keep | SuffixRule::ThinLto => symbol,
+        SuffixRule::Cpp if symbol.starts_with(b"?") || symbol.starts_with(b".?") => symbol,
+        SuffixRule::Cpp | SuffixRule::Both => strip_version_suffix_bytes(symbol),
+        SuffixRule::ObjC => {
+            let stripped = strip_version_suffix_bytes(symbol);
+            stripped
+                .iter()
+                .position(|byte| *byte == b'@')
+                .map_or(stripped, |at| stripped.get(..at).unwrap_or(stripped))
+        }
+    };
+    let version_before = symbol.get(versioned.len()..).unwrap_or_default();
+    LinkerSplit {
+        symbol: versioned,
+        thin_lto: non_empty(thin_lto),
+        version: non_empty(version_before).or_else(|| non_empty(version_after)),
+    }
+}
+
 /// Strip a trailing `.llvm.<hex>` ThinLTO suffix from a byte string.
 pub fn strip_thin_lto_bytes(name: &[u8]) -> &[u8] {
     const LLVM: &[u8] = b".llvm.";

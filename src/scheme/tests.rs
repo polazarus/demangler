@@ -293,3 +293,49 @@ fn language_displays_its_name() {
     assert_eq!(Language::KotlinNative.to_string(), "Kotlin/Native");
     assert_eq!(Language::Cpp.to_string(), Language::Cpp.as_str());
 }
+
+#[test]
+fn splits_linker_suffixes_by_rule() {
+    let split = |name: &'static [u8], rule| {
+        let split = split_linker_suffixes(name, rule);
+        (split.symbol, split.thin_lto, split.version)
+    };
+    let name: &[u8] = b"_Z3foov.llvm.9D1C9369@@16";
+    assert_eq!(
+        split(name, SuffixRule::Both),
+        (
+            &b"_Z3foov"[..],
+            Some(&b".llvm.9D1C9369"[..]),
+            Some(&b"@@16"[..])
+        )
+    );
+    // The ThinLTO rule strips a version inside the ending, and reports it.
+    assert_eq!(
+        split(name, SuffixRule::ThinLto),
+        split(name, SuffixRule::Both)
+    );
+    assert_eq!(split(name, SuffixRule::Keep), (name, None, None));
+    assert_eq!(
+        split(b"_Z3foov@V.llvm.12", SuffixRule::Both),
+        (&b"_Z3foov"[..], Some(&b".llvm.12"[..]), Some(&b"@V"[..]))
+    );
+    assert_eq!(
+        split(b"_Z3foov@V.llvm.12", SuffixRule::ThinLto),
+        (&b"_Z3foov@V"[..], Some(&b".llvm.12"[..]), None)
+    );
+    // Microsoft names keep their `@`s; other C++ names do not.
+    assert_eq!(
+        split(b"?foo@@YAXXZ.llvm.12", SuffixRule::Cpp),
+        (&b"?foo@@YAXXZ"[..], Some(&b".llvm.12"[..]), None)
+    );
+    assert_eq!(
+        split(b"_Z3foov@@GLIBCXX_3.4", SuffixRule::Cpp),
+        (&b"_Z3foov"[..], None, Some(&b"@@GLIBCXX_3.4"[..]))
+    );
+    // Objective-C also cuts at an `@` the version stripper keeps.
+    assert_eq!(
+        split(b"Foo.@x", SuffixRule::ObjC),
+        (&b"Foo."[..], None, Some(&b"@x"[..]))
+    );
+    assert_eq!(split(b"main", SuffixRule::Both), (&b"main"[..], None, None));
+}
