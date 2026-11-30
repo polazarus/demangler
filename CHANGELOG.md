@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ThinLTO `.llvm.<hex>` ending and the GNU `@`/`@@` symbol version stripped
   before demangling.
 
+### Fixed
+
+- A ThinLTO `.llvm.<hex>` suffix followed by a named symbol version
+  (`.llvm.1234@@GLIBCXX_3.4`) is stripped before demangling; the ThinLTO
+  part was kept, and C++ printed it as a `(.llvm.<hex>)` clone suffix.
+
 ## [0.4.0] - 2026-11-30
 
 ### Added

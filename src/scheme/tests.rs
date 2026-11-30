@@ -227,6 +227,17 @@ fn strips_only_complete_linker_suffixes() {
         b"_Z3foov.llvm.lowercase"
     );
     assert_eq!(strip_thin_lto_bytes(b"_Z3foov.llvm."), b"_Z3foov.llvm.");
+    // A version after the suffix may hold any bytes.
+    assert_eq!(
+        strip_thin_lto_bytes(b"_Z3foov.llvm.12@@GLIBCXX_3.4"),
+        b"_Z3foov"
+    );
+    assert_eq!(strip_thin_lto_bytes(b"_Z3foov.llvm.12@\xff"), b"_Z3foov");
+    assert_eq!(strip_thin_lto_bytes(b"_Z3foov.llvm.@V"), b"_Z3foov.llvm.@V");
+    assert_eq!(
+        strip_thin_lto_bytes(b"_Z3foov.llvm.12x@V"),
+        b"_Z3foov.llvm.12x@V"
+    );
     assert_eq!(strip_thin_lto_bytes(b"_Z3foov"), b"_Z3foov");
 
     assert_eq!(strip_version_suffix_bytes(b"main@@GLIBC_2.2.5"), b"main");
@@ -332,6 +343,14 @@ fn splits_linker_suffixes_by_rule() {
     assert_eq!(
         split(b"Foo.@x", SuffixRule::ObjC),
         (&b"Foo."[..], None, Some(&b"@x"[..]))
+    );
+    assert_eq!(
+        split(b"_Z3foov.llvm.12@@GLIBCXX_3.4", SuffixRule::Both),
+        (
+            &b"_Z3foov"[..],
+            Some(".llvm.12"),
+            Some(&b"@@GLIBCXX_3.4"[..])
+        )
     );
     assert_eq!(split(b"main", SuffixRule::Both), (&b"main"[..], None, None));
 }

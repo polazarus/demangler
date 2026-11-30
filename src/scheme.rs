@@ -487,14 +487,18 @@ pub fn split_linker_suffixes<'a>(name: &'a [u8], rule: SuffixRule) -> LinkerSpli
     let version_before = symbol.get(versioned.len()..).unwrap_or_default();
     LinkerSplit {
         symbol: versioned,
-        // `strip_thin_lto_bytes` accepts only ASCII after `.llvm.`, so the
-        // conversion always succeeds.
+        // `strip_thin_lto_bytes` accepts only hex digits before the first
+        // `@`, so the conversion always succeeds.
         thin_lto: non_empty(thin_lto).and_then(|bytes| core::str::from_utf8(bytes).ok()),
         version: non_empty(version_before).or_else(|| non_empty(version_after)),
     }
 }
 
 /// Strip a trailing `.llvm.<hex>` ThinLTO suffix from a byte string.
+///
+/// The hex digits end at the string or at an `@`: a symbol version written
+/// after the suffix (`.llvm.<hex>@@V`) is stripped with it, whatever bytes it
+/// holds.
 pub fn strip_thin_lto_bytes(name: &[u8]) -> &[u8] {
     const LLVM: &[u8] = b".llvm.";
     let Some(index) = crate::parse::find(name, LLVM) else {
@@ -503,10 +507,14 @@ pub fn strip_thin_lto_bytes(name: &[u8]) -> &[u8] {
     let Some(candidate) = name.get(index + LLVM.len()..) else {
         return name;
     };
-    if !candidate.is_empty()
-        && candidate
+    let digits = candidate
+        .iter()
+        .position(|byte| *byte == b'@')
+        .map_or(candidate, |at| candidate.get(..at).unwrap_or(candidate));
+    if !digits.is_empty()
+        && digits
             .iter()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'A'..=b'F' | b'@'))
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'A'..=b'F'))
     {
         name.get(..index).unwrap_or(name)
     } else {
