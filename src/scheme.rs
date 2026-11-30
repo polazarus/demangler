@@ -445,7 +445,8 @@ pub struct LinkerSplit<'a> {
     /// The symbol without its linker suffixes.
     pub symbol: &'a [u8],
     /// The ThinLTO ending, `.llvm.<hex>`.
-    pub thin_lto: Option<&'a [u8]>,
+    /// ASCII by construction, so it is text.
+    pub thin_lto: Option<&'a str>,
     /// The symbol version, starting at its first `@`.
     pub version: Option<&'a [u8]>,
 }
@@ -486,7 +487,9 @@ pub fn split_linker_suffixes<'a>(name: &'a [u8], rule: SuffixRule) -> LinkerSpli
     let version_before = symbol.get(versioned.len()..).unwrap_or_default();
     LinkerSplit {
         symbol: versioned,
-        thin_lto: non_empty(thin_lto),
+        // `strip_thin_lto_bytes` accepts only ASCII after `.llvm.`, so the
+        // conversion always succeeds.
+        thin_lto: non_empty(thin_lto).and_then(|bytes| core::str::from_utf8(bytes).ok()),
         version: non_empty(version_before).or_else(|| non_empty(version_after)),
     }
 }

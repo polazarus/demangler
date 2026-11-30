@@ -37,7 +37,7 @@ pub struct Demangled<'a> {
     text: Text<'a>,
     #[cfg(feature = "coff")]
     coff_decoration: Option<crate::coff::Decoration<'a>>,
-    thin_lto_suffix: Option<&'a [u8]>,
+    thin_lto_suffix: Option<&'a str>,
     version_suffix: Option<&'a [u8]>,
 }
 
@@ -244,7 +244,7 @@ impl<'a> Demangled<'a> {
     /// version written after it (`.llvm.<hex>@@V`) is reported by
     /// [`Self::version_suffix`] instead.
     #[must_use]
-    pub const fn thin_lto_suffix(&self) -> Option<&'a [u8]> {
+    pub const fn thin_lto_suffix(&self) -> Option<&'a str> {
         self.thin_lto_suffix
     }
 
@@ -253,6 +253,10 @@ impl<'a> Demangled<'a> {
     ///
     /// Microsoft C++ names keep their `@`s, which are grammar, and Go names
     /// keep every byte. The suffix is not part of the demangled text.
+    ///
+    /// The version is every byte after the `@`, so it is reported as bytes. It
+    /// is valid UTF-8 whenever the input was: only the `_bytes` entry points
+    /// can report one that is not.
     #[must_use]
     pub const fn version_suffix(&self) -> Option<&'a [u8]> {
         self.version_suffix

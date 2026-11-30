@@ -10,7 +10,7 @@ fn split(symbol: &str) -> (String, Option<String>, Option<String>) {
     let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
     (
         demangled.to_string(),
-        demangled.thin_lto_suffix().map(text),
+        demangled.thin_lto_suffix().map(str::to_owned),
         demangled.version_suffix().map(text),
     )
 }
@@ -73,7 +73,7 @@ fn microsoft_names_keep_their_at_signs() {
     assert_eq!(demangled.version_suffix(), None);
     assert_eq!(demangled.thin_lto_suffix(), None);
     let demangled = Demangler::new().demangle("?foo@@YAXXZ.llvm.1234").unwrap();
-    assert_eq!(demangled.thin_lto_suffix(), Some(&b".llvm.1234"[..]));
+    assert_eq!(demangled.thin_lto_suffix(), Some(".llvm.1234"));
     assert_eq!(demangled.version_suffix(), None);
 }
 
@@ -133,7 +133,7 @@ fn forced_schemes_and_selections_report_suffixes() {
     let forced = Demangler::new()
         .demangle_with_scheme(demangler::Scheme::CppItanium, "_Z3foov.llvm.1234@@16")
         .unwrap();
-    assert_eq!(forced.thin_lto_suffix(), Some(&b".llvm.1234"[..]));
+    assert_eq!(forced.thin_lto_suffix(), Some(".llvm.1234"));
     assert_eq!(forced.version_suffix(), Some(&b"@@16"[..]));
     let selected = Demangler::new()
         .selection()
@@ -141,4 +141,15 @@ fn forced_schemes_and_selections_report_suffixes() {
         .demangle("_Z3foov@@16")
         .unwrap();
     assert_eq!(selected.version_suffix(), Some(&b"@@16"[..]));
+}
+
+#[cfg(feature = "cpp-itanium")]
+#[test]
+fn a_version_from_raw_bytes_need_not_be_utf8() {
+    let demangled = Demangler::new()
+        .demangle_bytes(b"_Z3foov@\xff.llvm.12")
+        .unwrap();
+    assert_eq!(demangled.to_string(), "foo()");
+    assert_eq!(demangled.thin_lto_suffix(), Some(".llvm.12"));
+    assert_eq!(demangled.version_suffix(), Some(&b"@\xff"[..]));
 }
