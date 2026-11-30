@@ -34,6 +34,9 @@ build time; tests may read it and must skip when the directory is absent.
 It is the closest thing to an official Itanium demangler conformance corpus.
 It includes compiler/runtime extensions such as `__alloc_token_` and
 pointer-authentication manglings, so it also pins pass-through behaviour.
+One row keeps a ThinLTO `.llvm.<hex>` ending, which LLVM prints as a clone
+suffix; `cpp::parse` strips it as a linker suffix, and
+`tests/cpp_text_corpus.rs` lists the row as a documented divergence.
 
 ### MSVC corpus
 
