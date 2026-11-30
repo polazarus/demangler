@@ -152,4 +152,19 @@ fn a_version_from_raw_bytes_need_not_be_utf8() {
     assert_eq!(demangled.to_string(), "foo()");
     assert_eq!(demangled.thin_lto_suffix(), Some(".llvm.12"));
     assert_eq!(demangled.version_suffix(), Some(&b"@\xff"[..]));
+    let after = Demangler::new()
+        .demangle_bytes(b"_Z3foov.llvm.12@\xff")
+        .unwrap();
+    assert_eq!(after.to_string(), "foo()");
+    assert_eq!(after.thin_lto_suffix(), Some(".llvm.12"));
+    assert_eq!(after.version_suffix(), Some(&b"@\xff"[..]));
+}
+
+#[cfg(feature = "cpp-itanium")]
+#[test]
+fn a_named_version_after_the_thin_lto_suffix_is_stripped() {
+    assert_eq!(
+        split("_Z3foov.llvm.1234@@GLIBCXX_3.4"),
+        owned("foo()", Some(".llvm.1234"), Some("@@GLIBCXX_3.4"))
+    );
 }
