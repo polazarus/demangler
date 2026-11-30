@@ -303,11 +303,7 @@ fn splits_linker_suffixes_by_rule() {
     let name: &[u8] = b"_Z3foov.llvm.9D1C9369@@16";
     assert_eq!(
         split(name, SuffixRule::Both),
-        (
-            &b"_Z3foov"[..],
-            Some(&b".llvm.9D1C9369"[..]),
-            Some(&b"@@16"[..])
-        )
+        (&b"_Z3foov"[..], Some(".llvm.9D1C9369"), Some(&b"@@16"[..]))
     );
     // The ThinLTO rule strips a version inside the ending, and reports it.
     assert_eq!(
@@ -317,16 +313,16 @@ fn splits_linker_suffixes_by_rule() {
     assert_eq!(split(name, SuffixRule::Keep), (name, None, None));
     assert_eq!(
         split(b"_Z3foov@V.llvm.12", SuffixRule::Both),
-        (&b"_Z3foov"[..], Some(&b".llvm.12"[..]), Some(&b"@V"[..]))
+        (&b"_Z3foov"[..], Some(".llvm.12"), Some(&b"@V"[..]))
     );
     assert_eq!(
         split(b"_Z3foov@V.llvm.12", SuffixRule::ThinLto),
-        (&b"_Z3foov@V"[..], Some(&b".llvm.12"[..]), None)
+        (&b"_Z3foov@V"[..], Some(".llvm.12"), None)
     );
     // Microsoft names keep their `@`s; other C++ names do not.
     assert_eq!(
         split(b"?foo@@YAXXZ.llvm.12", SuffixRule::Cpp),
-        (&b"?foo@@YAXXZ"[..], Some(&b".llvm.12"[..]), None)
+        (&b"?foo@@YAXXZ"[..], Some(".llvm.12"), None)
     );
     assert_eq!(
         split(b"_Z3foov@@GLIBCXX_3.4", SuffixRule::Cpp),
