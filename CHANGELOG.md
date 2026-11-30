@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-30
+
 ### Added
 
 - `rust::is_rust`, the Rust backend's predicate: a v0 `_R` prefix or a legacy
@@ -286,7 +288,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Runtime demangler dependencies and native FFI.
 - Unreleased deprecation aliases; use the named scheme entry points.
 
-[Unreleased]: https://github.com/polazarus/demangler/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/polazarus/demangler/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/polazarus/demangler/releases/tag/v0.4.0
 [0.3.1]: https://github.com/polazarus/demangler/releases/tag/v0.3.1
 [0.3.0]: https://github.com/polazarus/demangler/releases/tag/v0.3.0
 [0.2.1]: https://github.com/polazarus/demangler/releases/tag/v0.2.1
