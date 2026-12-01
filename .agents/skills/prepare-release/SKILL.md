@@ -255,6 +255,23 @@ hard stop. Do not infer approval from “prepare the release”.
 
 ## 6. Publish
 
+**Preferred: publish through the release workflow, not from a local shell.**
+This repository ships `.github/workflows/release.yml`, a manual
+`workflow_dispatch` that takes an existing `vX.Y.Z` tag plus a `publish`
+boolean. It re-checks the tag against `Cargo.toml`, runs the release gates on
+the tagged commit, publishes from the protected `release` environment and
+creates the GitHub release, so the crates.io token never leaves CI. Push `main`
+and the annotated tag first, then dispatch:
+
+```sh
+gh workflow run release.yml -f tag=vX.Y.Z -f publish=true
+```
+
+Use the manual path below only when the workflow cannot run (a first release,
+before Trusted Publishing exists) or the operator asks for it.
+
+### Manual fallback
+
 Authenticate once, without sharing the token:
 
 ```sh
@@ -277,7 +294,8 @@ crates.io rejects it.
 
 ## 7. GitHub Actions and trusted publishing
 
-A release workflow is appropriate, but **do not publish on every push**.
+A release workflow is appropriate, but **do not publish on every push**. This
+repository already follows the split below; keep it that way.
 
 Use two workflows:
 
