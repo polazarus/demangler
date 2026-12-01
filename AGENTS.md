@@ -91,6 +91,10 @@ behaviour lives in `docs/`; grammar provenance and corpora in `refs/`.
 
 ## Workflow
 
+Executable checklists live in `.agents/skills/`: `add-demangling-scheme` for a
+new backend or decoration, `prepare-release` for a version bump and publish.
+Read the matching skill before that work; this file keeps only the invariants.
+
 1. Read the surrounding code and match its patterns; keep changes focused.
 2. Plans go in `.plans/` (git-ignored); delete the file when the task is done.
 3. Verify:

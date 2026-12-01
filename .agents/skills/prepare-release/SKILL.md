@@ -144,7 +144,9 @@ cargo semver-checks check-release --baseline-version <last-version>
 2. Run `cargo check --all-features` so `Cargo.lock` records the package version.
 3. Update `CHANGELOG.md`:
    - rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`;
-   - add a fresh empty `## [Unreleased]` at the top;
+   - do not leave an empty `## [Unreleased]` (or its compare link) in the
+     release commit; the placeholder is added back by the first change after
+     the release;
    - keep entries short, imperative and user-facing;
    - call out breaking changes explicitly;
    - update the compare/release links.
