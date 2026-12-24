@@ -249,7 +249,13 @@ fn comparing_equal_shared_types_is_charged_to_work() {
     // Both templates spell the same graph, whose last parameter expands to
     // 8^8 references, so comparing them has to stop at the work budget.
     let pointers: String = (0..8)
-        .map(|slot| format!("P6AX{}@Z", slot.to_string().repeat(8)))
+        .flat_map(|slot| {
+            [
+                "P6AX".to_owned(),
+                slot.to_string().repeat(8),
+                "@Z".to_owned(),
+            ]
+        })
         .collect();
     let template = format!("V?$T@PAUA@@{pointers}@@");
     let symbol = format!("?f@@YAX{template}{template}@Z");
