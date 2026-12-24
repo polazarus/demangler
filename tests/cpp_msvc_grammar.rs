@@ -193,3 +193,15 @@ fn thread_safe_static_guards_parse() {
         );
     }
 }
+
+#[test]
+fn an_equal_parameter_type_takes_one_back_reference_slot() {
+    // The second `int *` equals the first, so slot 1 is `char *`.
+    let symbol = "?f@@YAXPAHPAHPAD1@Z";
+    let ast = cpp::parse(symbol.as_bytes(), demangler::Budget::default())
+        .unwrap_or_else(|error| panic!("{symbol}: {error}"));
+    assert_eq!(
+        ast.to_string(),
+        "void __cdecl f(int *, int *, char *, char *)"
+    );
+}

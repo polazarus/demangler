@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Speed up Microsoft C++ parsing by rendering each back-reference key once.
 - Speed up scheme detection by running each failed parse prefilter once when no
   budget is configured.
 

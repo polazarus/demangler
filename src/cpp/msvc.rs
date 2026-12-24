@@ -14,6 +14,7 @@
 //! [`Kind::Opaque`] nodes.
 
 use alloc::{borrow::Cow, rc::Rc, string::String, vec::Vec};
+use core::ops::Range;
 
 use crate::parse::{Cursor, State};
 
@@ -181,8 +182,8 @@ struct FuncClass {
 struct Parser<'a, 's> {
     input: Cursor<'a, 's>,
     bytes: &'a [u8],
-    names: Vec<NodeRef<'a>>,
-    types: Vec<NodeRef<'a>>,
+    names: BackrefTable<'a>,
+    types: BackrefTable<'a>,
     limits: ParseLimits,
     depth: u32,
     nodes: u32,
@@ -206,8 +207,8 @@ impl<'a, 's> Parser<'a, 's> {
         Ok(Self {
             input: Cursor::new(bytes, 0, state)?,
             bytes,
-            names: Vec::new(),
-            types: Vec::new(),
+            names: BackrefTable::default(),
+            types: BackrefTable::default(),
             limits,
             depth: 0,
             nodes: 0,
@@ -380,6 +381,7 @@ impl<'a, 's> Parser<'a, 's> {
     fn backref_name(&mut self) -> Result<NodeRef<'a>, ParseError> {
         let index = self.backref_index()?;
         self.names
+            .nodes
             .get(index)
             .cloned()
             .ok_or_else(|| self.error(ParseErrorKind::Invalid))
@@ -388,6 +390,7 @@ impl<'a, 's> Parser<'a, 's> {
     fn backref_type(&mut self) -> Result<NodeRef<'a>, ParseError> {
         let index = self.backref_index()?;
         self.types
+            .nodes
             .get(index)
             .cloned()
             .ok_or_else(|| self.error(ParseErrorKind::Invalid))
@@ -402,11 +405,15 @@ impl<'a, 's> Parser<'a, 's> {
     /// Names and types are numbered separately, so `types` selects the table.
     /// The ten slots are the format's digit back-references (`0`-`9`). The cap
     /// is tested before the dedup scan, and a repeated node is recognised by
-    /// pointer identity before the rendered-key comparison. Every rendered key
+    /// pointer identity before the rendered-key comparison. Every compared key
     /// charges its expanded node visits to the work budget, because a key
     /// renders a shared DAG node once per reference.
     fn memorize(&mut self, types: bool, node: NodeRef<'a>) -> Result<(), ParseError> {
-        let table = if types { &self.types } else { &self.names };
+        let table = if types {
+            &self.types.nodes
+        } else {
+            &self.names.nodes
+        };
         if table.len() >= MAX_BACKREFS || table.iter().any(|existing| Rc::ptr_eq(existing, &node)) {
             return Ok(());
         }
@@ -422,19 +429,11 @@ impl<'a, 's> Parser<'a, 's> {
         if self.work > self.work_limit {
             return Err(self.error(ParseErrorKind::Budget(BudgetKind::Work)));
         }
-        let table = if types {
-            &mut self.types
+        if types {
+            self.types.insert(node);
         } else {
-            &mut self.names
-        };
-        if let Some(key) = node_key(&node)
-            && table
-                .iter()
-                .any(|existing| node_key(existing).as_deref() == Some(key.as_str()))
-        {
-            return Ok(());
+            self.names.insert(node);
         }
-        table.push(node);
         Ok(())
     }
 
@@ -2648,64 +2647,137 @@ const fn rebased_hex(byte: u8) -> Option<u8> {
     }
 }
 
-/// A stable key for deduplicating memorized names: two names are equal when
-/// they render to the same text.
+/// One ten-slot back-reference table with the dedup key of every entry.
+///
+/// Keys are rendered once, when their node is memorized, and share one text
+/// buffer, so a lookup compares text instead of rendering the table again.
+#[derive(Default)]
+struct BackrefTable<'a> {
+    nodes: Vec<NodeRef<'a>>,
+    /// The key of each node as a range of `text`; `None` never matches.
+    keys: Vec<Option<Range<usize>>>,
+    text: String,
+}
+
+impl<'a> BackrefTable<'a> {
+    /// Append `node` unless an entry with the same key is present.
+    fn insert(&mut self, node: NodeRef<'a>) {
+        let start = self.text.len();
+        let key = if write_node_key(&node, &mut self.text) {
+            let (known, key) = self.text.split_at(start);
+            if self
+                .keys
+                .iter()
+                .flatten()
+                .any(|range| known.get(range.clone()) == Some(key))
+            {
+                self.text.truncate(start);
+                return;
+            }
+            Some(start..self.text.len())
+        } else {
+            self.text.truncate(start);
+            None
+        };
+        self.keys.push(key);
+        self.nodes.push(node);
+    }
+}
+
+/// Append a stable key for deduplicating memorized names to `out`: two names
+/// are equal when they render to the same text.
+///
+/// Returns `false` when the node has no key; `out` may then hold a partial key
+/// that the caller truncates.
 ///
 /// The caller bounds the recursion and charges the rendering: the node's
 /// print depth is checked against the printer's depth limit and its expanded
 /// visits are charged to the work budget before a key is built.
-fn node_key(node: &NodeRef<'_>) -> Option<String> {
-    Some(match node.kind() {
-        Kind::UnqualifiedName => node_key(&node.child(0)?)?,
+fn write_node_key(node: &NodeRef<'_>, out: &mut String) -> bool {
+    let child = |index: usize, out: &mut String| {
+        node.children()
+            .get(index)
+            .is_some_and(|child| write_node_key(child, out))
+    };
+    let text = node.text().unwrap_or("");
+    match node.kind() {
+        Kind::UnqualifiedName => child(0, out),
         Kind::NestedName => {
-            let prefix = node_key(&node.child(0)?)?;
-            let inner = node_key(&node.child(1)?)?;
-            alloc::format!("{prefix}::{inner}")
+            if !child(0, out) {
+                return false;
+            }
+            out.push_str("::");
+            child(1, out)
         }
         Kind::Name => {
-            let base = node_key(&node.child(0)?)?;
-            let args = node.child(1)?;
-            let mut rendered = String::new();
-            for child in args.children() {
-                rendered.push_str(&node_key(child).unwrap_or_default());
-                rendered.push(',');
+            if !child(0, out) {
+                return false;
             }
-            alloc::format!("{base}<{rendered}>")
+            let Some(args) = node.children().get(1) else {
+                return false;
+            };
+            out.push('<');
+            write_key_list(args.children(), out);
+            out.push('>');
+            true
         }
-        Kind::LocalName => alloc::format!("local:{}", node.text().unwrap_or("")),
-        Kind::TaggedType | Kind::QualifiedType => alloc::format!(
-            "{} {}",
-            node.text().unwrap_or(""),
-            node_key(&node.child(0)?)?
-        ),
-        Kind::PointerType => alloc::format!("*{}", node_key(&node.child(0)?)?),
+        Kind::LocalName => {
+            out.push_str("local:");
+            out.push_str(text);
+            true
+        }
+        Kind::TaggedType | Kind::QualifiedType => {
+            out.push_str(text);
+            out.push(' ');
+            child(0, out)
+        }
+        Kind::PointerType => {
+            out.push('*');
+            child(0, out)
+        }
         Kind::ReferenceType => {
-            alloc::format!("&{}", node_key(&node.child(0)?)?)
+            out.push('&');
+            child(0, out)
         }
         Kind::RvalueReferenceType => {
-            alloc::format!("&&{}", node_key(&node.child(0)?)?)
+            out.push_str("&&");
+            child(0, out)
         }
-        Kind::ArrayType => alloc::format!(
-            "[{}]{}",
-            node.text().unwrap_or(""),
-            node_key(&node.child(0)?)?
-        ),
+        Kind::ArrayType => {
+            out.push('[');
+            out.push_str(text);
+            out.push(']');
+            child(0, out)
+        }
         Kind::FunctionType => {
-            let mut rendered = String::from("fn(");
-            for child in node.children() {
-                rendered.push_str(&node_key(child).unwrap_or_default());
-                rendered.push(',');
-            }
-            rendered.push(')');
-            rendered
+            out.push_str("fn(");
+            write_key_list(node.children(), out);
+            out.push(')');
+            true
         }
-        Kind::MemberPointerType => alloc::format!(
-            "{}::*{}",
-            node_key(&node.child(0)?)?,
-            node_key(&node.child(1)?)?
-        ),
+        Kind::MemberPointerType => {
+            if !child(0, out) {
+                return false;
+            }
+            out.push_str("::*");
+            child(1, out)
+        }
         // Leaf names (identifiers, operators, substitutions, builtin types,
         // MD5 names) key on their own text.
-        _ => node.text()?.into(),
-    })
+        _ => {
+            out.push_str(text);
+            node.text().is_some()
+        }
+    }
+}
+
+/// Append the comma-terminated keys of `nodes`; one without a key is empty.
+fn write_key_list(nodes: &[NodeRef<'_>], out: &mut String) {
+    for node in nodes {
+        let start = out.len();
+        if !write_node_key(node, out) {
+            out.truncate(start);
+        }
+        out.push(',');
+    }
 }
