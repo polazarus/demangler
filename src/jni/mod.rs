@@ -96,6 +96,7 @@
 //!   mangling is defined on escape sequences, not on identifier syntax.
 //! - The return type is absent from the symbol, so it is not printed.
 
+pub(crate) mod names;
 mod node;
 mod parser;
 mod printer;

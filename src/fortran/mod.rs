@@ -124,6 +124,7 @@
 //!
 //! These classes are measured in `refs/fortran.md`.
 
+pub(crate) mod names;
 mod node;
 mod parser;
 mod printer;

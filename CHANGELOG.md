@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `Demangled::symbol()` gives a C++, Rust, Swift or D symbol's name, enclosing
-  scope and kind (`SymbolInfo`, `Name`, `Scope`, `SymbolKind`) without walking the
-  scheme-specific tree. It adds nothing to the tree.
+- `Demangled::symbol()` gives a symbol's name, enclosing scope and kind
+  (`SymbolInfo`, `Name`, `Scope`, `SymbolKind`) in every language, without walking
+  the scheme-specific tree. It adds nothing to the tree.
 
 ## [0.5.1] - 2026-12-24
 

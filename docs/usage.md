@@ -187,8 +187,9 @@ Rust.
 
 ## Names, scopes and kinds
 
-For C++, Rust, Swift and D, `Demangled::symbol()` answers the usual questions
-without a walk over the parsed tree, in the same way for every scheme:
+`Demangled::symbol()` answers the usual questions without a walk over the parsed
+tree, in the same way for every scheme. It is `None` only for a name with no
+parsed tree, such as a plain C one:
 
 ```rust
 use demangler::{Demangler, SymbolKind};
@@ -221,6 +222,24 @@ It reports only what the mangling says:
   printed text. D prints a constructor as `this`, so that is its name. A
   template and the function of the same name in it are two names, as the
   mangling has them.
+- Go, Ada, Fortran and OCaml do not tell a plain function from a variable: the
+  kind is `Unspecified` unless the name says more, as a Go receiver or a GNAT
+  protected-operation suffix does.
+- A Go package path (`net/http`) is one name. A function literal is named as the
+  compiler numbers it, `func1`, inside its function; `gowrap1`, `deferwrap1` and
+  a method value (`-fm`) are thunks. A type that is not one named type, such as
+  `[]int`, has no name.
+- An Objective-C method's scope is its class, then its category if it has one.
+  An instance variable's is its class.
+- A Kotlin/Native accessor `<get-size>` is named `size` with the kind `Accessor`,
+  and a bridge is a `Thunk` with the name of the function it forwards to. A
+  constructor prints as `<init>`, so that is its name.
+- A Delphi class constructor or destructor (`$createclass`) has the kind
+  `Constructor` or `Destructor`. The mangling gives an ordinary constructor no
+  mark, so it is a `Function`.
+- A unit's or module's own initializers and markers (Ada elaboration, Delphi
+  `init$`, OCaml `entry`, Kotlin `$init_global`) are `CompilerGenerated` and have
+  the name of the unit or module.
 - A vtable, type information, guard or thunk has the name and scope of the type
   or symbol it is about. Type information for `int` has no name.
 - Names leave out generic arguments (`has_generic_args()` says there are some),

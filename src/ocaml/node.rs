@@ -77,12 +77,19 @@ pub enum Form<'a> {
         /// Compilation-unit path as mangled, `.`-separated.
         path: &'a [u8],
     },
-    /// `caml<path>.<member>`: a value, an operator or a compiler marker.
+    /// `caml<path>.<member>`: a value or an operator.
     Member {
         /// Compilation-unit path as mangled, `.`-separated.
         path: &'a [u8],
         /// Member as mangled, stamp removed and `$XX` escapes kept.
         member: &'a [u8],
+    },
+    /// `caml<path>.<marker>`: one of a unit's section markers.
+    Section {
+        /// Compilation-unit path as mangled, `.`-separated.
+        path: &'a [u8],
+        /// Section marker (`entry`, `code_begin`, …).
+        marker: &'a [u8],
     },
     /// `caml<path>.<label>`: a compiler-emitted static-data label.
     Label {

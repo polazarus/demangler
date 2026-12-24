@@ -102,6 +102,7 @@
 //!   2.4.21 executables emit only `kfun:`, `kclass:` and `kvar:` symbols, so
 //!   those prefixes are covered by hand-authored compatibility cases rather
 //!   than compiler output.
+pub(crate) mod names;
 mod node;
 mod parser;
 mod printer;

@@ -61,7 +61,7 @@ const INDIRECT: &[u8] = b"$indirect";
 /// (measured with Free Pascal 3.2.2). The trailing `$` is the compiler's; no
 /// Pascal identifier can contain it, so the three names are matched exactly
 /// instead of being guessed from a prefix.
-const ENTRY_ROUTINES: [&[u8]; 3] = [b"init$", b"finalize$", b"finalize_implicit$"];
+pub const ENTRY_ROUTINES: [&[u8]; 3] = [b"init$", b"finalize$", b"finalize_implicit$"];
 
 /// Parse a Free Pascal linker name from raw bytes within `limits`.
 pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseError> {

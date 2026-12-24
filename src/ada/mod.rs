@@ -109,6 +109,7 @@
 //!
 //! These classes are counted in `refs/ada.md`.
 
+pub(crate) mod names;
 mod node;
 mod parser;
 mod printer;

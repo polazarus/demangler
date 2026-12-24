@@ -8,12 +8,24 @@
 use core::fmt;
 use core::iter::FusedIterator;
 
+#[cfg(any(
+    feature = "go",
+    feature = "objc",
+    feature = "kotlin-native",
+    feature = "jni",
+    feature = "ada",
+    feature = "fortran",
+    feature = "delphi",
+    feature = "ocaml"
+))]
+pub mod flat;
+
 /// What a symbol stands for, as far as its mangling says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SymbolKind {
-    /// The mangling does not say. Rust does not distinguish a function from a
-    /// static, for example.
+    /// The mangling does not say. Rust, Go, Ada, Fortran and OCaml do not always
+    /// tell a function from a variable, for example.
     Unspecified,
     /// A function or member function.
     Function,
@@ -29,12 +41,13 @@ pub enum SymbolKind {
     Variable,
     /// A getter, setter or other accessor of the named property or subscript.
     Accessor,
-    /// A type on its own, which some Swift manglings stand for.
+    /// A type on its own, which some Swift and Kotlin/Native manglings stand for.
     Type,
     /// A virtual table, or another table of the same family (VTT, construction
-    /// vtable, vbtable, Swift witness table).
+    /// vtable, vbtable, Swift witness table, Go interface table).
     VTable,
-    /// Run-time type information, such as Swift type metadata and descriptors.
+    /// Run-time type information, such as Swift metadata, a Go type descriptor or
+    /// an Objective-C class record.
     TypeInfo,
     /// The guard of a function-local static.
     GuardVariable,
@@ -118,6 +131,33 @@ impl<'d> SymbolInfo<'d> {
         }
     }
 
+    /// Describe a Go tree.
+    #[cfg(feature = "go")]
+    pub(crate) fn go(ast: &'d crate::go::Ast<'_>) -> Self {
+        let (kind, names) = crate::go::names::describe(ast);
+        Self {
+            kind,
+            names: Names::Go(names),
+        }
+    }
+
+    /// A symbol of a backend whose names are a flat list.
+    #[cfg(any(
+        feature = "objc",
+        feature = "kotlin-native",
+        feature = "jni",
+        feature = "ada",
+        feature = "fortran",
+        feature = "delphi",
+        feature = "ocaml"
+    ))]
+    pub(crate) const fn flat((kind, names): (SymbolKind, flat::Names<'d>)) -> Self {
+        Self {
+            kind,
+            names: Names::Flat(names),
+        }
+    }
+
     /// What the symbol stands for.
     #[must_use]
     pub const fn kind(&self) -> SymbolKind {
@@ -127,7 +167,7 @@ impl<'d> SymbolInfo<'d> {
     /// The symbol's own name, without its scope.
     ///
     /// `None` when it has none: type information for `int`, a string literal,
-    /// or a Microsoft name replaced by its MD5 digest.
+    /// a Go type such as `[]int`, or a Microsoft name replaced by its MD5 digest.
     #[must_use]
     pub fn name(&self) -> Option<Name<'d>> {
         self.names.clone().next()
@@ -138,7 +178,9 @@ impl<'d> SymbolInfo<'d> {
     /// These are namespaces, modules, crates, types and enclosing functions.
     /// The manglings do not say which of them is which: `foo` in `foo::bar` may
     /// be a C++ namespace or class. A Rust method's scope is the path of its
-    /// `Self` type, a Swift extension member's that of the extended type.
+    /// `Self` type, a Swift extension member's that of the extended type. A Go
+    /// package path (`net/http`) and a Delphi unit (`System.SysUtils`) are one
+    /// name.
     #[must_use]
     pub fn scope(&self) -> Scope<'d> {
         let mut names = self.names.clone();
@@ -166,6 +208,17 @@ enum Repr<'d> {
     Swift(crate::swift::names::Name<'d>),
     #[cfg(feature = "d")]
     D(crate::d::names::Name<'d>),
+    #[cfg(any(
+        feature = "go",
+        feature = "objc",
+        feature = "kotlin-native",
+        feature = "jni",
+        feature = "ada",
+        feature = "fortran",
+        feature = "delphi",
+        feature = "ocaml"
+    ))]
+    Flat(flat::Name<'d>),
 }
 
 impl<'d> Name<'d> {
@@ -184,6 +237,17 @@ impl<'d> Name<'d> {
             Repr::Swift(name) => name.as_str(),
             #[cfg(feature = "d")]
             Repr::D(name) => name.as_str(),
+            #[cfg(any(
+                feature = "go",
+                feature = "objc",
+                feature = "kotlin-native",
+                feature = "jni",
+                feature = "ada",
+                feature = "fortran",
+                feature = "delphi",
+                feature = "ocaml"
+            ))]
+            Repr::Flat(name) => name.as_str(),
         }
     }
 
@@ -201,6 +265,17 @@ impl<'d> Name<'d> {
             Repr::Swift(name) => name.has_args(),
             #[cfg(feature = "d")]
             Repr::D(name) => name.has_args(),
+            #[cfg(any(
+                feature = "go",
+                feature = "objc",
+                feature = "kotlin-native",
+                feature = "jni",
+                feature = "ada",
+                feature = "fortran",
+                feature = "delphi",
+                feature = "ocaml"
+            ))]
+            Repr::Flat(name) => name.has_args(),
         }
     }
 }
@@ -216,6 +291,17 @@ impl fmt::Display for Name<'_> {
             Repr::Swift(name) => fmt::Display::fmt(name, f),
             #[cfg(feature = "d")]
             Repr::D(name) => fmt::Display::fmt(name, f),
+            #[cfg(any(
+                feature = "go",
+                feature = "objc",
+                feature = "kotlin-native",
+                feature = "jni",
+                feature = "ada",
+                feature = "fortran",
+                feature = "delphi",
+                feature = "ocaml"
+            ))]
+            Repr::Flat(name) => fmt::Display::fmt(name, f),
         }
     }
 }
@@ -253,6 +339,18 @@ enum Names<'d> {
     Swift(crate::swift::names::Names<'d>),
     #[cfg(feature = "d")]
     D(crate::d::names::Names<'d>),
+    #[cfg(feature = "go")]
+    Go(crate::go::names::Names<'d>),
+    #[cfg(any(
+        feature = "objc",
+        feature = "kotlin-native",
+        feature = "jni",
+        feature = "ada",
+        feature = "fortran",
+        feature = "delphi",
+        feature = "ocaml"
+    ))]
+    Flat(flat::Names<'d>),
 }
 
 impl<'d> Names<'d> {
@@ -266,6 +364,18 @@ impl<'d> Names<'d> {
             Self::Swift(names) => names.next().map(|name| Name(Repr::Swift(name))),
             #[cfg(feature = "d")]
             Self::D(names) => names.next().map(|name| Name(Repr::D(name))),
+            #[cfg(feature = "go")]
+            Self::Go(names) => names.next().map(|name| Name(Repr::Flat(name))),
+            #[cfg(any(
+                feature = "objc",
+                feature = "kotlin-native",
+                feature = "jni",
+                feature = "ada",
+                feature = "fortran",
+                feature = "delphi",
+                feature = "ocaml"
+            ))]
+            Self::Flat(names) => names.next().map(|name| Name(Repr::Flat(name))),
         }
     }
 }

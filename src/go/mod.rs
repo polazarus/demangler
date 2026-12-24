@@ -88,6 +88,7 @@
 //! - Bare assembly and cgo names (`aeshashbody`, `_cgo_init`) carry no package
 //!   and are indistinguishable from C, so detection leaves them out of Go.
 //!
+pub(crate) mod names;
 mod node;
 mod parser;
 mod printer;

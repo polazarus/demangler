@@ -132,7 +132,15 @@ fn parse_module<'a>(cursor: &mut Cursor<'a, '_>) -> Result<Form<'a>, ParseError>
             let path = cursor
                 .bytes_between(start, separator)
                 .ok_or_else(|| cursor.invalid())?;
-            return Ok(Form::Member { path, member });
+            // A marker ends the name; a value goes on with its stamp.
+            return Ok(if separator + 1 + member.len() == cursor.pos() {
+                Form::Section {
+                    path,
+                    marker: member,
+                }
+            } else {
+                Form::Member { path, member }
+            });
         }
         cursor.reset(checkpoint);
         // `caml<path>.<N>`: a compiler-emitted static-data label. The label is a

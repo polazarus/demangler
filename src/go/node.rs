@@ -200,6 +200,11 @@ impl<'a> Package<'a> {
         Self { raw }
     }
 
+    /// The path's symbol bytes, still escaped.
+    pub(crate) const fn bytes(&self) -> &'a [u8] {
+        self.raw
+    }
+
     /// The package path as it appears in the symbol, still escaped.
     ///
     /// A path is ASCII, so this is the raw spelling; see [`Package::decoded`]

@@ -146,6 +146,7 @@
 //! `QC_$$_USEBOTH$TFOO$TFOO`. The printed text repeats the token, which is all
 //! the linker name carries.
 
+pub(crate) mod names;
 mod node;
 mod parser;
 mod printer;

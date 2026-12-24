@@ -223,7 +223,15 @@ mod selection;
     feature = "cpp-gnu-v2",
     feature = "rust",
     feature = "swift",
-    feature = "d"
+    feature = "d",
+    feature = "go",
+    feature = "objc",
+    feature = "kotlin-native",
+    feature = "jni",
+    feature = "ada",
+    feature = "fortran",
+    feature = "delphi",
+    feature = "ocaml"
 ))]
 mod symbol;
 
@@ -302,7 +310,15 @@ pub use selection::{Selection, Selector};
     feature = "cpp-gnu-v2",
     feature = "rust",
     feature = "swift",
-    feature = "d"
+    feature = "d",
+    feature = "go",
+    feature = "objc",
+    feature = "kotlin-native",
+    feature = "jni",
+    feature = "ada",
+    feature = "fortran",
+    feature = "delphi",
+    feature = "ocaml"
 ))]
 pub use symbol::{Name, Scope, SymbolInfo, SymbolKind};
 

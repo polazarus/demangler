@@ -331,15 +331,23 @@ impl<'a> Demangled<'a> {
 
     /// The symbol's name, scope and kind, read from the parsed tree.
     ///
-    /// Available for C++, Rust, Swift and D; `None` for every other language and for a
-    /// name with no parsed tree. See [`SymbolInfo`](crate::SymbolInfo).
+    /// `None` for a name with no parsed tree: plain C, unknown and pass-through
+    /// names. See [`SymbolInfo`](crate::SymbolInfo).
     #[cfg(any(
         feature = "cpp-itanium",
         feature = "cpp-msvc",
         feature = "cpp-gnu-v2",
         feature = "rust",
         feature = "swift",
-        feature = "d"
+        feature = "d",
+        feature = "go",
+        feature = "objc",
+        feature = "kotlin-native",
+        feature = "jni",
+        feature = "ada",
+        feature = "fortran",
+        feature = "delphi",
+        feature = "ocaml"
     ))]
     #[must_use]
     pub fn symbol(&self) -> Option<crate::SymbolInfo<'_>> {
@@ -352,6 +360,26 @@ impl<'a> Demangled<'a> {
             Text::Swift(ast) => Some(crate::SymbolInfo::swift(ast)),
             #[cfg(feature = "d")]
             Text::D(ast) => Some(crate::SymbolInfo::d(ast)),
+            #[cfg(feature = "go")]
+            Text::Go(ast) => Some(crate::SymbolInfo::go(ast)),
+            #[cfg(feature = "objc")]
+            Text::ObjC(ast) => Some(crate::SymbolInfo::flat(crate::objc::names::describe(ast))),
+            #[cfg(feature = "kotlin-native")]
+            Text::KotlinNative(ast) => Some(crate::SymbolInfo::flat(
+                crate::kotlin_native::names::describe(ast),
+            )),
+            #[cfg(feature = "jni")]
+            Text::Jni(ast) => Some(crate::SymbolInfo::flat(crate::jni::names::describe(ast))),
+            #[cfg(feature = "ada")]
+            Text::Ada(ast) => Some(crate::SymbolInfo::flat(crate::ada::names::describe(ast))),
+            #[cfg(feature = "fortran")]
+            Text::Fortran(ast) => Some(crate::SymbolInfo::flat(crate::fortran::names::describe(
+                ast,
+            ))),
+            #[cfg(feature = "delphi")]
+            Text::Delphi(ast) => Some(crate::SymbolInfo::flat(crate::delphi::names::describe(ast))),
+            #[cfg(feature = "ocaml")]
+            Text::OCaml(ast) => Some(crate::SymbolInfo::flat(crate::ocaml::names::describe(ast))),
             _ => None,
         }
     }

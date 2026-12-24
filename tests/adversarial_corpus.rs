@@ -60,7 +60,15 @@ fn check(name: &str, symbol: &[u8], schemes: &[Scheme]) {
     feature = "cpp-gnu-v2",
     feature = "rust",
     feature = "swift",
-    feature = "d"
+    feature = "d",
+    feature = "go",
+    feature = "objc",
+    feature = "kotlin-native",
+    feature = "jni",
+    feature = "ada",
+    feature = "fortran",
+    feature = "delphi",
+    feature = "ocaml"
 ))]
 fn view(demangled: &Demangled<'_>) -> usize {
     demangled.symbol().map_or(0, |symbol| {
@@ -76,7 +84,15 @@ fn view(demangled: &Demangled<'_>) -> usize {
     feature = "cpp-gnu-v2",
     feature = "rust",
     feature = "swift",
-    feature = "d"
+    feature = "d",
+    feature = "go",
+    feature = "objc",
+    feature = "kotlin-native",
+    feature = "jni",
+    feature = "ada",
+    feature = "fortran",
+    feature = "delphi",
+    feature = "ocaml"
 )))]
 const fn view(_: &Demangled<'_>) -> usize {
     0

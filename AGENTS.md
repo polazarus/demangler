@@ -140,7 +140,7 @@ src/
                          Scheme/Language taxonomy, detection, Selection
   budget.rs, error.rs, result.rs
                          Budget policy, Error, Demangled
-  symbol.rs              name/scope/kind view (`names.rs` in `cpp/`, `rust/`, `swift/`, `d/`)
+  symbol.rs, symbol/     name/scope/kind view (`names.rs` in each backend)
   parse/                 shared byte cursor, limits, escapes, combinators
   cpp/ rust/ swift/ go/ objc/ kotlin_native/ d/ jni/ ada/ fortran/ delphi/ ocaml/
                          one backend each (parser, AST, printer)

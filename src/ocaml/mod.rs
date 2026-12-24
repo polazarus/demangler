@@ -117,6 +117,7 @@
 //! - OCaml type, arity and signature information, which the linker name does not
 //!   carry.
 
+pub(crate) mod names;
 mod node;
 mod parser;
 mod printer;

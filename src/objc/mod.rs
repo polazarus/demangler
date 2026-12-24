@@ -109,6 +109,7 @@
 //!   `_OBJC_PROTOCOL_*` spellings and bare `OBJC_*` are documented-layout
 //!   compatibility aliases: no compiler target in the pinned snapshot emits
 //!   them (see `refs/objc.md`), so they have no corpus rows of their own.
+pub(crate) mod names;
 mod node;
 mod parser;
 mod printer;

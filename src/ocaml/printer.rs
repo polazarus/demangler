@@ -15,7 +15,11 @@ use crate::parse::{Escape, write_escaped};
 pub fn print<W: fmt::Write + ?Sized>(form: &Form<'_>, out: &mut W) -> fmt::Result {
     match form {
         Form::Module { path } => write_name(out, path),
-        Form::Member { path, member } => {
+        Form::Member { path, member }
+        | Form::Section {
+            path,
+            marker: member,
+        } => {
             write_name(out, path)?;
             out.write_str(".")?;
             write_name(out, member)
@@ -41,7 +45,7 @@ pub fn print<W: fmt::Write + ?Sized>(form: &Form<'_>, out: &mut W) -> fmt::Resul
 /// separator), so a hand-written `$2e` is kept verbatim and the printed dotted
 /// path stays unambiguous; an escape for a non-printable byte is kept too,
 /// because there is no readable spelling for it.
-fn write_name<W: fmt::Write + ?Sized>(out: &mut W, bytes: &[u8]) -> fmt::Result {
+pub fn write_name<W: fmt::Write + ?Sized>(out: &mut W, bytes: &[u8]) -> fmt::Result {
     let mut literal = 0;
     let mut index = 0;
     while index < bytes.len() {
