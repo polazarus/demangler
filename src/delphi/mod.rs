@@ -84,7 +84,7 @@
 //! # Detection
 //!
 //! Free Pascal names have no unambiguous prefix, so [`crate::Scheme::detect`]
-//! claims one only after [`parse`](crate::delphi::parse) accepts the whole
+//! claims one only after [`crate::delphi::parse`] accepts the whole
 //! name. Ordinary C names never contain `$` and are never claimed, and a
 //! malformed Free Pascal name is not claimed either.
 //!
@@ -102,7 +102,7 @@
 //! the input budget bounds both lists; no separate scope or parameter cap
 //! exists.
 //!
-//! Both limits are runtime-configurable. [`parse`](crate::delphi::parse)
+//! Both limits are runtime-configurable. [`crate::delphi::parse`]
 //! keeps the compiled-in defaults, and a [`crate::Demangler`] passes the
 //! configured budget, clamped to the hard ceilings of 16 MiB input and 64M
 //! work units. The two dimensions are independent: raising the input limit

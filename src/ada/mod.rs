@@ -53,11 +53,11 @@
 //!
 //! [`crate::Scheme::detect`] claims only high-confidence GNAT prefixes:
 //! `ada__`, `_ada__`, `__ada__`, `system__` and `gnat__`. This is a prefix
-//! prefilter; [`parse`](crate::ada::parse) still rejects unsupported bodies (task, runtime and
+//! prefilter; [`crate::ada::parse`] still rejects unsupported bodies (task, runtime and
 //! other compiler suffixes), so a malformed high-confidence name becomes an
 //! error rather than a guessed rendering. General `pkg__subp` names are valid
 //! GNAT but indistinguishable from ordinary C names (`foo__bar`), so they are
-//! available through [`parse`](crate::ada::parse) and are deliberately not auto-detected.
+//! available through [`crate::ada::parse`] and are deliberately not auto-detected.
 //!
 //! # Budgets
 //!
@@ -69,7 +69,7 @@
 //! byte and a `__` separator, so the input budget bounds the segment list; no
 //! separate segment cap exists.
 //!
-//! Both limits are runtime-configurable. [`parse`](crate::ada::parse) keeps
+//! Both limits are runtime-configurable. [`crate::ada::parse`] keeps
 //! the compiled-in defaults, and a [`crate::Demangler`] passes the configured
 //! budget, clamped to the hard ceilings of 16 MiB input and 64M work units.
 //! The two dimensions are independent: raising the input limit alone keeps the

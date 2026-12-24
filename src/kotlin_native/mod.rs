@@ -74,7 +74,7 @@
 //! error, never a partial result.
 //!
 //! The input, depth and work limits are runtime-configurable.
-//! [`parse`](crate::kotlin_native::parse) keeps the compiled-in defaults, and a
+//! [`crate::kotlin_native::parse`] keeps the compiled-in defaults, and a
 //! [`crate::Demangler`] passes the configured budget, clamped to the hard
 //! ceilings of 16 MiB input, 1024 nesting levels and 64M work units. Input and
 //! work are independent: raising the input limit alone keeps the default work

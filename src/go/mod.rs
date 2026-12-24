@@ -65,7 +65,7 @@
 //! because every byte that is not valid UTF-8 costs four bytes as `\xNN`, so
 //! the input budget also bounds printing.
 //!
-//! The input, depth and work limits are runtime-configurable. [`parse`](crate::go::parse)
+//! The input, depth and work limits are runtime-configurable. [`crate::go::parse`]
 //! keeps the compiled-in defaults, and a [`crate::Demangler`] passes the
 //! configured budget, clamped to the hard ceilings of 16 MiB input, 1024
 //! nesting levels and 64M work units. The three dimensions are independent:

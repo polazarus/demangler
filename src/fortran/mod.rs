@@ -70,11 +70,11 @@
 //! claimed: `foo_` is an ordinary C name as far as a symbol table is concerned,
 //! so claiming it would steal every trailing-underscore C symbol. External
 //! names, `MAIN__` and every module form are available through
-//! [`parse`](crate::fortran::parse).
+//! [`crate::fortran::parse`].
 //!
 //! The module form is a shape prefilter: a module symbol whose member is a
 //! compiler-generated helper is claimed as Fortran and then rejected by
-//! [`parse`](crate::fortran::parse), so it never renders as a C name.
+//! [`crate::fortran::parse`], so it never renders as a C name.
 //!
 //! # Budgets
 //!
@@ -85,7 +85,7 @@
 //! budget and no recursion. Exceeding a budget is an error, never a partial
 //! result.
 //!
-//! Both limits are runtime-configurable. [`parse`](crate::fortran::parse)
+//! Both limits are runtime-configurable. [`crate::fortran::parse`]
 //! keeps the compiled-in defaults, and a [`crate::Demangler`] passes the
 //! configured budget, clamped to the hard ceilings of 16 MiB input and 64M
 //! work units. The two dimensions are independent: raising the input limit

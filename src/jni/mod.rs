@@ -54,10 +54,10 @@
 //! # Detection
 //!
 //! [`crate::Scheme::detect`] claims a name only when the whole symbol parses as
-//! a short or long JNI name ([`is_jni`](crate::jni::is_jni)). The check runs before the legacy C++
+//! a short or long JNI name ([`crate::jni::is_jni`]). The check runs before the legacy C++
 //! dialects, which would otherwise claim a long name because it contains `__`.
 //! `JNI_OnLoad`, `JNI_CreateJavaVM` and other `JNI_`-prefixed helpers are plain
-//! C and stay [`Scheme::C`], as do registration names passed to
+//! C and stay [`crate::Scheme::C`], as do registration names passed to
 //! `RegisterNatives`: those are ordinary identifiers, not mangled names.
 //!
 //! # Budgets
@@ -69,10 +69,10 @@
 //! error, never a partial result.
 //!
 //! The input, depth and work limits are runtime-configurable.
-//! [`parse`](crate::jni::parse) keeps the compiled-in defaults, and a
+//! [`crate::jni::parse`] keeps the compiled-in defaults, and a
 //! [`crate::Demangler`] passes the configured budget, clamped to the hard
 //! ceilings of 16 MiB input, 1024 array dimensions and 64M work units. A parsed
-//! [`Type`](crate::jni::Type) stores its dimension count in a `u16`, comfortably
+//! [`crate::jni::Type`] stores its dimension count in a `u16`, comfortably
 //! above the parser ceiling.
 //! Input and work are independent: raising the input limit alone keeps the
 //! default work allowance, so a caller that raises the input for a long symbol

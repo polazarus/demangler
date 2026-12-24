@@ -14,7 +14,7 @@
 //! [`Demangler::demangle_with_scheme`](crate::Demangler::demangle_with_scheme).
 //!
 //! The Itanium, Microsoft and legacy printers render this AST as demangled
-//! text through [`Ast`](crate::cpp::Ast)'s `Display` implementation.
+//! text through [`crate::cpp::Ast`]'s `Display` implementation.
 //!
 //! The tree is `Rc`-owned and therefore `!Send + !Sync`. Nodes are immutable
 //! after construction, children are sealed, and substitution references reuse
@@ -65,7 +65,7 @@
 //! Untrusted input stays bounded by four parser dimensions — input bytes,
 //! nesting depth, work units and allocated nodes — that a [`crate::Budget`]
 //! may lower or raise within the scheme's hard ceiling. The public
-//! [`parse`](crate::cpp::parse) entry point keeps the compiled-in limits (`MAX_INPUT_LEN` and the
+//! [`crate::cpp::parse`] entry point keeps the compiled-in limits (`MAX_INPUT_LEN` and the
 //! per-parser depth, work and node budgets); a [`crate::Demangler`] resolves
 //! its configured budget for the C++ scheme it dispatches and passes the
 //! clamped values to the Itanium, Microsoft and legacy parsers.

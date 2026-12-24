@@ -82,7 +82,7 @@
 //! never a partial result.
 //!
 //! The input, depth and work limits are runtime-configurable.
-//! [`parse`](crate::objc::parse) keeps the compiled-in defaults, and a
+//! [`crate::objc::parse`] keeps the compiled-in defaults, and a
 //! [`crate::Demangler`] passes the configured budget, clamped to the hard
 //! ceilings of 16 MiB input, one bracket level and 64M work units. The bracket
 //! level is the grammar's own limit, so a depth override can only tighten it.

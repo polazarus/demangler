@@ -48,7 +48,7 @@
 //! within the scheme's hard ceiling.
 //!
 //! Printing is not a budget. The printer has no depth, visit or output limit,
-//! so a parser-built [`Ast`](crate::rust::Ast) always prints completely into a working sink; the
+//! so a parser-built [`crate::rust::Ast`] always prints completely into a working sink; the
 //! expansion gates and the caller's sink are the only output bounds. The one
 //! fixed limit is the AST printability ceiling: `parse` rejects a tree whose
 //! structural print depth exceeds 512, which is deeper than the recursive

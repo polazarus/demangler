@@ -60,7 +60,7 @@
 //! budget is an error, never a partial result.
 //!
 //! The input, depth, work and node limits are runtime-configurable.
-//! [`parse`](crate::d::parse) keeps the compiled-in defaults, and a
+//! [`crate::d::parse`] keeps the compiled-in defaults, and a
 //! [`crate::Demangler`] passes the configured budget, clamped to the hard
 //! ceilings of 16 MiB input, 1024 nesting levels, 64M work units and 1M
 //! nodes. The four dimensions are independent: raising the input limit alone

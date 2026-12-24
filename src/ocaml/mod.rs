@@ -71,7 +71,7 @@
 //! # Detection
 //!
 //! [`crate::Scheme::detect`] claims a symbol only after
-//! [`parse`](crate::ocaml::parse) accepts the whole name. `caml` alone is not a prefix: `camel_alloc`, `camlist.x` and a
+//! [`crate::ocaml::parse`] accepts the whole name. `caml` alone is not a prefix: `camel_alloc`, `camlist.x` and a
 //! `caml_` name with an empty or doubled segment are rejected, and so is a
 //! `caml<path>.<member>` whose member carries neither a numeric stamp nor a
 //! compiler marker.
@@ -88,7 +88,7 @@
 //! recursive depth to bound, and every module path segment consumes input, so
 //! the input budget bounds the path; no separate segment cap exists.
 //!
-//! Both limits are runtime-configurable. [`parse`](crate::ocaml::parse) keeps
+//! Both limits are runtime-configurable. [`crate::ocaml::parse`] keeps
 //! the compiled-in defaults, and a [`crate::Demangler`] passes the configured
 //! budget, clamped to the hard ceilings of 16 MiB input and 64M work units.
 //! The two dimensions are independent: raising the input limit alone keeps the

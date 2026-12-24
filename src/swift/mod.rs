@@ -40,7 +40,7 @@
 //! Untrusted input stays bounded by four parser dimensions — input bytes,
 //! nesting depth, work units and allocated nodes — that a [`crate::Budget`]
 //! may lower or raise within the scheme's hard ceiling. The public
-//! [`parse`](crate::swift::parse) keeps the compiled-in defaults
+//! [`crate::swift::parse`] keeps the compiled-in defaults
 //! (`MAX_INPUT_LEN`, `MAX_DEPTH`, `WORK_BUDGET` and `MAX_NODES`); a
 //! [`crate::Demangler`] resolves its configured budget for
 //! [`crate::Scheme::SwiftStable`] or [`crate::Scheme::SwiftLegacy`] and passes
@@ -55,7 +55,7 @@
 //! [`crate::Budget`] may lower or raise them within the scheme's hard ceiling.
 //!
 //! Printing is not a budget. The printer has no depth, visit or output limit,
-//! so a parser-built [`Ast`](crate::swift::Ast) always prints completely into a
+//! so a parser-built [`crate::swift::Ast`] always prints completely into a
 //! working sink; the expansion gates and the caller's sink are the only output
 //! bounds. The one fixed limit is the AST printability ceiling: `parse` rejects
 //! a tree whose structural print depth exceeds `MAX_PRINT_DEPTH`, which is
@@ -68,11 +68,11 @@
 //!
 //! # Inspecting a tree
 //!
-//! [`parse`](crate::swift::parse) returns an [`Ast`](crate::swift::Ast) whose
-//! [`Node`](crate::swift::Node)s expose kind, text, children and the typed
-//! [`NodeData`](crate::swift::NodeData) payload. [`Ast::root`](crate::swift::Ast::root)
+//! [`crate::swift::parse`] returns an [`crate::swift::Ast`] whose
+//! [`crate::swift::Node`]s expose kind, text, children and the typed
+//! [`crate::swift::NodeData`] payload. [`Ast::root`](crate::swift::Ast::root)
 //! and [`Node::child`](crate::swift::Node::child) hand out
-//! [`NodeRef`](crate::swift::NodeRef) handles, which are cheap `Rc` clones of
+//! [`crate::swift::NodeRef`] handles, which are cheap `Rc` clones of
 //! the retained graph; the graph is therefore `!Send + !Sync`.
 
 mod legacy;
