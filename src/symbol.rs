@@ -2,8 +2,8 @@
 //!
 //! The view borrows the parsed tree and adds nothing to it: every answer is a
 //! walk over the existing nodes, from the innermost name outwards. Each backend
-//! supplies the walk (`cpp::names`, `rust::names`); this module only gives them
-//! one shape.
+//! supplies the walk in its `names` module; this module only gives them one
+//! shape.
 
 use core::fmt;
 use core::iter::FusedIterator;
@@ -25,12 +25,16 @@ pub enum SymbolKind {
     ConversionOperator,
     /// A closure body.
     Closure,
-    /// A variable or static data member.
+    /// A variable, static data member, property or subscript.
     Variable,
+    /// A getter, setter or other accessor of the named property or subscript.
+    Accessor,
+    /// A type on its own, which some Swift manglings stand for.
+    Type,
     /// A virtual table, or another table of the same family (VTT, construction
-    /// vtable, vbtable).
+    /// vtable, vbtable, Swift witness table).
     VTable,
-    /// Run-time type information.
+    /// Run-time type information, such as Swift type metadata and descriptors.
     TypeInfo,
     /// The guard of a function-local static.
     GuardVariable,
@@ -94,6 +98,26 @@ impl<'d> SymbolInfo<'d> {
         }
     }
 
+    /// Describe a Swift tree.
+    #[cfg(feature = "swift")]
+    pub(crate) fn swift(ast: &'d crate::swift::Ast<'_>) -> Self {
+        let (kind, names) = crate::swift::names::describe(ast);
+        Self {
+            kind,
+            names: Names::Swift(names),
+        }
+    }
+
+    /// Describe a D tree.
+    #[cfg(feature = "d")]
+    pub(crate) fn d(ast: &'d crate::d::Ast<'_>) -> Self {
+        let (kind, names) = crate::d::names::describe(ast);
+        Self {
+            kind,
+            names: Names::D(names),
+        }
+    }
+
     /// What the symbol stands for.
     #[must_use]
     pub const fn kind(&self) -> SymbolKind {
@@ -114,7 +138,7 @@ impl<'d> SymbolInfo<'d> {
     /// These are namespaces, modules, crates, types and enclosing functions.
     /// The manglings do not say which of them is which: `foo` in `foo::bar` may
     /// be a C++ namespace or class. A Rust method's scope is the path of its
-    /// `Self` type.
+    /// `Self` type, a Swift extension member's that of the extended type.
     #[must_use]
     pub fn scope(&self) -> Scope<'d> {
         let mut names = self.names.clone();
@@ -126,8 +150,8 @@ impl<'d> SymbolInfo<'d> {
 /// One name: a symbol's own, or one of those enclosing it.
 ///
 /// [`Display`](fmt::Display) writes the name as the demangled text spells it,
-/// without generic arguments, a crate's hash, a conversion operator's target type
-/// or a lambda's parameters.
+/// without generic arguments, a crate's hash, a conversion operator's target type,
+/// a lambda's parameters, or the discriminator of a private or local Swift name.
 #[derive(Clone, Copy)]
 pub struct Name<'d>(Repr<'d>);
 
@@ -138,6 +162,10 @@ enum Repr<'d> {
     Cpp(crate::cpp::names::Name<'d>),
     #[cfg(feature = "rust")]
     Rust(crate::rust::names::Name<'d>),
+    #[cfg(feature = "swift")]
+    Swift(crate::swift::names::Name<'d>),
+    #[cfg(feature = "d")]
+    D(crate::d::names::Name<'d>),
 }
 
 impl<'d> Name<'d> {
@@ -152,6 +180,10 @@ impl<'d> Name<'d> {
             Repr::Cpp(name) => name.as_str(),
             #[cfg(feature = "rust")]
             Repr::Rust(name) => name.as_str(),
+            #[cfg(feature = "swift")]
+            Repr::Swift(name) => name.as_str(),
+            #[cfg(feature = "d")]
+            Repr::D(name) => name.as_str(),
         }
     }
 
@@ -165,6 +197,10 @@ impl<'d> Name<'d> {
             Repr::Cpp(name) => name.has_args(),
             #[cfg(feature = "rust")]
             Repr::Rust(name) => name.has_args(),
+            #[cfg(feature = "swift")]
+            Repr::Swift(name) => name.has_args(),
+            #[cfg(feature = "d")]
+            Repr::D(name) => name.has_args(),
         }
     }
 }
@@ -176,6 +212,10 @@ impl fmt::Display for Name<'_> {
             Repr::Cpp(name) => fmt::Display::fmt(name, f),
             #[cfg(feature = "rust")]
             Repr::Rust(name) => fmt::Display::fmt(name, f),
+            #[cfg(feature = "swift")]
+            Repr::Swift(name) => fmt::Display::fmt(name, f),
+            #[cfg(feature = "d")]
+            Repr::D(name) => fmt::Display::fmt(name, f),
         }
     }
 }
@@ -209,6 +249,10 @@ enum Names<'d> {
     Cpp(crate::cpp::names::Names<'d>),
     #[cfg(feature = "rust")]
     Rust(crate::rust::names::Names<'d>),
+    #[cfg(feature = "swift")]
+    Swift(crate::swift::names::Names<'d>),
+    #[cfg(feature = "d")]
+    D(crate::d::names::Names<'d>),
 }
 
 impl<'d> Names<'d> {
@@ -218,6 +262,10 @@ impl<'d> Names<'d> {
             Self::Cpp(names) => names.next().map(|name| Name(Repr::Cpp(name))),
             #[cfg(feature = "rust")]
             Self::Rust(names) => names.next().map(|name| Name(Repr::Rust(name))),
+            #[cfg(feature = "swift")]
+            Self::Swift(names) => names.next().map(|name| Name(Repr::Swift(name))),
+            #[cfg(feature = "d")]
+            Self::D(names) => names.next().map(|name| Name(Repr::D(name))),
         }
     }
 }

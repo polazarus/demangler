@@ -187,8 +187,8 @@ Rust.
 
 ## Names, scopes and kinds
 
-For C++ and Rust, `Demangled::symbol()` answers the usual questions without a
-walk over the parsed tree, in the same way for every scheme:
+For C++, Rust, Swift and D, `Demangled::symbol()` answers the usual questions
+without a walk over the parsed tree, in the same way for every scheme:
 
 ```rust
 use demangler::{Demangler, SymbolKind};
@@ -210,6 +210,17 @@ It reports only what the mangling says:
   method's scope is the path of its `Self` type; the trait is not reported.
 - A legacy Rust symbol of a trait method keeps its whole `<T as Trait>` element
   as one name, as the mangling does.
+- A Swift getter, setter or other accessor has the kind `Accessor` and the name
+  of its property. A member of an extension has the extended type as its scope.
+  A private or local name comes without its discriminator, an operator without
+  `infix`, `prefix` or `postfix`.
+- A Swift or D symbol the compiler made for another one (a witness table,
+  metadata, an initializer) has the name of that one. When several layers apply,
+  the outermost decides the kind; a specialization is still a function.
+- A D thunk that adjusts `this` counts as the function it forwards to, as in the
+  printed text. D prints a constructor as `this`, so that is its name. A
+  template and the function of the same name in it are two names, as the
+  mangling has them.
 - A vtable, type information, guard or thunk has the name and scope of the type
   or symbol it is about. Type information for `int` has no name.
 - Names leave out generic arguments (`has_generic_args()` says there are some),

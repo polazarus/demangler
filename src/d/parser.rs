@@ -71,9 +71,7 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     if !parser.cursor.remaining().is_empty() {
         return Err(parser.invalid());
     }
-    Ok(Ast {
-        root: Root::Symbol(root),
-    })
+    Ok(Ast { root })
 }
 
 /// Mutable state for one parse.
@@ -195,10 +193,15 @@ impl<'a> Parser<'a, '_> {
     }
 
     /// Parse `_D QualifiedName Type` and require the whole input.
-    fn parse_mangle(&mut self) -> Result<Symbol<'a>, ParseError> {
+    fn parse_mangle(&mut self) -> Result<Root<'a>, ParseError> {
         let symbol = self.parse_qualified()?;
+        let internal = self.peek() == Some(b'Z');
         self.parse_symbol_tail(&symbol)?;
-        Ok(symbol)
+        Ok(if internal {
+            Root::Internal(symbol)
+        } else {
+            Root::Symbol(symbol)
+        })
     }
 
     /// Consume the `Type` (or `Z`) that terminates a symbol.

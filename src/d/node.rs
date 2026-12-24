@@ -108,13 +108,15 @@ impl ParseLimits {
     }
 }
 
-/// The two top-level D symbol forms.
+/// The top-level D symbol forms.
 #[derive(Clone, Debug)]
 pub enum Root<'a> {
     /// The runtime entry point `_Dmain`.
     Main,
-    /// A qualified name followed by a type or `Z`.
+    /// A qualified name followed by a type.
     Symbol(Symbol<'a>),
+    /// A qualified name followed by `Z`: a compiler-internal symbol.
+    Internal(Symbol<'a>),
 }
 
 /// A qualified name: dot-separated components, each optionally carrying a

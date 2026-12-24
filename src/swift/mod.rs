@@ -76,6 +76,7 @@
 //! the retained graph; the graph is therefore `!Send + !Sync`.
 
 mod legacy;
+pub(crate) mod names;
 mod node;
 mod parser;
 mod printer;
@@ -335,6 +336,11 @@ impl<'a> Ast<'a> {
     #[must_use]
     pub(crate) const fn encoding(&self) -> Encoding {
         self.encoding
+    }
+
+    /// The root node, borrowed from the tree.
+    pub(crate) const fn root_node(&self) -> &NodeRef<'a> {
+        &self.root
     }
 
     /// The root node.

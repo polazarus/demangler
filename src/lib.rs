@@ -221,7 +221,9 @@ mod selection;
     feature = "cpp-itanium",
     feature = "cpp-msvc",
     feature = "cpp-gnu-v2",
-    feature = "rust"
+    feature = "rust",
+    feature = "swift",
+    feature = "d"
 ))]
 mod symbol;
 
@@ -298,7 +300,9 @@ pub use selection::{Selection, Selector};
     feature = "cpp-itanium",
     feature = "cpp-msvc",
     feature = "cpp-gnu-v2",
-    feature = "rust"
+    feature = "rust",
+    feature = "swift",
+    feature = "d"
 ))]
 pub use symbol::{Name, Scope, SymbolInfo, SymbolKind};
 

@@ -331,13 +331,15 @@ impl<'a> Demangled<'a> {
 
     /// The symbol's name, scope and kind, read from the parsed tree.
     ///
-    /// Available for C++ and Rust; `None` for every other language and for a
+    /// Available for C++, Rust, Swift and D; `None` for every other language and for a
     /// name with no parsed tree. See [`SymbolInfo`](crate::SymbolInfo).
     #[cfg(any(
         feature = "cpp-itanium",
         feature = "cpp-msvc",
         feature = "cpp-gnu-v2",
-        feature = "rust"
+        feature = "rust",
+        feature = "swift",
+        feature = "d"
     ))]
     #[must_use]
     pub fn symbol(&self) -> Option<crate::SymbolInfo<'_>> {
@@ -346,6 +348,10 @@ impl<'a> Demangled<'a> {
             Text::Cpp(ast) => Some(crate::SymbolInfo::cpp(ast)),
             #[cfg(feature = "rust")]
             Text::Rust(ast) => Some(crate::SymbolInfo::rust(ast)),
+            #[cfg(feature = "swift")]
+            Text::Swift(ast) => Some(crate::SymbolInfo::swift(ast)),
+            #[cfg(feature = "d")]
+            Text::D(ast) => Some(crate::SymbolInfo::d(ast)),
             _ => None,
         }
     }

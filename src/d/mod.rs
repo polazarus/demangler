@@ -87,6 +87,7 @@
 //!   oracle and its echo/placeholder output is recorded as an oracle gap in
 //!   `refs/d.md`, not as coverage. The pinned corpus has no remaining gaps.
 
+pub(crate) mod names;
 mod node;
 mod parser;
 mod printer;

@@ -4,7 +4,9 @@
     feature = "cpp-itanium",
     feature = "cpp-msvc",
     feature = "cpp-gnu-v2",
-    feature = "rust"
+    feature = "rust",
+    feature = "swift",
+    feature = "d"
 ))]
 
 use demangler::{Demangler, SymbolKind};
@@ -262,6 +264,299 @@ fn rust_names() {
     }
 }
 
+#[cfg(feature = "swift")]
+#[test]
+fn swift_names() {
+    use SymbolKind as K;
+    for (symbol, kind, name, scope) in [
+        (
+            "$s4main3FooV3bar3bazSiSS_tF",
+            K::Function,
+            Some("bar"),
+            &["main", "Foo"][..],
+        ),
+        // An extension's member belongs to the extended type.
+        (
+            "$sSmsSKRzrlE7popLast7ElementSTQzSgyF",
+            K::Function,
+            Some("popLast"),
+            &["Swift", "RangeReplaceableCollection"],
+        ),
+        (
+            "$s11Distributed012LocalTestingA16ActorSystemErrorV7messageSSvg",
+            K::Accessor,
+            Some("message"),
+            &["Distributed", "LocalTestingDistributedActorSystemError"],
+        ),
+        (
+            "$s8Dispatch0A8WallTimeV13distantFutureACvpZ",
+            K::Variable,
+            Some("distantFuture"),
+            &["Dispatch", "DispatchWallTime"],
+        ),
+        (
+            "$s17_StringProcessing14AnyRegexOutputVyAC7ElementVSgSScig",
+            K::Accessor,
+            Some("subscript"),
+            &["_StringProcessing", "AnyRegexOutput"],
+        ),
+        (
+            "$s11Distributed07ExecuteA11TargetErrorV0D4CodeO2eeoiySbAE_AEtFZ",
+            K::Function,
+            Some("=="),
+            &["Distributed", "ExecuteDistributedTargetError", "ErrorCode"],
+        ),
+        (
+            "$s11Distributed012LocalTestingA11ActorSystemCACycfC",
+            K::Constructor,
+            Some("__allocating_init"),
+            &["Distributed", "LocalTestingDistributedActorSystem"],
+        ),
+        (
+            "$sS2cEycfC",
+            K::Constructor,
+            Some("init"),
+            &["Swift", "CancellationError"],
+        ),
+        (
+            "$s7Runtime7PDBFileCfd",
+            K::Destructor,
+            Some("deinit"),
+            &["Runtime", "PDBFile"],
+        ),
+        (
+            "$ss12__SwiftValueCfD",
+            K::Destructor,
+            Some("__deallocating_deinit"),
+            &["Swift", "__SwiftValue"],
+        ),
+        // A private or local name's discriminator is not part of it.
+        (
+            "_TF13devirt_accessP5_DISC15getPrivateClassFT_CS_P5_DISC12PrivateClass",
+            K::Function,
+            Some("getPrivateClass"),
+            &["devirt_access"],
+        ),
+        (
+            "$s4main6myFuncyyF1xL_SivpfF",
+            K::CompilerGenerated,
+            Some("x"),
+            &["main", "myFunc"],
+        ),
+        (
+            "$s13__lldb_expr_110$10016c2d8yXZ1B10$10016c2e0LLC",
+            K::Type,
+            Some("B"),
+            &["__lldb_expr_1", "(unknown context at $10016c2d8)"],
+        ),
+        (
+            "$SSC9SomeErrorLeVD",
+            K::Type,
+            Some("related decl 'e' for SomeError"),
+            &["__C_Synthesized"],
+        ),
+        // Contexts continue out of functions and extensions.
+        (
+            "_TFVFE15nested_genericsSS3fooFT_T_L_6CheeseCfT8materialx_GS0_x_",
+            K::Constructor,
+            Some("init"),
+            &["Swift", "String", "foo", "Cheese"],
+        ),
+    ] {
+        check(symbol, kind, name, scope);
+    }
+}
+
+/// The outermost layer decides the kind, the innermost one the names.
+#[cfg(feature = "swift")]
+#[test]
+fn swift_layers() {
+    use SymbolKind as K;
+    for (symbol, kind, name, scope) in [
+        (
+            "$s4main3fooyySiFyyXEfU_TA.1",
+            K::Thunk,
+            Some("closure #1"),
+            &["main", "foo"][..],
+        ),
+        (
+            "$ss17FixedWidthIntegerP19leadingZeroBitCountSivgTj",
+            K::Thunk,
+            Some("leadingZeroBitCount"),
+            &["Swift", "FixedWidthInteger"],
+        ),
+        (
+            "_TTWC13call_protocol1CS_1PS_FS1_3foofT_Si",
+            K::Thunk,
+            Some("foo"),
+            &["call_protocol", "P"],
+        ),
+        (
+            "$s4main3FooC3fooyyFAA3BarCADyyFTV",
+            K::Thunk,
+            Some("foo"),
+            &["main", "Foo"],
+        ),
+        (
+            "_TToFC3foo3bar3basfT3zimCS_3zim_T_",
+            K::Thunk,
+            Some("bas"),
+            &["foo", "bar"],
+        ),
+        // A specialization is still the function.
+        (
+            "_TTSg5Si___TTSf1cl35_TFF7specgen6callerFSiT_U_FTSiSi_T_Si___TF7specgen12take_closureFFTSiSi_T_T_",
+            K::Function,
+            Some("take_closure"),
+            &["specgen"],
+        ),
+        (
+            "$s11Distributed012LocalTestingA11ActorSystemCMn",
+            K::TypeInfo,
+            Some("LocalTestingDistributedActorSystem"),
+            &["Distributed"],
+        ),
+        (
+            "$sSnyxGSEsSERzrlMc",
+            K::CompilerGenerated,
+            Some("Range"),
+            &["Swift"],
+        ),
+        (
+            "$sSSs33ExpressibleByUnicodeScalarLiteralsWP",
+            K::VTable,
+            Some("String"),
+            &["Swift"],
+        ),
+        ("$sBBWV", K::VTable, None, &[]),
+        ("$s4main1x_WZ", K::CompilerGenerated, Some("x"), &["main"]),
+        // One initializer for two variables has no single name.
+        ("$s4main1x_1y_WZ", K::CompilerGenerated, None, &[]),
+        (
+            "$s9MacroUser13testStringify1a1bySi_SitF9stringifyfMf1_",
+            K::CompilerGenerated,
+            Some("stringify"),
+            &["MacroUser", "testStringify"],
+        ),
+        ("_TtSb", K::Type, Some("Bool"), &["Swift"]),
+        ("_TtTSiSu_", K::Type, None, &[]),
+        // Two symbols in a row are not one name.
+        ("_$S3BBBBf0602365061_", K::Unspecified, None, &[]),
+        // A context may be a layer too: the initial value of `state`.
+        (
+            "_TFIZvV8mangling10HasVarInit5stateSbiu_KT_Sb",
+            K::Closure,
+            Some("implicit closure #1"),
+            &["mangling", "HasVarInit", "state"],
+        ),
+    ] {
+        check(symbol, kind, name, scope);
+    }
+}
+
+#[cfg(feature = "d")]
+#[test]
+fn d_names() {
+    use SymbolKind as K;
+    for (symbol, kind, name, scope) in [
+        ("_Dmain", K::Function, Some("D main"), &[][..]),
+        (
+            "_D3std5stdio4File5closeMFNfZv",
+            K::Function,
+            Some("close"),
+            &["std", "stdio", "File"],
+        ),
+        (
+            "_D3app9globalInti",
+            K::Variable,
+            Some("globalInt"),
+            &["app"],
+        ),
+        (
+            "_D3std11parallelism20ParallelForeachError6__ctorMFZCQByQBxQBn",
+            K::Constructor,
+            Some("this"),
+            &["std", "parallelism", "ParallelForeachError"],
+        ),
+        (
+            "_D3std4zlib10UnCompress6__dtorMFNlZv",
+            K::Destructor,
+            Some("~this"),
+            &["std", "zlib", "UnCompress"],
+        ),
+        (
+            "_D3foo3bar__T3bazTiZ3quxFZv",
+            K::Function,
+            Some("qux"),
+            &["foo", "bar", "baz"],
+        ),
+        (
+            "_D3std3uni18simpleCaseFoldingsFNfwZ5Range6__ctorMFNaNbNcNiNfwZSQCjQCiQChFNfwZQBq",
+            K::Constructor,
+            Some("this"),
+            &["std", "uni", "simpleCaseFoldings", "Range"],
+        ),
+        // A compiler special reports what it was made for.
+        (
+            "_D3std8encoding25EncodingSchemeUtf16Native6__initZ",
+            K::CompilerGenerated,
+            Some("EncodingSchemeUtf16Native"),
+            &["std", "encoding"],
+        ),
+        (
+            "_D3std6base6415Base64Exception6__vtblZ",
+            K::VTable,
+            Some("Base64Exception"),
+            &["std", "base64"],
+        ),
+        (
+            "_D3std6digest6Digest11__InterfaceZ",
+            K::TypeInfo,
+            Some("Digest"),
+            &["std", "digest"],
+        ),
+        ("_D6__initZ", K::CompilerGenerated, None, &[]),
+        // `Z` in place of a type marks an internal symbol.
+        (
+            "_D3app11__moduleRefZ",
+            K::CompilerGenerated,
+            Some("__moduleRef"),
+            &["app"],
+        ),
+    ] {
+        check(symbol, kind, name, scope);
+    }
+}
+
+#[cfg(feature = "swift")]
+#[test]
+fn swift_names_say_when_they_have_arguments() {
+    let demangled = Demangler::new()
+        .demangle("$S3nix7MyclassCfd7MyaliasL_ayx__GD")
+        .unwrap();
+    let args: Vec<bool> = demangled
+        .symbol()
+        .unwrap()
+        .scope()
+        .map(|name| name.has_generic_args())
+        .collect();
+    // `deinit`, `Myclass<A>`, `nix`.
+    assert_eq!(args, [false, true, false]);
+}
+
+#[cfg(feature = "d")]
+#[test]
+fn d_names_say_when_they_have_arguments() {
+    let demangled = Demangler::new()
+        .demangle("_D3foo3bar__T3bazTiZ3quxFZv")
+        .unwrap();
+    let class = demangled.symbol().unwrap().scope().next().unwrap();
+    assert_eq!(
+        (class.as_str(), class.has_generic_args()),
+        (Some("baz"), true)
+    );
+}
+
 #[cfg(feature = "cpp-itanium")]
 #[test]
 fn names_say_when_they_are_one_piece_and_have_arguments() {
@@ -291,17 +586,36 @@ fn names_without_a_tree_have_no_view() {
     );
 }
 
+/// One reference corpus and what the view must get out of it.
+struct Corpus {
+    file: &'static str,
+    /// The backend it needs is built in.
+    enabled: bool,
+    /// What the printed text puts between a scope and the name in it.
+    separator: &'static str,
+    /// How many symbols have a name. This count only rises.
+    named: usize,
+    /// For how many the text spells the whole path. This count only rises.
+    whole: usize,
+}
+
 /// Every corpus name must appear in the printed text, in scope order.
 ///
 /// The printed text is checked against reference demanglers elsewhere, so this
 /// ties the view to them. Returns how many symbols had a name, and for how many
 /// of those the text spells the whole path in one piece; `None` without `refs/`.
-fn agrees_with_text(file: &str) -> Option<(usize, usize)> {
-    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+fn agrees_with_text(corpus: &Corpus) -> Option<(usize, usize)> {
+    let Corpus {
+        file, separator, ..
+    } = *corpus;
+    // Swift writes a local name before its context (`x in f`), so its names
+    // are not in order, and three library types as `[A]`, `[A : B]` and `A?`.
+    let swift = file.starts_with("swift/");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("refs")
         .join(file);
     // `refs/` is not part of the published crate.
-    let bytes = std::fs::read(&corpus).ok()?;
+    let bytes = std::fs::read(path).ok()?;
     let parser = Demangler::new();
     let mut named = 0;
     let mut whole = 0;
@@ -329,21 +643,29 @@ fn agrees_with_text(file: &str) -> Option<(usize, usize)> {
         let mut path: Vec<String> = symbol.scope().map(|name| name.to_string()).collect();
         path.reverse();
         path.push(name.to_string());
+        let sugar = swift
+            && path.windows(2).any(|pair| {
+                pair[0] == "Swift" && matches!(&*pair[1], "Array" | "Dictionary" | "Optional")
+            });
         let mut rest = text.as_str();
-        for name in &path {
+        // The reference leaves `init` out of a specialized constructor.
+        let nameless = |name: &String| swift && name == "init" && text.contains(".<");
+        for name in path.iter().filter(|name| !sugar && !nameless(name)) {
             let Some(at) = rest.find(name.as_str()) else {
                 panic!("{file}: {}\n  text  {text}\n  names {path:?}", &line[..end]);
             };
-            rest = &rest[at + name.len()..];
+            if !swift {
+                rest = &rest[at + name.len()..];
+            }
         }
         // With nothing between the names, the text spells the whole path, so
-        // a scope the view missed would show up as a `::` before it.
-        let whole_path = path.join("::");
+        // a scope the view missed would show up as a separator before it.
+        let whole_path = path.join(separator);
         let mut spelled = text.match_indices(whole_path.as_str()).peekable();
         if spelled.peek().is_some() {
             whole += 1;
             assert!(
-                spelled.any(|(at, _)| !text[..at].ends_with("::")),
+                spelled.any(|(at, _)| !text[..at].ends_with(separator)),
                 "{file}: {} has more scope than {whole_path}: {text}",
                 &line[..end]
             );
@@ -352,52 +674,86 @@ fn agrees_with_text(file: &str) -> Option<(usize, usize)> {
     Some((named, whole))
 }
 
-/// Per corpus: the backend it needs, how many symbols have a name, and for how
-/// many the whole path was checked. These counts only rise.
-const CORPORA: [(&str, bool, usize, usize); 5] = [
-    (
-        "cpp/itanium/DemangleTestCases.inc",
-        cfg!(feature = "cpp-itanium"),
-        29_912,
-        24_614,
-    ),
-    (
-        "cpp/msvc/real-torch-2.5.1-cpu-win64-torch_cpu.txt",
-        cfg!(feature = "cpp-msvc"),
-        57_476,
-        54_129,
-    ),
-    (
-        "cpp/legacy/gnu-v2-large.txt",
-        cfg!(feature = "cpp-gnu-v2"),
-        1_523,
-        1_470,
-    ),
-    (
-        "rust/corpus/toolchain-1.100.0-rustc-v0.txt",
-        cfg!(feature = "rust"),
-        2_000,
-        495,
-    ),
-    (
-        "rust/corpus/toolchain-1.75.0-legacy.txt",
-        cfg!(feature = "rust"),
-        1_180,
-        1_180,
-    ),
+const CORPORA: [Corpus; 9] = [
+    Corpus {
+        file: "cpp/itanium/DemangleTestCases.inc",
+        enabled: cfg!(feature = "cpp-itanium"),
+        separator: "::",
+        named: 29_912,
+        whole: 24_614,
+    },
+    Corpus {
+        file: "cpp/msvc/real-torch-2.5.1-cpu-win64-torch_cpu.txt",
+        enabled: cfg!(feature = "cpp-msvc"),
+        separator: "::",
+        named: 57_476,
+        whole: 54_129,
+    },
+    Corpus {
+        file: "cpp/legacy/gnu-v2-large.txt",
+        enabled: cfg!(feature = "cpp-gnu-v2"),
+        separator: "::",
+        named: 1_523,
+        whole: 1_470,
+    },
+    Corpus {
+        file: "rust/corpus/toolchain-1.100.0-rustc-v0.txt",
+        enabled: cfg!(feature = "rust"),
+        separator: "::",
+        named: 2_000,
+        whole: 495,
+    },
+    Corpus {
+        file: "rust/corpus/toolchain-1.75.0-legacy.txt",
+        enabled: cfg!(feature = "rust"),
+        separator: "::",
+        named: 1_180,
+        whole: 1_180,
+    },
+    Corpus {
+        file: "swift/toolchain-6.4.2-manglings.txt",
+        enabled: cfg!(feature = "swift"),
+        separator: ".",
+        named: 23_830,
+        whole: 22_375,
+    },
+    Corpus {
+        file: "swift/manglings.txt",
+        enabled: cfg!(feature = "swift"),
+        separator: ".",
+        named: 344,
+        whole: 289,
+    },
+    Corpus {
+        file: "d/libphobos-2.110.0.tsv",
+        enabled: cfg!(feature = "d"),
+        separator: ".",
+        named: 10_718,
+        whole: 3_719,
+    },
+    Corpus {
+        file: "d/hand.tsv",
+        enabled: cfg!(feature = "d"),
+        separator: ".",
+        named: 168,
+        whole: 162,
+    },
 ];
 
 #[test]
 fn corpus_names_appear_in_the_printed_text() {
-    for (file, enabled, named_floor, whole_floor) in CORPORA {
-        if enabled && let Some((named, whole)) = agrees_with_text(file) {
+    for corpus in CORPORA {
+        let file = corpus.file;
+        if corpus.enabled
+            && let Some((named, whole)) = agrees_with_text(&corpus)
+        {
             println!("{file}: {named} named, {whole} spelled whole");
             assert!(
-                named >= named_floor,
+                named >= corpus.named,
                 "{file}: only {named} symbols had a name"
             );
             assert!(
-                whole >= whole_floor,
+                whole >= corpus.whole,
                 "{file}: only {whole} paths were checked whole"
             );
         }

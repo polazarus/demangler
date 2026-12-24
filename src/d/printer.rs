@@ -17,7 +17,7 @@ use crate::parse::{Escape, write_escaped};
 pub fn print<W: fmt::Write + ?Sized>(root: &Root<'_>, out: &mut W) -> fmt::Result {
     match root {
         Root::Main => out.write_str("D main"),
-        Root::Symbol(symbol) => print_symbol(symbol, out, true),
+        Root::Symbol(symbol) | Root::Internal(symbol) => print_symbol(symbol, out, true),
     }
 }
 
