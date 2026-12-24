@@ -335,14 +335,13 @@ struct Parser<'a, 's> {
     max_depth: u32,
     /// Node and work budget accounting.
     builder: Builder,
-    /// One past the latest `cache` entry of each absolute offset in the symbol;
+    /// One past the `cache` entry of each absolute offset in the symbol;
     /// zero when nothing was parsed there. Few offsets start a production, so
     /// the per-byte table holds an index rather than the entry.
     cached: Vec<u32>,
-    /// Nodes already parsed, in completion order, with the offset just past the
-    /// production. A cache hit must advance the cursor,
-    /// otherwise a caller parsing at an already-seen offset would stop making
-    /// progress.
+    /// The latest node parsed at each offset that has one, with the offset just
+    /// past the production. A cache hit must advance the cursor, otherwise a
+    /// caller parsing at an already-seen offset would stop making progress.
     cache: Vec<(Production, NodeRef<'a>, usize)>,
     /// Late-bound lifetimes in scope for the current production.
     binder_depth: u64,
@@ -605,12 +604,27 @@ impl<'a, 's> Parser<'a, 's> {
             Production::Const => self.const_inner(checkpoint)?,
         };
         let end = self.pos();
-        self.cache.push((production, node.clone(), end));
-        if let Some(slot) = self.cached.get_mut(start) {
-            // The node budget keeps the count far below `u32::MAX`.
-            *slot = u32::try_from(self.cache.len()).unwrap_or(0);
-        }
+        self.remember(start, (production, node.clone(), end));
         Ok(node)
+    }
+
+    /// Cache the production parsed at the absolute offset `start`.
+    ///
+    /// Another production at the same offset replaces the entry, so the cache
+    /// never outgrows the input.
+    fn remember(&mut self, start: usize, entry: (Production, NodeRef<'a>, usize)) {
+        let Some(slot) = self.cached.get_mut(start) else {
+            return;
+        };
+        let known = usize::try_from(*slot)
+            .ok()
+            .and_then(|slot| self.cache.get_mut(slot.checked_sub(1)?));
+        if let Some(known) = known {
+            *known = entry;
+        } else if let Ok(next) = u32::try_from(self.cache.len() + 1) {
+            self.cache.push(entry);
+            *slot = next;
+        }
     }
 
     /// The latest production parsed at the absolute offset `start`.

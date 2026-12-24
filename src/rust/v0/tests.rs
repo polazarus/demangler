@@ -642,3 +642,19 @@ fn ast_is_inspectable() {
         NodeData::Const(ConstValueKind::Integer { negative: false })
     ));
 }
+
+#[test]
+fn alternating_productions_at_one_offset_reuse_its_cache_entry() {
+    // The cache is bounded by the input length, not by the work spent
+    // re-entering one offset as different productions.
+    let symbol = b"_RNvC1a1b";
+    let limits = ParserLimits::from_effective(DEFAULT_BUDGET, true);
+    let mut state = State::new(limits.cursor());
+    let input = Cursor::new(symbol, 0, &mut state).unwrap();
+    let mut parser = Parser::new(input, 2, limits).unwrap();
+    for _ in 0..symbol.len() {
+        let _ = parser.enter_at(0, Production::Path).unwrap();
+        let _ = parser.enter_at(0, Production::Type).unwrap();
+    }
+    assert!(parser.cache.len() <= symbol.len());
+}
