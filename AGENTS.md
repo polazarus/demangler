@@ -120,7 +120,7 @@ Read the matching skill before that work; this file keeps only the invariants.
 ## Git
 
 - Primary branch `main`; remote `origin` =
-  `git@github.com:polazarus/demangler.git`.
+  `https://github.com/polazarus/demangler.git`.
 - Never amend, rebase, force-push or hard-reset without explicit permission.
 - Do not tag, push or open PRs unless asked.
 
