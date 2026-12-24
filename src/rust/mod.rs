@@ -64,6 +64,7 @@
 //! expectations.
 
 mod legacy;
+pub(crate) mod names;
 mod node;
 mod printer;
 mod v0;

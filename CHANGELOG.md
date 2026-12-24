@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `Demangled::symbol()` gives a C++ or Rust symbol's name, enclosing scope and
+  kind (`SymbolInfo`, `Name`, `Scope`, `SymbolKind`) without walking the
+  scheme-specific tree. It adds nothing to the tree.
+
 ## [0.5.1] - 2026-12-24
 
 ### Changed

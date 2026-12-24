@@ -329,6 +329,27 @@ impl<'a> Demangled<'a> {
         }
     }
 
+    /// The symbol's name, scope and kind, read from the parsed tree.
+    ///
+    /// Available for C++ and Rust; `None` for every other language and for a
+    /// name with no parsed tree. See [`SymbolInfo`](crate::SymbolInfo).
+    #[cfg(any(
+        feature = "cpp-itanium",
+        feature = "cpp-msvc",
+        feature = "cpp-gnu-v2",
+        feature = "rust"
+    ))]
+    #[must_use]
+    pub fn symbol(&self) -> Option<crate::SymbolInfo<'_>> {
+        match &self.text {
+            #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+            Text::Cpp(ast) => Some(crate::SymbolInfo::cpp(ast)),
+            #[cfg(feature = "rust")]
+            Text::Rust(ast) => Some(crate::SymbolInfo::rust(ast)),
+            _ => None,
+        }
+    }
+
     /// The C++ tree, when this is a C++ result.
     #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
     #[must_use]

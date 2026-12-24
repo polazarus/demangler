@@ -32,6 +32,11 @@ pub(super) fn print<W: fmt::Write + ?Sized>(
     printer.write_text(ast.suffix().as_bytes(), Escape::Verbatim)
 }
 
+/// Render one type in the compact form, outside any `for<...>` binder.
+pub(super) fn print_type<W: fmt::Write + ?Sized>(node: &NodeRef<'_>, out: &mut W) -> fmt::Result {
+    Printer::new(out, true).ty(node)
+}
+
 /// Render `ast` and return the printer's visit, depth and byte counts.
 ///
 /// Test-only: the corpus differential test compares the counts with the

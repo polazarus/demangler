@@ -185,6 +185,40 @@ try the Rust parser and report `RustLegacy` or `RustV0` from the parsed
 encoding. Forced schemes and `Selection` never retag a failed C++ parse as
 Rust.
 
+## Names, scopes and kinds
+
+For C++ and Rust, `Demangled::symbol()` answers the usual questions without a
+walk over the parsed tree, in the same way for every scheme:
+
+```rust
+use demangler::{Demangler, SymbolKind};
+
+let demangled = Demangler::new().demangle("_ZN3foo3Bar3bazEv")?;
+let symbol = demangled.symbol().unwrap();
+assert_eq!(symbol.kind(), SymbolKind::Function);
+assert_eq!(symbol.name().unwrap().to_string(), "baz");
+
+// Innermost first.
+let scope: Vec<String> = symbol.scope().map(|name| name.to_string()).collect();
+assert_eq!(scope, ["Bar", "foo"]);
+```
+
+It reports only what the mangling says:
+
+- C++ does not tell a namespace from a class, so a scope is a list of names.
+- Rust does not tell a function from a static: the kind is `Unspecified`. A
+  method's scope is the path of its `Self` type; the trait is not reported.
+- A legacy Rust symbol of a trait method keeps its whole `<T as Trait>` element
+  as one name, as the mangling does.
+- A vtable, type information, guard or thunk has the name and scope of the type
+  or symbol it is about. Type information for `int` has no name.
+- Names leave out generic arguments (`has_generic_args()` says there are some),
+  a conversion operator's target type and a lambda's parameters.
+
+`Name::as_str()` borrows a name that is one piece of text and is `None` for one
+that has to be assembled, such as `~Foo`; `Display` writes them all. Nothing is
+cached, so each call walks the tree again.
+
 ## Parsed trees
 
 Every backend keeps its parsed tree. `Demangled::ast()` borrows it as an

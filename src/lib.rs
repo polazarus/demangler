@@ -217,6 +217,14 @@ mod scheme;
 
 mod selection;
 
+#[cfg(any(
+    feature = "cpp-itanium",
+    feature = "cpp-msvc",
+    feature = "cpp-gnu-v2",
+    feature = "rust"
+))]
+mod symbol;
+
 /// Swift mangling parser and printer (pure Rust, `no_std` + `alloc`).
 #[cfg(feature = "swift")]
 pub mod swift;
@@ -286,6 +294,13 @@ pub use result::AstRef;
 pub use result::Demangled;
 pub use scheme::{Language, Scheme};
 pub use selection::{Selection, Selector};
+#[cfg(any(
+    feature = "cpp-itanium",
+    feature = "cpp-msvc",
+    feature = "cpp-gnu-v2",
+    feature = "rust"
+))]
+pub use symbol::{Name, Scope, SymbolInfo, SymbolKind};
 
 #[cfg(test)]
 mod tests;

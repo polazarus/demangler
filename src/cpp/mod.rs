@@ -97,6 +97,7 @@ pub(crate) mod legacy;
 mod msvc;
 #[cfg(feature = "cpp-msvc")]
 mod msvc_printer;
+pub(crate) mod names;
 mod node;
 #[cfg(feature = "cpp-itanium")]
 mod parser;
@@ -542,6 +543,11 @@ impl<'a> Ast<'a> {
     #[must_use]
     pub(crate) const fn dialect(&self) -> Dialect {
         self.dialect
+    }
+
+    /// The root node, borrowed from the tree.
+    pub(crate) fn root_node(&self) -> &Node<'a> {
+        &self.root
     }
 
     /// The root [`Kind::Encoding`] node.

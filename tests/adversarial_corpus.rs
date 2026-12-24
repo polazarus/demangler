@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use demangler::{Demangler, Scheme};
+use demangler::{Demangled, Demangler, Scheme};
 
 /// Each corpus with the schemes its lines are also forced through: detection
 /// may classify a rejected line as plain C and never show it to the parser.
@@ -53,6 +53,31 @@ fn check(name: &str, symbol: &[u8], schemes: &[Scheme]) {
     }
 }
 
+/// Length of every name `Demangled::symbol` gives for `demangled`.
+#[cfg(any(
+    feature = "cpp-itanium",
+    feature = "cpp-msvc",
+    feature = "cpp-gnu-v2",
+    feature = "rust"
+))]
+fn view(demangled: &Demangled<'_>) -> usize {
+    demangled.symbol().map_or(0, |symbol| {
+        let scope: usize = symbol.scope().map(|name| name.to_string().len()).sum();
+        scope + symbol.name().map_or(0, |name| name.to_string().len())
+    })
+}
+
+/// No enabled backend has a view.
+#[cfg(not(any(
+    feature = "cpp-itanium",
+    feature = "cpp-msvc",
+    feature = "cpp-gnu-v2",
+    feature = "rust"
+)))]
+const fn view(_: &Demangled<'_>) -> usize {
+    0
+}
+
 /// [`check`] for detection (`None`) or one forced scheme.
 fn check_one(name: &str, symbol: &[u8], scheme: Option<Scheme>) {
     let bytes = symbol.to_vec();
@@ -65,7 +90,9 @@ fn check_one(name: &str, symbol: &[u8], scheme: Option<Scheme>) {
                     || demangler.demangle_bytes(&bytes),
                     |scheme| demangler.demangle_bytes_with_scheme(scheme, &bytes),
                 )
-                .map_or(0, |demangled| demangled.to_string().len())
+                .map_or(0, |demangled| {
+                    demangled.to_string().len() + view(&demangled)
+                })
         }));
         let _ = tx.send(result);
     });
