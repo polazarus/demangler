@@ -9,13 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Speed up Microsoft C++ parsing by rendering each back-reference key once.
+- Speed up Microsoft C++ parsing by comparing back-reference entries directly
+  instead of rendering them to text.
 - Reduce allocations in the C++, Rust and Swift parsers by storing up to two
   children inline in each AST node.
 - Speed up Rust v0 parsing by replacing the per-byte checkpoint and node tables
   with one compact index.
 - Speed up scheme detection by running each failed parse prefilter once when no
   budget is configured.
+
+### Fixed
+
+- Microsoft C++ types that differ only in a function pointer's parameters or
+  calling convention, an enclosing function or a template's symbol argument
+  take separate back-reference slots (`?f@@YAXP6AXH@ZP6AXN@Z1@Z`); the second
+  one was dropped, so a later reference failed or named the wrong type.
 
 ## [0.5.0] - 2026-12-01
 

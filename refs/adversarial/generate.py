@@ -61,10 +61,16 @@ def itanium_doubling(levels):
 
 def msvc_function_pointers(name, fan, levels):
     """Function pointers that each take the previous parameter `fan` times."""
-    out = "?f@@YAXPAU" + "A" * name + "@@"
+    out = "PAU" + "A" * name + "@@"
     for level in range(levels):
         out += "P6AX" + str(level) * fan + "@Z"
-    return out + "@Z"
+    return out
+
+
+def msvc_twins(name, fan, levels):
+    """Two templates that spell the same doubling graph separately."""
+    template = "V?$T@" + msvc_function_pointers(name, fan, levels) + "@@"
+    return "?f@@YAX" + template * 2 + "@Z"
 
 
 write("cpp-itanium.txt", [
@@ -98,8 +104,13 @@ write("cpp-msvc.txt", [
     "?f@@YAX" + "".join("PAU" + "A" * 3000 + f"{i}@@" for i in range(12)) + "9@Z",
     "?f@@YAX" + "".join(f"PAUs{i}@@" for i in range(2000)) + "@Z",
     "?f@" + "".join(f"n{i}@" for i in range(4000)) + "@YAXXZ",
-    msvc_function_pointers(1, 2, 9),
-    msvc_function_pointers(20000, 8, 9),
+    # Function pointers that multiply the previous parameter, once accepted.
+    "?f@@YAX" + msvc_function_pointers(1, 2, 5) + "@Z",
+    "?f@@YAX" + msvc_function_pointers(20000, 8, 9) + "@Z",
+    # Equal graphs that share nothing, compared for the same slot.
+    msvc_twins(1, 2, 4),
+    msvc_twins(1, 8, 8),
+    msvc_twins(20000, 8, 8),
     # Wide parameter lists and nested templates.
     "?f@@YAX" + "H" * 6000 + "@Z",
     "?f@@YAX" + "H" * 30000 + "@Z",

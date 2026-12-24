@@ -14,7 +14,6 @@
 //! [`Kind::Opaque`] nodes.
 
 use alloc::{borrow::Cow, rc::Rc, string::String, vec::Vec};
-use core::ops::Range;
 
 use crate::parse::{Cursor, State};
 
@@ -182,8 +181,8 @@ struct FuncClass {
 struct Parser<'a, 's> {
     input: Cursor<'a, 's>,
     bytes: &'a [u8],
-    names: BackrefTable<'a>,
-    types: BackrefTable<'a>,
+    names: Vec<NodeRef<'a>>,
+    types: Vec<NodeRef<'a>>,
     limits: ParseLimits,
     depth: u32,
     nodes: u32,
@@ -207,8 +206,8 @@ impl<'a, 's> Parser<'a, 's> {
         Ok(Self {
             input: Cursor::new(bytes, 0, state)?,
             bytes,
-            names: BackrefTable::default(),
-            types: BackrefTable::default(),
+            names: Vec::new(),
+            types: Vec::new(),
             limits,
             depth: 0,
             nodes: 0,
@@ -391,7 +390,6 @@ impl<'a, 's> Parser<'a, 's> {
     fn backref_name(&mut self) -> Result<NodeRef<'a>, ParseError> {
         let index = self.backref_index()?;
         self.names
-            .nodes
             .get(index)
             .cloned()
             .ok_or_else(|| self.error(ParseErrorKind::Invalid))
@@ -400,7 +398,6 @@ impl<'a, 's> Parser<'a, 's> {
     fn backref_type(&mut self) -> Result<NodeRef<'a>, ParseError> {
         let index = self.backref_index()?;
         self.types
-            .nodes
             .get(index)
             .cloned()
             .ok_or_else(|| self.error(ParseErrorKind::Invalid))
@@ -410,39 +407,39 @@ impl<'a, 's> Parser<'a, 's> {
         self.backref_type()
     }
 
-    /// Remember `node` in one of the two ten-slot back-reference tables.
+    /// Remember `node` in one of the two ten-slot back-reference tables, unless
+    /// an equal node is there already.
     ///
     /// Names and types are numbered separately, so `types` selects the table.
     /// The ten slots are the format's digit back-references (`0`-`9`). The cap
-    /// is tested before the dedup scan, and a repeated node is recognised by
-    /// pointer identity before the rendered-key comparison. Every compared key
-    /// charges its expanded node visits to the work budget, because a key
-    /// renders a shared DAG node once per reference.
+    /// is tested before the dedup scan, whose comparisons are charged to the
+    /// work budget. The depth check bounds their recursion: every node in a
+    /// table passed it.
     fn memorize(&mut self, types: bool, node: NodeRef<'a>) -> Result<(), ParseError> {
-        let table = if types {
-            &self.types.nodes
-        } else {
-            &self.names.nodes
-        };
-        if table.len() >= MAX_BACKREFS || table.iter().any(|existing| Rc::ptr_eq(existing, &node)) {
+        let table = if types { &self.types } else { &self.names };
+        if table.len() >= MAX_BACKREFS {
             return Ok(());
         }
         let limit = super::printer_depth_limit(super::Dialect::Msvc);
-        let mut cost = 0_usize;
-        for candidate in table.iter().chain(core::iter::once(&node)) {
-            if usize::try_from(candidate.print_depth()).map_or(true, |depth| depth > limit) {
-                return Err(self.error(ParseErrorKind::Budget(BudgetKind::ParseDepth)));
+        if usize::try_from(node.print_depth()).map_or(true, |depth| depth > limit) {
+            return Err(self.error(ParseErrorKind::Budget(BudgetKind::ParseDepth)));
+        }
+        let mut fuel = self.work_limit.saturating_sub(self.work);
+        for existing in table {
+            match same_node(existing, &node, &mut fuel) {
+                Some(false) => {}
+                Some(true) => {
+                    self.work = self.work_limit.saturating_sub(fuel);
+                    return Ok(());
+                }
+                None => return Err(self.error(ParseErrorKind::Budget(BudgetKind::Work))),
             }
-            cost = cost.saturating_add(candidate.print_visits());
         }
-        self.tick_n(cost);
-        if self.work > self.work_limit {
-            return Err(self.error(ParseErrorKind::Budget(BudgetKind::Work)));
-        }
+        self.work = self.work_limit.saturating_sub(fuel);
         if types {
-            self.types.insert(node);
+            self.types.push(node);
         } else {
-            self.names.insert(node);
+            self.names.push(node);
         }
         Ok(())
     }
@@ -2609,137 +2606,35 @@ const fn rebased_hex(byte: u8) -> Option<u8> {
     }
 }
 
-/// One ten-slot back-reference table with the dedup key of every entry.
-///
-/// Keys are rendered once, when their node is memorized, and share one text
-/// buffer, so a lookup compares text instead of rendering the table again.
-#[derive(Default)]
-struct BackrefTable<'a> {
-    nodes: Vec<NodeRef<'a>>,
-    /// The key of each node as a range of `text`; `None` never matches.
-    keys: Vec<Option<Range<usize>>>,
-    text: String,
-}
+/// Text bytes one work unit of [`same_node`] compares.
+const TEXT_BYTES_PER_WORK: usize = 64;
 
-impl<'a> BackrefTable<'a> {
-    /// Append `node` unless an entry with the same key is present.
-    fn insert(&mut self, node: NodeRef<'a>) {
-        let start = self.text.len();
-        let key = if write_node_key(&node, &mut self.text) {
-            let (known, key) = self.text.split_at(start);
-            if self
-                .keys
-                .iter()
-                .flatten()
-                .any(|range| known.get(range.clone()) == Some(key))
-            {
-                self.text.truncate(start);
-                return;
-            }
-            Some(start..self.text.len())
-        } else {
-            self.text.truncate(start);
-            None
-        };
-        self.keys.push(key);
-        self.nodes.push(node);
+/// True when two nodes have the same kind, text and children, wherever in the
+/// input each was spelled; `None` when `fuel` runs out first.
+///
+/// A back-reference shares its node, so a graph reached through one is equal by
+/// identity. Two separately spelled graphs are walked once per reference, which
+/// `fuel` bounds: each visited pair costs one unit, plus its compared text.
+fn same_node(left: &NodeRef<'_>, right: &NodeRef<'_>, fuel: &mut usize) -> Option<bool> {
+    if Rc::ptr_eq(left, right) {
+        return Some(true);
     }
-}
-
-/// Append a stable key for deduplicating memorized names to `out`: two names
-/// are equal when they render to the same text.
-///
-/// Returns `false` when the node has no key; `out` may then hold a partial key
-/// that the caller truncates.
-///
-/// The caller bounds the recursion and charges the rendering: the node's
-/// print depth is checked against the printer's depth limit and its expanded
-/// visits are charged to the work budget before a key is built.
-fn write_node_key(node: &NodeRef<'_>, out: &mut String) -> bool {
-    let child = |index: usize, out: &mut String| {
-        node.children()
-            .get(index)
-            .is_some_and(|child| write_node_key(child, out))
-    };
-    let text = node.text().unwrap_or("");
-    match node.kind() {
-        Kind::UnqualifiedName => child(0, out),
-        Kind::NestedName => {
-            if !child(0, out) {
-                return false;
-            }
-            out.push_str("::");
-            child(1, out)
-        }
-        Kind::Name => {
-            if !child(0, out) {
-                return false;
-            }
-            let Some(args) = node.children().get(1) else {
-                return false;
-            };
-            out.push('<');
-            write_key_list(args.children(), out);
-            out.push('>');
-            true
-        }
-        Kind::LocalName => {
-            out.push_str("local:");
-            out.push_str(text);
-            true
-        }
-        Kind::TaggedType | Kind::QualifiedType => {
-            out.push_str(text);
-            out.push(' ');
-            child(0, out)
-        }
-        Kind::PointerType => {
-            out.push('*');
-            child(0, out)
-        }
-        Kind::ReferenceType => {
-            out.push('&');
-            child(0, out)
-        }
-        Kind::RvalueReferenceType => {
-            out.push_str("&&");
-            child(0, out)
-        }
-        Kind::ArrayType => {
-            out.push('[');
-            out.push_str(text);
-            out.push(']');
-            child(0, out)
-        }
-        Kind::FunctionType => {
-            out.push_str("fn(");
-            write_key_list(node.children(), out);
-            out.push(')');
-            true
-        }
-        Kind::MemberPointerType => {
-            if !child(0, out) {
-                return false;
-            }
-            out.push_str("::*");
-            child(1, out)
-        }
-        // Leaf names (identifiers, operators, substitutions, builtin types,
-        // MD5 names) key on their own text.
-        _ => {
-            out.push_str(text);
-            node.text().is_some()
+    let text_len = left.text().map_or(0, str::len);
+    if left.kind() != right.kind()
+        || left.child_count() != right.child_count()
+        || text_len != right.text().map_or(0, str::len)
+    {
+        *fuel = fuel.checked_sub(1)?;
+        return Some(false);
+    }
+    *fuel = fuel.checked_sub(1 + text_len / TEXT_BYTES_PER_WORK)?;
+    if left.text() != right.text() {
+        return Some(false);
+    }
+    for (left, right) in left.children().iter().zip(right.children()) {
+        if !same_node(left, right, fuel)? {
+            return Some(false);
         }
     }
-}
-
-/// Append the comma-terminated keys of `nodes`; one without a key is empty.
-fn write_key_list(nodes: &[NodeRef<'_>], out: &mut String) {
-    for node in nodes {
-        let start = out.len();
-        if !write_node_key(node, out) {
-            out.truncate(start);
-        }
-        out.push(',');
-    }
+    Some(true)
 }

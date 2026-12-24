@@ -205,3 +205,54 @@ fn an_equal_parameter_type_takes_one_back_reference_slot() {
         "void __cdecl f(int *, int *, char *, char *)"
     );
 }
+
+#[test]
+fn types_that_differ_below_the_surface_take_their_own_slots() {
+    // Each pair of parameters differs only in a function pointer's parameters,
+    // its calling convention, an enclosing function or a template's symbol
+    // argument, and the digit after them names the second one.
+    for (symbol, expected) in [
+        (
+            "?f@@YAXP6AXH@ZP6AXN@Z1@Z",
+            "void __cdecl f(void (__cdecl *)(int), void (__cdecl *)(double), \
+             void (__cdecl *)(double))",
+        ),
+        (
+            // Dropping the second slot would silently name `char *` here.
+            "?f@@YAXP6AXH@ZP6AXN@ZPAD1@Z",
+            "void __cdecl f(void (__cdecl *)(int), void (__cdecl *)(double), char *, \
+             void (__cdecl *)(double))",
+        ),
+        (
+            "?f@@YAXP6AXH@ZP6GXH@Z1@Z",
+            "void __cdecl f(void (__cdecl *)(int), void (__stdcall *)(int), \
+             void (__stdcall *)(int))",
+        ),
+        (
+            "?f@@YAXPAUS@?1??g@@YAXXZ@PAU1?1??h@@YAXXZ@1@Z",
+            "void __cdecl f(struct `void __cdecl g(void)'::`2'::S *, \
+             struct `void __cdecl h(void)'::`2'::S *, struct `void __cdecl h(void)'::`2'::S *)",
+        ),
+        (
+            "?f@@YAXV?$A@$1?x@@3HA@@V?$A@$1?y@@3HA@@1@Z",
+            "void __cdecl f(class A<&int x>, class A<&int y>, class A<&int y>)",
+        ),
+    ] {
+        let ast = cpp::parse(symbol.as_bytes(), demangler::Budget::default())
+            .unwrap_or_else(|error| panic!("{symbol}: {error}"));
+        assert_eq!(ast.to_string(), expected, "{symbol}");
+    }
+}
+
+#[test]
+fn comparing_equal_shared_types_is_charged_to_work() {
+    // Both templates spell the same graph, whose last parameter expands to
+    // 8^8 references, so comparing them has to stop at the work budget.
+    let pointers: String = (0..8)
+        .map(|slot| format!("P6AX{}@Z", slot.to_string().repeat(8)))
+        .collect();
+    let template = format!("V?$T@PAUA@@{pointers}@@");
+    let symbol = format!("?f@@YAX{template}{template}@Z");
+    let error = cpp::parse(symbol.as_bytes(), demangler::Budget::default()).unwrap_err();
+    assert_eq!(error.budget_kind(), Some(demangler::BudgetKind::Work));
+}
