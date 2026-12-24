@@ -18,7 +18,7 @@ use core::ops::Range;
 
 use crate::parse::{Cursor, State};
 
-use super::node::{Kind, Node, NodeRef};
+use super::node::{Children, Kind, Node, NodeRef};
 use super::{
     Ast, BudgetKind, MIN_WORK, ParseError, ParseErrorKind, ParseLimits, WORK_PER_BYTE, decode,
     owned_text,
@@ -223,7 +223,7 @@ impl<'a, 's> Parser<'a, 's> {
         // Like `llvm-undname`, ignore trailing characters after a complete
         // encoding. The RTTI type descriptor and typeinfo name parsers keep
         // their own exact end-of-input check, which rejects trailing text.
-        let root = self.make(Kind::Encoding, None, start, alloc::vec![shape])?;
+        let root = self.make(Kind::Encoding, None, start, [shape])?;
         Ok(Ast::from_root_msvc(root))
     }
 
@@ -330,7 +330,17 @@ impl<'a, 's> Parser<'a, 's> {
         kind: Kind,
         text: Option<Cow<'a, str>>,
         start: usize,
-        children: Vec<NodeRef<'a>>,
+        children: impl Into<Children<'a>>,
+    ) -> Result<NodeRef<'a>, ParseError> {
+        self.make_node(kind, text, start, children.into())
+    }
+
+    fn make_node(
+        &mut self,
+        kind: Kind,
+        text: Option<Cow<'a, str>>,
+        start: usize,
+        children: Children<'a>,
     ) -> Result<NodeRef<'a>, ParseError> {
         self.nodes = self
             .nodes
@@ -603,7 +613,7 @@ impl<'a, 's> Parser<'a, 's> {
         } else {
             self.make(Kind::Identifier, Some(decode(text)), start, Vec::new())?
         };
-        let name = self.make(Kind::UnqualifiedName, None, start, alloc::vec![leaf])?;
+        let name = self.make(Kind::UnqualifiedName, None, start, [leaf])?;
         if backref == NameBackref::Simple {
             self.memorize_name(Rc::clone(&name))?;
         }
@@ -661,7 +671,7 @@ impl<'a, 's> Parser<'a, 's> {
             start,
             Vec::new(),
         )?;
-        let name = self.make(Kind::UnqualifiedName, None, start, alloc::vec![leaf])?;
+        let name = self.make(Kind::UnqualifiedName, None, start, [leaf])?;
         if !key.is_empty() {
             // The namespace key is the value later back-references address.
             self.memorize_name(Rc::clone(&name))?;
@@ -703,12 +713,12 @@ impl<'a, 's> Parser<'a, 's> {
         }
         self.expect(b'?')?;
         let shape = self.parse_symbol_shape()?;
-        let encoding = self.make(Kind::Encoding, None, start, alloc::vec![shape])?;
+        let encoding = self.make(Kind::Encoding, None, start, [shape])?;
         self.make(
             Kind::LocalName,
             Some(Cow::Owned(alloc::format!("{discriminator}"))),
             start,
-            alloc::vec![encoding],
+            [encoding],
         )
     }
 
@@ -727,7 +737,7 @@ impl<'a, 's> Parser<'a, 's> {
         let args = self.parse_template_args()?;
         self.names = saved_names;
         self.types = saved_types;
-        let name = self.make(Kind::Name, None, start, alloc::vec![base, args])?;
+        let name = self.make(Kind::Name, None, start, [base, args])?;
         if backref == NameBackref::Template {
             self.memorize_name(Rc::clone(&name))?;
         }
@@ -746,7 +756,7 @@ impl<'a, 's> Parser<'a, 's> {
         } else {
             self.parse_basic_operator(start)?
         };
-        self.make(Kind::UnqualifiedName, None, start, alloc::vec![leaf])
+        self.make(Kind::UnqualifiedName, None, start, [leaf])
     }
 
     fn parse_basic_operator(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
@@ -841,17 +851,14 @@ impl<'a, 's> Parser<'a, 's> {
         for entry in scope.iter().rev() {
             prefix = Some(match prefix {
                 None => Rc::clone(entry),
-                Some(current) => self.make(
-                    Kind::NestedName,
-                    None,
-                    start,
-                    alloc::vec![current, Rc::clone(entry)],
-                )?,
+                Some(current) => {
+                    self.make(Kind::NestedName, None, start, [current, Rc::clone(entry)])?
+                }
             });
         }
         match prefix {
             None => Ok(base),
-            Some(prefix) => self.make(Kind::NestedName, None, start, alloc::vec![prefix, base]),
+            Some(prefix) => self.make(Kind::NestedName, None, start, [prefix, base]),
         }
     }
 
@@ -864,12 +871,9 @@ impl<'a, 's> Parser<'a, 's> {
         for entry in scope.iter().rev() {
             prefix = Some(match prefix {
                 None => Rc::clone(entry),
-                Some(current) => self.make(
-                    Kind::NestedName,
-                    None,
-                    start,
-                    alloc::vec![current, Rc::clone(entry)],
-                )?,
+                Some(current) => {
+                    self.make(Kind::NestedName, None, start, [current, Rc::clone(entry)])?
+                }
             });
         }
         Ok(prefix)
@@ -915,7 +919,7 @@ impl<'a, 's> Parser<'a, 's> {
                     Kind::TemplateParam,
                     Some(Cow::Borrowed("&symbol")),
                     start,
-                    alloc::vec![symbol],
+                    [symbol],
                 )?
             } else if self.starts_data_member_pointer_arg(auto_nttp) {
                 self.parse_data_member_pointer_arg(auto_nttp)?
@@ -1151,7 +1155,7 @@ impl<'a, 's> Parser<'a, 's> {
             Kind::GuardVariable,
             Some(Cow::Owned(alloc::format!("{index}"))),
             start,
-            alloc::vec![name],
+            [name],
         )
     }
 
@@ -1221,7 +1225,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.expect(b'A')?;
         let calling_conv = self.read_calling_conv()?;
         let text = Cow::Owned(alloc::format!("vcall{{{offset}, {calling_conv}}}"));
-        self.make(Kind::VCallThunk, Some(text), start, alloc::vec![name])
+        self.make(Kind::VCallThunk, Some(text), start, [name])
     }
 
     fn parse_local_static_guard(
@@ -1246,12 +1250,7 @@ impl<'a, 's> Parser<'a, 's> {
             0
         };
         let text = Cow::Owned(alloc::format!("{index}"));
-        self.make(
-            Kind::GuardVariable,
-            Some(text),
-            start,
-            alloc::vec![qualified],
-        )
+        self.make(Kind::GuardVariable, Some(text), start, [qualified])
     }
 
     fn parse_string_literal(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
@@ -1390,7 +1389,7 @@ impl<'a, 's> Parser<'a, 's> {
             Kind::Rtti,
             Some(Cow::Borrowed("type-descriptor")),
             start,
-            alloc::vec![ty],
+            [ty],
         )
     }
 
@@ -1409,7 +1408,7 @@ impl<'a, 's> Parser<'a, 's> {
         let text = Cow::Owned(alloc::format!(
             "base-class-descriptor ({nv_offset}, {vbptr_offset}, {vbtable_offset}, {flags})"
         ));
-        self.make(Kind::Rtti, Some(text), start, alloc::vec![name])
+        self.make(Kind::Rtti, Some(text), start, [name])
     }
 
     fn parse_rtti_untyped(
@@ -1422,12 +1421,7 @@ impl<'a, 's> Parser<'a, 's> {
         let scope = self.parse_scope_chain()?;
         let name = self.fold_name(base, &scope, start)?;
         self.expect(b'8')?;
-        self.make(
-            Kind::Rtti,
-            Some(Cow::Borrowed(text)),
-            start,
-            alloc::vec![name],
-        )
+        self.make(Kind::Rtti, Some(Cow::Borrowed(text)), start, [name])
     }
 
     fn parse_dynamic_structor(
@@ -1457,12 +1451,12 @@ impl<'a, 's> Parser<'a, 's> {
                 },
                 start,
             )?;
-            return self.make(kind, None, start, alloc::vec![entity, signature]);
+            return self.make(kind, None, start, [entity, signature]);
         }
         if known_static_member {
             return Err(self.error(ParseErrorKind::Invalid));
         }
-        self.make(kind, None, start, alloc::vec![entity])
+        self.make(kind, None, start, [entity])
     }
 
     fn parse_md5_name(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
@@ -1499,7 +1493,7 @@ impl<'a, 's> Parser<'a, 's> {
             Kind::Rtti,
             Some(Cow::Borrowed("type-descriptor-name")),
             start,
-            alloc::vec![ty],
+            [ty],
         )
     }
 
@@ -1529,7 +1523,7 @@ impl<'a, 's> Parser<'a, 's> {
             Kind::Variable,
             Some(Cow::Borrowed(storage)),
             start,
-            alloc::vec![name, ty],
+            [name, ty],
         )
     }
 
@@ -1682,7 +1676,7 @@ impl<'a, 's> Parser<'a, 's> {
                 Kind::OperatorName,
                 Some(Cow::Borrowed("operator")),
                 target,
-                alloc::vec![Rc::clone(ret)],
+                [Rc::clone(ret)],
             )?;
         }
         let name = self.fold_name(name.base, &name.scope, start)?;
@@ -1700,12 +1694,7 @@ impl<'a, 's> Parser<'a, 's> {
         };
         let node = self.make(kind, text, start, children)?;
         match thunk {
-            Some(text) => self.make(
-                Kind::Thunk,
-                Some(Cow::Owned(text)),
-                start,
-                alloc::vec![node],
-            ),
+            Some(text) => self.make(Kind::Thunk, Some(Cow::Owned(text)), start, [node]),
             None => Ok(node),
         }
     }
@@ -1787,7 +1776,7 @@ impl<'a, 's> Parser<'a, 's> {
 
     fn make_parameter(&mut self, ty: NodeRef<'a>) -> Result<NodeRef<'a>, ParseError> {
         let start = self.node_start(&ty);
-        self.make(Kind::Parameter, None, start, alloc::vec![ty])
+        self.make(Kind::Parameter, None, start, [ty])
     }
 
     fn read_throw_specification(&mut self) -> Result<bool, ParseError> {
@@ -2076,12 +2065,7 @@ impl<'a, 's> Parser<'a, 's> {
             self.tick()?;
         }
         let name = self.parse_fully_qualified_type_name()?;
-        self.make(
-            Kind::TaggedType,
-            Some(Cow::Borrowed(tag)),
-            start,
-            alloc::vec![name],
-        )
+        self.make(Kind::TaggedType, Some(Cow::Borrowed(tag)), start, [name])
     }
 
     fn is_pointer_type(&self) -> bool {
@@ -2125,17 +2109,14 @@ impl<'a, 's> Parser<'a, 's> {
             let function = self.make_function_type_node(start, signature)?;
             let node = match affinity {
                 PointerAffinity::Pointer => {
-                    self.make(Kind::PointerType, None, start, alloc::vec![function])?
+                    self.make(Kind::PointerType, None, start, [function])?
                 }
                 PointerAffinity::Reference => {
-                    self.make(Kind::ReferenceType, None, start, alloc::vec![function])?
+                    self.make(Kind::ReferenceType, None, start, [function])?
                 }
-                PointerAffinity::RvalueReference => self.make(
-                    Kind::RvalueReferenceType,
-                    None,
-                    start,
-                    alloc::vec![function],
-                )?,
+                PointerAffinity::RvalueReference => {
+                    self.make(Kind::RvalueReferenceType, None, start, [function])?
+                }
             };
             return self.apply_quals(node, pointer_quals);
         }
@@ -2143,14 +2124,10 @@ impl<'a, 's> Parser<'a, 's> {
         let auth = self.read_pointer_auth()?;
         let pointee = self.parse_type(TypeMode::Mangle)?;
         let node = match affinity {
-            PointerAffinity::Pointer => {
-                self.make(Kind::PointerType, None, start, alloc::vec![pointee])?
-            }
-            PointerAffinity::Reference => {
-                self.make(Kind::ReferenceType, None, start, alloc::vec![pointee])?
-            }
+            PointerAffinity::Pointer => self.make(Kind::PointerType, None, start, [pointee])?,
+            PointerAffinity::Reference => self.make(Kind::ReferenceType, None, start, [pointee])?,
             PointerAffinity::RvalueReference => {
-                self.make(Kind::RvalueReferenceType, None, start, alloc::vec![pointee])?
+                self.make(Kind::RvalueReferenceType, None, start, [pointee])?
             }
         };
         self.apply_quals(
@@ -2171,24 +2148,14 @@ impl<'a, 's> Parser<'a, 's> {
             let class = self.parse_fully_qualified_type_name()?;
             let signature = self.parse_function_type(true)?;
             let function = self.make_function_type_node(start, signature)?;
-            let node = self.make(
-                Kind::MemberPointerType,
-                None,
-                start,
-                alloc::vec![class, function],
-            )?;
+            let node = self.make(Kind::MemberPointerType, None, start, [class, function])?;
             return self.apply_quals(node, pointer_quals);
         }
         let (target_quals, _member) = self.read_qualifiers()?;
         let class = self.parse_fully_qualified_type_name()?;
         let pointee = self.parse_type(TypeMode::Drop)?;
         let pointee = self.apply_quals(pointee, target_quals)?;
-        let node = self.make(
-            Kind::MemberPointerType,
-            None,
-            start,
-            alloc::vec![class, pointee],
-        )?;
+        let node = self.make(Kind::MemberPointerType, None, start, [class, pointee])?;
         self.apply_quals(node, pointer_quals)
     }
 
@@ -2253,7 +2220,7 @@ impl<'a, 's> Parser<'a, 's> {
         for dimension in dimensions.into_iter().rev() {
             let text = Cow::Owned(alloc::format!("{dimension}"));
             let node_start = self.node_start(&node);
-            node = self.make(Kind::ArrayType, Some(text), node_start, alloc::vec![node])?;
+            node = self.make(Kind::ArrayType, Some(text), node_start, [node])?;
         }
         self.apply_quals(node, quals)
     }
@@ -2359,12 +2326,7 @@ impl<'a, 's> Parser<'a, 's> {
             return Ok(node);
         };
         let start = self.node_start(&node);
-        self.make(
-            Kind::QualifiedType,
-            Some(Cow::Owned(text)),
-            start,
-            alloc::vec![node],
-        )
+        self.make(Kind::QualifiedType, Some(Cow::Owned(text)), start, [node])
     }
 
     fn make_identifier(
@@ -2378,7 +2340,7 @@ impl<'a, 's> Parser<'a, 's> {
             start,
             Vec::new(),
         )?;
-        self.make(Kind::UnqualifiedName, None, start, alloc::vec![leaf])
+        self.make(Kind::UnqualifiedName, None, start, [leaf])
     }
 }
 

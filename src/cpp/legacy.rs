@@ -140,7 +140,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use super::node::{Kind, Node, NodeRef};
+use super::node::{Children, Kind, Node, NodeRef};
 use super::print_buffer::PrintBuffer;
 use super::{
     Ast, BudgetKind, Dialect, MIN_WORK, ParseError, ParseErrorKind, ParseLimits, WORK_PER_BYTE,
@@ -412,7 +412,17 @@ impl<'a> Parser<'a> {
         kind: Kind,
         text: Option<Cow<'a, str>>,
         start: usize,
-        children: Vec<NodeRef<'a>>,
+        children: impl Into<Children<'a>>,
+    ) -> Result<NodeRef<'a>, ParseError> {
+        self.make_node(kind, text, start, children.into())
+    }
+
+    fn make_node(
+        &mut self,
+        kind: Kind,
+        text: Option<Cow<'a, str>>,
+        start: usize,
+        children: Children<'a>,
     ) -> Result<NodeRef<'a>, ParseError> {
         self.nodes = self
             .nodes
@@ -435,7 +445,7 @@ impl<'a> Parser<'a> {
 
     fn make_parameter(&mut self, ty: NodeRef<'a>) -> Result<NodeRef<'a>, ParseError> {
         let start = ty.span().map_or(self.pos, |range| range.start as usize);
-        self.make(Kind::Parameter, None, start, alloc::vec![ty])
+        self.make(Kind::Parameter, None, start, [ty])
     }
 
     /// Remember a type for back-references, unless a nested parameter list
@@ -459,7 +469,7 @@ impl<'a> Parser<'a> {
         if self.pos != self.bytes.len() {
             return Err(self.error(ParseErrorKind::Invalid));
         }
-        self.make(Kind::Encoding, None, 0, alloc::vec![shape])
+        self.make(Kind::Encoding, None, 0, [shape])
     }
 
     /// Parse one legacy entity starting at `start` and return its shape node.
@@ -570,24 +580,14 @@ impl<'a> Parser<'a> {
             };
             self.pos = start + prefix;
             let target = self.parse_dotted_name(start)?;
-            return Ok(Some(self.make(
-                Kind::VTable,
-                None,
-                start,
-                alloc::vec![target],
-            )?));
+            return Ok(Some(self.make(Kind::VTable, None, start, [target])?));
         }
         if self.starts_at(start, b"__ti") || self.starts_at(start, b"__tf") {
             let function = self.at(start + 3) == Some(b'f');
             self.pos = start + 4;
             let target = self.parse_type()?;
             let text = function.then_some(Cow::Borrowed("function"));
-            return Ok(Some(self.make(
-                Kind::TypeInfo,
-                text,
-                start,
-                alloc::vec![target],
-            )?));
+            return Ok(Some(self.make(Kind::TypeInfo, text, start, [target])?));
         }
         if self.starts_at(start, b"__thunk_") {
             self.pos = start + 8;
@@ -595,12 +595,7 @@ impl<'a> Parser<'a> {
             self.expect(b'_')?;
             let shape = self.parse_symbol(self.pos)?;
             let text = Cow::Owned(alloc::format!("-{delta}"));
-            return Ok(Some(self.make(
-                Kind::Thunk,
-                Some(text),
-                start,
-                alloc::vec![shape],
-            )?));
+            return Ok(Some(self.make(Kind::Thunk, Some(text), start, [shape])?));
         }
         let global_marker = self.at(start + 8);
         let global_kind = self.at(start + 9);
@@ -625,7 +620,7 @@ impl<'a> Parser<'a> {
                 Kind::LegacySpecial,
                 Some(text),
                 start,
-                alloc::vec![shape],
+                [shape],
             )?));
         }
         if let Some(shape) = self.parse_destructor(start)? {
@@ -690,13 +685,8 @@ impl<'a> Parser<'a> {
             variable_start,
             Vec::new(),
         )?;
-        let name = self.make(Kind::NestedName, None, start + 1, alloc::vec![class, leaf])?;
-        Ok(Some(self.make(
-            Kind::Data,
-            None,
-            start,
-            alloc::vec![name],
-        )?))
+        let name = self.make(Kind::NestedName, None, start + 1, [class, leaf])?;
+        Ok(Some(self.make(Kind::Data, None, start, [name])?))
     }
 
     /// Parse a `<marker>`-separated name, as used by the virtual table form.
@@ -737,7 +727,7 @@ impl<'a> Parser<'a> {
         }
         let text = &self.bytes[start..self.pos];
         let ident = self.make(Kind::Identifier, Some(decode(text)), start, Vec::new())?;
-        self.make(Kind::UnqualifiedName, None, start, alloc::vec![ident])
+        self.make(Kind::UnqualifiedName, None, start, [ident])
     }
 
     // -- ARM/EDG special names ---------------------------------------------
@@ -790,7 +780,7 @@ impl<'a> Parser<'a> {
         }
         components.reverse();
         let name = self.nest(start, components)?;
-        self.make(Kind::VTable, None, start, alloc::vec![name])
+        self.make(Kind::VTable, None, start, [name])
     }
 
     /// `__sti__<name>` / `__std__<name>`: a static initialiser or destructor.
@@ -814,13 +804,13 @@ impl<'a> Parser<'a> {
             self.parse_symbol(payload)?
         } else {
             let name = self.parse_encoded_name(payload, self.bytes.len())?;
-            self.make(Kind::Data, None, payload, alloc::vec![name])?
+            self.make(Kind::Data, None, payload, [name])?
         };
         self.make(
             Kind::LegacySpecial,
             Some(Cow::Borrowed(wrapper)),
             start,
-            alloc::vec![shape],
+            [shape],
         )
     }
 
@@ -873,13 +863,8 @@ impl<'a> Parser<'a> {
             }
         }
         let arguments = self.make(Kind::TemplateArgs, None, args_start, arguments)?;
-        let name = self.make(Kind::Name, None, start, alloc::vec![base, arguments])?;
-        Ok(Some(self.make(
-            Kind::Data,
-            None,
-            start,
-            alloc::vec![name],
-        )?))
+        let name = self.make(Kind::Name, None, start, [base, arguments])?;
+        Ok(Some(self.make(Kind::Data, None, start, [name])?))
     }
 
     // -- HP aCC template specs ---------------------------------------------
@@ -896,7 +881,7 @@ impl<'a> Parser<'a> {
         let base = self.parse_encoded_name(start, split)?;
         self.pos = split + 2;
         let arguments = self.parse_hp_template_args()?;
-        self.make(Kind::Name, None, start, alloc::vec![base, arguments])
+        self.make(Kind::Name, None, start, [base, arguments])
     }
 
     /// `X<argument>*`: an HP aCC template spec.
@@ -1106,7 +1091,7 @@ impl<'a> Parser<'a> {
                 Kind::UnqualifiedName,
                 None,
                 start,
-                alloc::vec![operator],
+                [operator],
             )?));
         }
         if let Some(offset) = conversion_operator_offset(text) {
@@ -1119,13 +1104,13 @@ impl<'a> Parser<'a> {
                 Kind::OperatorName,
                 Some(Cow::Borrowed("operator")),
                 start,
-                alloc::vec![target],
+                [target],
             )?;
             return Ok(Some(self.make(
                 Kind::UnqualifiedName,
                 None,
                 start,
-                alloc::vec![operator],
+                [operator],
             )?));
         }
         self.pos = end;
@@ -1134,7 +1119,7 @@ impl<'a> Parser<'a> {
             Kind::UnqualifiedName,
             None,
             start,
-            alloc::vec![ident],
+            [ident],
         )?))
     }
 
@@ -1224,7 +1209,7 @@ impl<'a> Parser<'a> {
             }
             let name = self.combine_name(start, component, name_part, constructor, destructor)?;
             let text = modifier_text(static_function, &qualifiers);
-            return self.make(Kind::Data, text, start, alloc::vec![name]);
+            return self.make(Kind::Data, text, start, [name]);
         }
         let parameters = self.parse_args()?;
         if has_args && self.dialect == Dialect::Edg && self.peek() == Some(b'_') {
@@ -1241,7 +1226,7 @@ impl<'a> Parser<'a> {
         }
         let name = self.combine_name(start, component, name_part, constructor, destructor)?;
         let text = modifier_text(static_function, &qualifiers);
-        self.make(Kind::Function, text, start, alloc::vec![name, parameters])
+        self.make(Kind::Function, text, start, [name, parameters])
     }
 
     /// Combine the qualified prefix, the spelled name and a constructor or
@@ -1265,13 +1250,11 @@ impl<'a> Parser<'a> {
                 start,
                 Vec::new(),
             )?;
-            let leaf = self.make(Kind::UnqualifiedName, None, start, alloc::vec![leaf])?;
-            return self.make(Kind::NestedName, None, start, alloc::vec![class, leaf]);
+            let leaf = self.make(Kind::UnqualifiedName, None, start, [leaf])?;
+            return self.make(Kind::NestedName, None, start, [class, leaf]);
         }
         match (component, name_part) {
-            (Some(prefix), Some(leaf)) => {
-                self.make(Kind::NestedName, None, start, alloc::vec![prefix, leaf])
-            }
+            (Some(prefix), Some(leaf)) => self.make(Kind::NestedName, None, start, [prefix, leaf]),
             (None, Some(leaf)) => Ok(leaf),
             _ => Err(self.error(ParseErrorKind::Unsupported)),
         }
@@ -1288,7 +1271,7 @@ impl<'a> Parser<'a> {
             return Err(self.error(ParseErrorKind::UnexpectedEnd));
         };
         for component in components {
-            name = self.make(Kind::NestedName, None, start, alloc::vec![name, component])?;
+            name = self.make(Kind::NestedName, None, start, [name, component])?;
         }
         Ok(name)
     }
@@ -1309,12 +1292,12 @@ impl<'a> Parser<'a> {
         };
         self.pos = text_end;
         let ident = self.make(Kind::Identifier, Some(decode(text)), text_start, Vec::new())?;
-        let name = self.make(Kind::UnqualifiedName, None, start, alloc::vec![ident])?;
+        let name = self.make(Kind::UnqualifiedName, None, start, [ident])?;
         if self.is_hp() && self.peek() == Some(b'X') {
             // An HP aCC template spec may follow any length-prefixed class
             // name, so `3barXSP6` is `bar<6>`.
             let arguments = self.parse_hp_template_args()?;
-            return self.make(Kind::Name, None, start, alloc::vec![name, arguments]);
+            return self.make(Kind::Name, None, start, [name, arguments]);
         }
         Ok(name)
     }
@@ -1374,7 +1357,7 @@ impl<'a> Parser<'a> {
         };
         self.pos = text_end;
         let ident = self.make(Kind::Identifier, Some(decode(text)), text_start, Vec::new())?;
-        let base = self.make(Kind::UnqualifiedName, None, start, alloc::vec![ident])?;
+        let base = self.make(Kind::UnqualifiedName, None, start, [ident])?;
         let arguments_start = self.pos;
         let count = self.parse_get_count()?;
         let mut arguments = Vec::new();
@@ -1389,18 +1372,14 @@ impl<'a> Parser<'a> {
                     let element_start = self.pos;
                     let ty = self.parse_type()?;
                     let value = self.parse_integral_value()?;
-                    let literal = self.make(
-                        Kind::Literal,
-                        Some(Cow::Owned(value)),
-                        element_start,
-                        alloc::vec![ty],
-                    )?;
+                    let literal =
+                        self.make(Kind::Literal, Some(Cow::Owned(value)), element_start, [ty])?;
                     arguments.push(literal);
                 }
             }
         }
         let arguments = self.make(Kind::TemplateArgs, None, arguments_start, arguments)?;
-        self.make(Kind::Name, None, start, alloc::vec![base, arguments])
+        self.make(Kind::Name, None, start, [base, arguments])
     }
 
     /// Parse the value of an integral template argument.
@@ -1461,17 +1440,17 @@ impl<'a> Parser<'a> {
             Some(b'P' | b'p') => {
                 self.pos += 1;
                 let inner = self.parse_type()?;
-                self.make(Kind::PointerType, None, start, alloc::vec![inner])
+                self.make(Kind::PointerType, None, start, [inner])
             }
             Some(b'R') => {
                 self.pos += 1;
                 let inner = self.parse_type()?;
-                self.make(Kind::ReferenceType, None, start, alloc::vec![inner])
+                self.make(Kind::ReferenceType, None, start, [inner])
             }
             Some(b'O') => {
                 self.pos += 1;
                 let inner = self.parse_type()?;
-                self.make(Kind::RvalueReferenceType, None, start, alloc::vec![inner])
+                self.make(Kind::RvalueReferenceType, None, start, [inner])
             }
             Some(b'A') => {
                 self.pos += 1;
@@ -1482,7 +1461,7 @@ impl<'a> Parser<'a> {
                 };
                 self.expect(b'_')?;
                 let inner = self.parse_type()?;
-                self.make(Kind::ArrayType, dimension, start, alloc::vec![inner])
+                self.make(Kind::ArrayType, dimension, start, [inner])
             }
             Some(b'F') => {
                 self.pos += 1;
@@ -1529,12 +1508,7 @@ impl<'a> Parser<'a> {
                 }
                 let text = qualifier_text(&qualifiers);
                 let function = self.make(Kind::FunctionType, text, function_start, children)?;
-                self.make(
-                    Kind::MemberPointerType,
-                    None,
-                    start,
-                    alloc::vec![class, function],
-                )
+                self.make(Kind::MemberPointerType, None, start, [class, function])
             }
             Some(b'T') => self.parse_backref(),
             Some(b'C' | b'V' | b'u') if self.qualifier_precedes_builtin() => self.parse_fund_type(),
@@ -1550,7 +1524,7 @@ impl<'a> Parser<'a> {
                     Kind::QualifiedType,
                     Some(Cow::Borrowed(qualifier)),
                     start,
-                    alloc::vec![inner],
+                    [inner],
                 )
             }
             Some(b'G') => {
@@ -1653,7 +1627,7 @@ impl<'a> Parser<'a> {
         let Some(text) = qualifier_text(&qualifiers) else {
             return Ok(builtin);
         };
-        self.make(Kind::QualifiedType, Some(text), start, alloc::vec![builtin])
+        self.make(Kind::QualifiedType, Some(text), start, [builtin])
     }
 
     /// Parse the `I<hex>_` fixed-width integer form.
@@ -1679,7 +1653,7 @@ impl<'a> Parser<'a> {
         let Some(text) = qualifier_text(qualifiers) else {
             return Ok(builtin);
         };
-        self.make(Kind::QualifiedType, Some(text), start, alloc::vec![builtin])
+        self.make(Kind::QualifiedType, Some(text), start, [builtin])
     }
 
     /// Parse a `T<n>` back-reference to a remembered type.

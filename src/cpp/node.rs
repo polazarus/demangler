@@ -488,6 +488,56 @@ pub enum Kind {
     Opaque,
 }
 
+/// A node's sealed children, stored inline up to two.
+///
+/// Most nodes wrap one child or pair two, so only longer lists allocate.
+pub enum Children<'a> {
+    None,
+    One([NodeRef<'a>; 1]),
+    Two([NodeRef<'a>; 2]),
+    Many(Box<[NodeRef<'a>]>),
+}
+
+impl<'a> Children<'a> {
+    fn as_slice(&self) -> &[NodeRef<'a>] {
+        match self {
+            Self::None => &[],
+            Self::One(children) => children,
+            Self::Two(children) => children,
+            Self::Many(children) => children,
+        }
+    }
+}
+
+impl<'a> From<[NodeRef<'a>; 1]> for Children<'a> {
+    fn from(children: [NodeRef<'a>; 1]) -> Self {
+        Self::One(children)
+    }
+}
+
+impl<'a> From<[NodeRef<'a>; 2]> for Children<'a> {
+    fn from(children: [NodeRef<'a>; 2]) -> Self {
+        Self::Two(children)
+    }
+}
+
+impl<'a> From<Vec<NodeRef<'a>>> for Children<'a> {
+    fn from(children: Vec<NodeRef<'a>>) -> Self {
+        if children.is_empty() {
+            return Self::None;
+        }
+        // Moving a short list inline also avoids the reallocation that sealing
+        // a vector with spare capacity costs.
+        match <[NodeRef<'a>; 1]>::try_from(children) {
+            Ok(one) => Self::One(one),
+            Err(children) => <[NodeRef<'a>; 2]>::try_from(children).map_or_else(
+                |children| Self::Many(children.into_boxed_slice()),
+                Self::Two,
+            ),
+        }
+    }
+}
+
 /// One immutable AST node.
 ///
 /// Nodes are constructed by the parser and are never mutated. Public accessors
@@ -497,7 +547,7 @@ pub struct Node<'a> {
     kind: Kind,
     text: Option<Cow<'a, str>>,
     span: Option<Range<u32>>,
-    children: Box<[NodeRef<'a>]>,
+    children: Children<'a>,
     /// Expanded printer visits for this node, counting a shared child once per
     /// reference (saturating).
     print_visits: usize,
@@ -517,9 +567,9 @@ impl<'a> Node<'a> {
         kind: Kind,
         text: Option<Cow<'a, str>>,
         span: Option<Range<u32>>,
-        children: Vec<NodeRef<'a>>,
+        children: impl Into<Children<'a>>,
     ) -> NodeRef<'a> {
-        Self::build(kind, text, span, children, false)
+        Self::build(kind, text, span, children.into(), false)
     }
 
     /// Build a node; with `flat_prefix` the first child does not deepen the
@@ -528,14 +578,14 @@ impl<'a> Node<'a> {
         kind: Kind,
         text: Option<Cow<'a, str>>,
         span: Option<Range<u32>>,
-        children: Vec<NodeRef<'a>>,
+        children: Children<'a>,
         flat_prefix: bool,
     ) -> NodeRef<'a> {
         let text_len = text.as_deref().map_or(0, str::len).saturating_mul(4);
         let mut print_visits = 1_usize;
         let mut print_depth = 1_u32;
         let mut print_bytes = text_len.saturating_add(PRINT_NODE_OVERHEAD);
-        for (index, child) in children.iter().enumerate() {
+        for (index, child) in children.as_slice().iter().enumerate() {
             print_visits = print_visits.saturating_add(child.print_visits());
             let frame = u32::from(!(flat_prefix && index == 0));
             print_depth = print_depth.max(child.print_depth().saturating_add(frame));
@@ -545,7 +595,7 @@ impl<'a> Node<'a> {
             kind,
             text,
             span,
-            children: children.into_boxed_slice(),
+            children,
             print_visits,
             print_depth,
             print_bytes,
@@ -562,9 +612,9 @@ impl<'a> Node<'a> {
         kind: Kind,
         text: Option<Cow<'a, str>>,
         span: Option<Range<u32>>,
-        children: Vec<NodeRef<'a>>,
+        children: impl Into<Children<'a>>,
     ) -> NodeRef<'a> {
-        Self::build(kind, text, span, children, true)
+        Self::build(kind, text, span, children.into(), true)
     }
 
     /// The node kind.
@@ -596,25 +646,25 @@ impl<'a> Node<'a> {
     /// The node's children in order.
     #[must_use]
     pub fn children(&self) -> &[NodeRef<'a>] {
-        &self.children
+        self.children.as_slice()
     }
 
     /// The child at `index`, if present.
     #[must_use]
     pub fn child(&self, index: usize) -> Option<NodeRef<'a>> {
-        self.children.get(index).cloned()
+        self.children().get(index).cloned()
     }
 
     /// The number of children.
     #[must_use]
     pub fn child_count(&self) -> usize {
-        self.children.len()
+        self.children().len()
     }
 
     /// True when the node has no children.
     #[must_use]
     pub fn is_leaf(&self) -> bool {
-        self.children.is_empty()
+        self.children().is_empty()
     }
 
     /// Expanded printer visits, counting a shared child once per reference.
@@ -644,7 +694,7 @@ impl fmt::Debug for Node<'_> {
             .field("kind", &self.kind)
             .field("text", &self.text)
             .field("span", &self.span)
-            .field("children", &self.children.len())
+            .field("children", &self.children().len())
             .finish()
     }
 }

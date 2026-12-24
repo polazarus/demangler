@@ -22,7 +22,7 @@ fn unmodelled_ast(position: u32) -> Ast<'static> {
         Kind::Encoding,
         None,
         Some(0..position + 1),
-        alloc::vec![shape],
+        [shape],
     ))
 }
 

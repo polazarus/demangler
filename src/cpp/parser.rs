@@ -8,7 +8,7 @@ use alloc::{borrow::Cow, rc::Rc, vec::Vec};
 
 use crate::parse::{Cursor, State};
 
-use super::node::{Kind, Node, NodeRef};
+use super::node::{Children, Kind, Node, NodeRef};
 use super::{
     Ast, BudgetKind, MIN_WORK, ParseError, ParseErrorKind, ParseLimits, WORK_PER_BYTE, decode,
 };
@@ -153,7 +153,7 @@ impl<'a, 's> Parser<'a, 's> {
                 self.bump(1)?;
                 self.tick()?;
             }
-            encoding = self.make(Kind::BlockInvoke, None, start, alloc::vec![encoding])?;
+            encoding = self.make(Kind::BlockInvoke, None, start, [encoding])?;
         } else if self.peek() == Some(b'.') {
             let suffix_start = self.input.pos();
             while self.peek().is_some() {
@@ -161,12 +161,7 @@ impl<'a, 's> Parser<'a, 's> {
                 self.tick()?;
             }
             let text = self.consumed(suffix_start, self.input.pos());
-            encoding = self.make(
-                Kind::DotSuffix,
-                Some(decode(text)),
-                start,
-                alloc::vec![encoding],
-            )?;
+            encoding = self.make(Kind::DotSuffix, Some(decode(text)), start, [encoding])?;
         }
         if self.input.pos() != self.bytes.len() {
             return Err(self.error(ParseErrorKind::Invalid));
@@ -176,10 +171,10 @@ impl<'a, 's> Parser<'a, 's> {
                 Kind::AllocToken,
                 Some(Cow::Borrowed(".alloc_token")),
                 start,
-                alloc::vec![encoding],
+                [encoding],
             )?;
         }
-        let root = self.make(Kind::Encoding, None, start, alloc::vec![encoding])?;
+        let root = self.make(Kind::Encoding, None, start, [encoding])?;
         Ok(Ast::from_root(
             root,
             self.has_lambda,
@@ -264,7 +259,17 @@ impl<'a, 's> Parser<'a, 's> {
         kind: Kind,
         text: Option<Cow<'a, str>>,
         start: usize,
-        children: Vec<NodeRef<'a>>,
+        children: impl Into<Children<'a>>,
+    ) -> Result<NodeRef<'a>, ParseError> {
+        self.make_node(kind, text, start, children.into())
+    }
+
+    fn make_node(
+        &mut self,
+        kind: Kind,
+        text: Option<Cow<'a, str>>,
+        start: usize,
+        children: Children<'a>,
     ) -> Result<NodeRef<'a>, ParseError> {
         if kind == Kind::Lambda {
             self.has_lambda = true;
@@ -317,7 +322,7 @@ impl<'a, 's> Parser<'a, 's> {
         let name = self.parse_name()?;
         let explicit_object = core::mem::replace(&mut self.explicit_object, false);
         if self.at_encoding_end() {
-            return self.make(Kind::Data, None, start, alloc::vec![name]);
+            return self.make(Kind::Data, None, start, [name]);
         }
         let attributes = self.parse_function_attributes()?;
         let return_type = if name_ends_with_template(&name)
@@ -363,7 +368,7 @@ impl<'a, 's> Parser<'a, 's> {
             Kind::RequiresClause,
             None,
             start,
-            alloc::vec![constraint],
+            [constraint],
         )?))
     }
 
@@ -408,12 +413,7 @@ impl<'a, 's> Parser<'a, 's> {
                 let ty = self.parse_type()?;
                 let ty = if explicit_object && parameters.is_empty() {
                     let ty_start = Self::span_start(&ty).unwrap_or_else(|| self.input.pos());
-                    self.make(
-                        Kind::ExplicitObjectParameter,
-                        None,
-                        ty_start,
-                        alloc::vec![ty],
-                    )?
+                    self.make(Kind::ExplicitObjectParameter, None, ty_start, [ty])?
                 } else {
                     ty
                 };
@@ -445,7 +445,7 @@ impl<'a, 's> Parser<'a, 's> {
 
     fn make_parameter(&mut self, ty: NodeRef<'a>) -> Result<NodeRef<'a>, ParseError> {
         let start = Self::span_start(&ty).unwrap_or_else(|| self.input.pos());
-        self.make(Kind::Parameter, None, start, alloc::vec![ty])
+        self.make(Kind::Parameter, None, start, [ty])
     }
 
     // -- special names -----------------------------------------------------
@@ -456,37 +456,37 @@ impl<'a, 's> Parser<'a, 's> {
         if self.starts_with(b"TV") {
             self.bump(2)?;
             let ty = self.parse_type()?;
-            return self.make(Kind::VTable, None, start, alloc::vec![ty]);
+            return self.make(Kind::VTable, None, start, [ty]);
         }
         if self.starts_with(b"TT") {
             self.bump(2)?;
             let ty = self.parse_type()?;
-            return self.make(Kind::Vtt, None, start, alloc::vec![ty]);
+            return self.make(Kind::Vtt, None, start, [ty]);
         }
         if self.starts_with(b"TI") {
             self.bump(2)?;
             let ty = self.parse_type()?;
-            return self.make(Kind::TypeInfo, None, start, alloc::vec![ty]);
+            return self.make(Kind::TypeInfo, None, start, [ty]);
         }
         if self.starts_with(b"TS") {
             self.bump(2)?;
             let ty = self.parse_type()?;
-            return self.make(Kind::TypeInfoName, None, start, alloc::vec![ty]);
+            return self.make(Kind::TypeInfoName, None, start, [ty]);
         }
         if self.starts_with(b"TH") {
             self.bump(2)?;
             let name = self.parse_name()?;
-            return self.make(Kind::TlsInit, None, start, alloc::vec![name]);
+            return self.make(Kind::TlsInit, None, start, [name]);
         }
         if self.starts_with(b"TW") {
             self.bump(2)?;
             let name = self.parse_name()?;
-            return self.make(Kind::TlsWrapper, None, start, alloc::vec![name]);
+            return self.make(Kind::TlsWrapper, None, start, [name]);
         }
         if self.starts_with(b"GV") {
             self.bump(2)?;
             let name = self.parse_name()?;
-            return self.make(Kind::GuardVariable, None, start, alloc::vec![name]);
+            return self.make(Kind::GuardVariable, None, start, [name]);
         }
         if self.starts_with(b"GR") {
             self.bump(2)?;
@@ -504,17 +504,12 @@ impl<'a, 's> Parser<'a, 's> {
                 0
             };
             let text = Cow::Owned(alloc::format!("{index}"));
-            return self.make(
-                Kind::ReferenceTemporary,
-                Some(text),
-                start,
-                alloc::vec![name],
-            );
+            return self.make(Kind::ReferenceTemporary, Some(text), start, [name]);
         }
         if self.starts_with(b"GI") {
             self.bump(2)?;
             let module = self.parse_module_name()?;
-            return self.make(Kind::ModuleInitializer, None, start, alloc::vec![module]);
+            return self.make(Kind::ModuleInitializer, None, start, [module]);
         }
         if self.starts_with(b"TC") {
             self.bump(2)?;
@@ -522,17 +517,12 @@ impl<'a, 's> Parser<'a, 's> {
             let _offset = self.parse_number()?;
             self.expect(b'_')?;
             let base = self.parse_type()?;
-            return self.make(Kind::CtorVtable, None, start, alloc::vec![complete, base]);
+            return self.make(Kind::CtorVtable, None, start, [complete, base]);
         }
         if self.starts_with(b"TA") {
             self.bump(2)?;
             let argument = self.parse_template_arg()?;
-            return self.make(
-                Kind::TemplateParamObject,
-                None,
-                start,
-                alloc::vec![argument],
-            );
+            return self.make(Kind::TemplateParamObject, None, start, [argument]);
         }
         if self.starts_with(b"Th") || self.starts_with(b"Tv") {
             self.bump(1)?;
@@ -557,7 +547,7 @@ impl<'a, 's> Parser<'a, 's> {
             Cow::Owned(first)
         };
         let encoding = self.parse_encoding()?;
-        self.make(Kind::Thunk, Some(text), start, alloc::vec![encoding])
+        self.make(Kind::Thunk, Some(text), start, [encoding])
     }
 
     /// Parse `h <number> _` or `v <number> _ <number> _`.
@@ -628,12 +618,7 @@ impl<'a, 's> Parser<'a, 's> {
                 Vec::new(),
             )?;
             let discriminator = self.parse_discriminator()?;
-            return self.make(
-                Kind::LocalName,
-                discriminator,
-                start,
-                alloc::vec![encoding, entity],
-            );
+            return self.make(Kind::LocalName, discriminator, start, [encoding, entity]);
         }
         if self.peek() == Some(b'd') && matches!(self.peek_at(1), Some(b'_' | b'0'..=b'9')) {
             self.bump(1)?;
@@ -646,21 +631,11 @@ impl<'a, 's> Parser<'a, 's> {
             };
             self.expect(b'_')?;
             let entity = self.parse_name()?;
-            return self.make(
-                Kind::LocalName,
-                number,
-                start,
-                alloc::vec![encoding, entity],
-            );
+            return self.make(Kind::LocalName, number, start, [encoding, entity]);
         }
         let entity = self.parse_name()?;
         let discriminator = self.parse_discriminator()?;
-        self.make(
-            Kind::LocalName,
-            discriminator,
-            start,
-            alloc::vec![encoding, entity],
-        )
+        self.make(Kind::LocalName, discriminator, start, [encoding, entity])
     }
 
     /// Parse an optional local-name discriminator.
@@ -722,11 +697,11 @@ impl<'a, 's> Parser<'a, 's> {
                 Vec::new(),
             )?;
             let unqualified = self.parse_unqualified_name()?;
-            let nested = self.make(Kind::NestedName, None, start, alloc::vec![std, unqualified])?;
+            let nested = self.make(Kind::NestedName, None, start, [std, unqualified])?;
             if self.peek() == Some(b'I') {
                 self.push_sub(Rc::clone(&nested));
                 let arguments = self.parse_template_args()?;
-                return self.make(Kind::Name, None, start, alloc::vec![nested, arguments]);
+                return self.make(Kind::Name, None, start, [nested, arguments]);
             }
             return Ok(nested);
         }
@@ -740,7 +715,7 @@ impl<'a, 's> Parser<'a, 's> {
             };
             if self.peek() == Some(b'I') {
                 let arguments = self.parse_template_args()?;
-                return self.make(Kind::Name, None, start, alloc::vec![base, arguments]);
+                return self.make(Kind::Name, None, start, [base, arguments]);
             }
             return Ok(base);
         }
@@ -751,17 +726,12 @@ impl<'a, 's> Parser<'a, 's> {
             let (mut name, _entries) = self.parse_vendor_chain()?;
             if self.at_unqualified_name() {
                 let unqualified = self.parse_unqualified_name()?;
-                name = self.make(
-                    Kind::NestedName,
-                    None,
-                    start,
-                    alloc::vec![name, unqualified],
-                )?;
+                name = self.make(Kind::NestedName, None, start, [name, unqualified])?;
             }
             if self.peek() == Some(b'I') {
                 self.push_sub(Rc::clone(&name));
                 let arguments = self.parse_template_args()?;
-                return self.make(Kind::Name, None, start, alloc::vec![name, arguments]);
+                return self.make(Kind::Name, None, start, [name, arguments]);
             }
             return Ok(name);
         }
@@ -769,7 +739,7 @@ impl<'a, 's> Parser<'a, 's> {
         if self.peek() == Some(b'I') {
             self.push_sub(Rc::clone(&base));
             let arguments = self.parse_template_args()?;
-            return self.make(Kind::Name, None, start, alloc::vec![base, arguments]);
+            return self.make(Kind::Name, None, start, [base, arguments]);
         }
         Ok(base)
     }
@@ -838,12 +808,7 @@ impl<'a, 's> Parser<'a, 's> {
                         .ok_or_else(|| self.error(ParseErrorKind::Invalid))?;
                     let base_start = Self::span_start(&base).unwrap_or(start);
                     let arguments = self.parse_template_args()?;
-                    so_far = Some(self.make(
-                        Kind::Name,
-                        None,
-                        base_start,
-                        alloc::vec![base, arguments],
-                    )?);
+                    so_far = Some(self.make(Kind::Name, None, base_start, [base, arguments])?);
                 }
                 Some(b'S') => {
                     if self.starts_with(b"St") {
@@ -864,12 +829,9 @@ impl<'a, 's> Parser<'a, 's> {
                         // right; `N S0_ S2_ 5Plugh E` names three components.
                         let component = self.parse_substitution()?;
                         so_far = Some(match so_far.take() {
-                            Some(prefix) => self.make(
-                                Kind::NestedName,
-                                None,
-                                start,
-                                alloc::vec![prefix, component],
-                            )?,
+                            Some(prefix) => {
+                                self.make(Kind::NestedName, None, start, [prefix, component])?
+                            }
                             None => component,
                         });
                     }
@@ -883,7 +845,7 @@ impl<'a, 's> Parser<'a, 's> {
                     pending_pops = entries;
                     so_far = Some(match so_far.take() {
                         Some(prefix) => {
-                            self.make(Kind::NestedName, None, start, alloc::vec![prefix, chain])?
+                            self.make(Kind::NestedName, None, start, [prefix, chain])?
                         }
                         None => chain,
                     });
@@ -896,12 +858,9 @@ impl<'a, 's> Parser<'a, 's> {
                 Some(_) => {
                     let unqualified = self.parse_unqualified_name()?;
                     so_far = Some(match so_far.take() {
-                        Some(prefix) => self.make(
-                            Kind::NestedName,
-                            None,
-                            start,
-                            alloc::vec![prefix, unqualified],
-                        )?,
+                        Some(prefix) => {
+                            self.make(Kind::NestedName, None, start, [prefix, unqualified])?
+                        }
                         None => unqualified,
                     });
                 }
@@ -929,7 +888,7 @@ impl<'a, 's> Parser<'a, 's> {
             let children = name.children().to_vec();
             self.make(Kind::NestedName, Some(text), name_start, children)
         } else {
-            self.make(Kind::NestedName, Some(text), name_start, alloc::vec![name])
+            self.make(Kind::NestedName, Some(text), name_start, [name])
         }
     }
 
@@ -953,7 +912,7 @@ impl<'a, 's> Parser<'a, 's> {
                 return Err(self.error(ParseErrorKind::Invalid));
             }
             let inner = self.parse_unqualified_name_leaf()?;
-            return self.make(Kind::FriendName, None, start, alloc::vec![inner]);
+            return self.make(Kind::FriendName, None, start, [inner]);
         }
         if self.peek() == Some(b'L') && matches!(self.peek_at(1), Some(b'0'..=b'9')) {
             // Internal-linkage marker. It does not change the name.
@@ -1036,7 +995,7 @@ impl<'a, 's> Parser<'a, 's> {
                 Kind::OperatorName,
                 Some(Cow::Borrowed("operator")),
                 start,
-                alloc::vec![target],
+                [target],
             );
         }
         if self.starts_with(b"li") {
@@ -1044,12 +1003,7 @@ impl<'a, 's> Parser<'a, 's> {
             self.tick()?;
             let suffix = self.parse_source_name()?;
             let text = alloc::format!("operator\"\" {}", suffix.text().unwrap_or(""));
-            return self.make(
-                Kind::OperatorName,
-                Some(Cow::Owned(text)),
-                start,
-                alloc::vec![suffix],
-            );
+            return self.make(Kind::OperatorName, Some(Cow::Owned(text)), start, [suffix]);
         }
         if let Some(spelling) = self.operator_spelling() {
             self.bump(2)?;
@@ -1063,7 +1017,7 @@ impl<'a, 's> Parser<'a, 's> {
         }
         if matches!(self.peek(), Some(b'0'..=b'9')) {
             let identifier = self.parse_source_name()?;
-            return self.make(Kind::UnqualifiedName, None, start, alloc::vec![identifier]);
+            return self.make(Kind::UnqualifiedName, None, start, [identifier]);
         }
         Err(self.error(ParseErrorKind::Invalid))
     }
@@ -1128,12 +1082,7 @@ impl<'a, 's> Parser<'a, 's> {
             return Err(self.error(ParseErrorKind::Budget(BudgetKind::ParseDepth)));
         }
         let qualifier = self.parse_vendor_qualifier()?;
-        *chain = self.make(
-            Kind::NestedName,
-            None,
-            start,
-            alloc::vec![Rc::clone(chain), qualifier],
-        )?;
+        *chain = self.make(Kind::NestedName, None, start, [Rc::clone(chain), qualifier])?;
         Ok(())
     }
 
@@ -1161,12 +1110,7 @@ impl<'a, 's> Parser<'a, 's> {
         }
         if self.at_unqualified_name() {
             let unqualified = self.parse_unqualified_name()?;
-            name = self.make(
-                Kind::NestedName,
-                None,
-                start,
-                alloc::vec![name, unqualified],
-            )?;
+            name = self.make(Kind::NestedName, None, start, [name, unqualified])?;
             self.push_sub(Rc::clone(&name));
         }
         Ok(name)
@@ -1226,7 +1170,7 @@ impl<'a, 's> Parser<'a, 's> {
             self.tick()?;
             let text = self.parse_source_name_text()?;
             let start = Self::span_start(&name).unwrap_or_else(|| self.input.pos());
-            name = self.make(Kind::AbiTag, Some(decode(text)), start, alloc::vec![name])?;
+            name = self.make(Kind::AbiTag, Some(decode(text)), start, [name])?;
         }
         Ok(name)
     }
@@ -1368,7 +1312,7 @@ impl<'a, 's> Parser<'a, 's> {
             let partition = self.eat(b'P');
             partitions.push(if partition { '1' } else { '0' });
             let name = self.parse_source_name()?;
-            children.push(self.make(Kind::UnqualifiedName, None, start, alloc::vec![name])?);
+            children.push(self.make(Kind::UnqualifiedName, None, start, [name])?);
         }
         if children.is_empty() {
             return Err(self.error(ParseErrorKind::Unsupported));
@@ -1477,7 +1421,7 @@ impl<'a, 's> Parser<'a, 's> {
                     Kind::TemplateParamDecl,
                     Some(Cow::Borrowed("Tn")),
                     start,
-                    alloc::vec![ty],
+                    [ty],
                 );
             }
             Some(b'k') => {
@@ -1529,7 +1473,7 @@ impl<'a, 's> Parser<'a, 's> {
                     Kind::TemplateParamDecl,
                     Some(Cow::Borrowed("Tp")),
                     start,
-                    alloc::vec![decl],
+                    [decl],
                 );
             }
             _ => return Err(self.error(ParseErrorKind::Unsupported)),
@@ -1557,13 +1501,13 @@ impl<'a, 's> Parser<'a, 's> {
             self.nested_encoding -= 1;
             let encoding = encoding?;
             self.expect(b'E')?;
-            return self.make(Kind::Literal, None, start, alloc::vec![encoding]);
+            return self.make(Kind::Literal, None, start, [encoding]);
         }
         if self.starts_with(b"Ul") {
             // `L <lambda type> E`: a closure expression.
             let lambda = self.parse_lambda()?;
             self.expect(b'E')?;
-            return self.make(Kind::Literal, None, start, alloc::vec![lambda]);
+            return self.make(Kind::Literal, None, start, [lambda]);
         }
         if self.peek() == Some(b'_') {
             if self.peek_at(1) != Some(b'Z') {
@@ -1575,7 +1519,7 @@ impl<'a, 's> Parser<'a, 's> {
             self.nested_encoding -= 1;
             let encoding = encoding?;
             self.expect(b'E')?;
-            return self.make(Kind::Literal, None, start, alloc::vec![encoding]);
+            return self.make(Kind::Literal, None, start, [encoding]);
         }
         let ty = self.parse_type()?;
         let value_start = self.input.pos();
@@ -1591,7 +1535,7 @@ impl<'a, 's> Parser<'a, 's> {
             let value = self.consumed(value_start, value_end);
             Some(decode(value))
         };
-        self.make(Kind::Literal, text, start, alloc::vec![ty])
+        self.make(Kind::Literal, text, start, [ty])
     }
 
     /// Parse `X <expression> E`, an expression used as a template argument.
@@ -1636,7 +1580,7 @@ impl<'a, 's> Parser<'a, 's> {
                 Kind::Expression,
                 Some(Cow::Borrowed(spelling)),
                 start,
-                alloc::vec![operand],
+                [operand],
             );
         }
         if self.starts_with(b"rq") || self.starts_with(b"rQ") {
@@ -1696,7 +1640,7 @@ impl<'a, 's> Parser<'a, 's> {
                 Kind::Expression,
                 Some(Cow::Borrowed("template-param")),
                 start,
-                alloc::vec![parameter],
+                [parameter],
             );
         }
         if first == b'f' {
@@ -1820,7 +1764,7 @@ impl<'a, 's> Parser<'a, 's> {
                     Kind::Requirement,
                     Some(Cow::Borrowed("typename")),
                     start,
-                    alloc::vec![ty],
+                    [ty],
                 )
             }
             Some(b'Q') => {
@@ -1831,7 +1775,7 @@ impl<'a, 's> Parser<'a, 's> {
                     Kind::Requirement,
                     Some(Cow::Borrowed("requires")),
                     start,
-                    alloc::vec![constraint],
+                    [constraint],
                 )
             }
             _ => {
@@ -1879,7 +1823,7 @@ impl<'a, 's> Parser<'a, 's> {
             Kind::Expression,
             Some(Cow::Borrowed("pack-index")),
             start,
-            alloc::vec![pack, index],
+            [pack, index],
         )
     }
 
@@ -1912,7 +1856,7 @@ impl<'a, 's> Parser<'a, 's> {
             Kind::Expression,
             Some(Cow::Borrowed("member-cast")),
             start,
-            alloc::vec![ty, expression],
+            [ty, expression],
         )
     }
 
@@ -2129,7 +2073,7 @@ impl<'a, 's> Parser<'a, 's> {
                     Kind::Subobject,
                     Some(text),
                     start,
-                    alloc::vec![ty, expression],
+                    [ty, expression],
                 );
             }
             ExpressionForm::New { array } => {
@@ -2154,7 +2098,7 @@ impl<'a, 's> Parser<'a, 's> {
             ExpressionForm::Delete { array } => {
                 let operand = self.parse_expression()?;
                 let text = new_expression_text("delete", array, global);
-                return self.make(Kind::Expression, Some(text), start, alloc::vec![operand]);
+                return self.make(Kind::Expression, Some(text), start, [operand]);
             }
         }
         let text = match form {
@@ -2222,7 +2166,7 @@ impl<'a, 's> Parser<'a, 's> {
                         Kind::Expression,
                         Some(Cow::Borrowed("braced-field")),
                         start,
-                        alloc::vec![field, init],
+                        [field, init],
                     );
                 }
                 Some(b'x') => {
@@ -2234,7 +2178,7 @@ impl<'a, 's> Parser<'a, 's> {
                         Kind::Expression,
                         Some(Cow::Borrowed("braced-index")),
                         start,
-                        alloc::vec![index, init],
+                        [index, init],
                     );
                 }
                 Some(b'X') => {
@@ -2271,22 +2215,22 @@ impl<'a, 's> Parser<'a, 's> {
             let mut so_far = self.parse_unresolved_type()?;
             if self.peek() == Some(b'I') {
                 let arguments = self.parse_template_args()?;
-                so_far = self.make(Kind::Name, None, start, alloc::vec![so_far, arguments])?;
+                so_far = self.make(Kind::Name, None, start, [so_far, arguments])?;
             }
             while !self.eat(b'E') {
                 if self.peek().is_none() {
                     return Err(self.error(ParseErrorKind::UnexpectedEnd));
                 }
                 let level = self.parse_simple_id()?;
-                so_far = self.make(Kind::NestedName, None, start, alloc::vec![so_far, level])?;
+                so_far = self.make(Kind::NestedName, None, start, [so_far, level])?;
             }
             let base = self.parse_base_unresolved_name()?;
-            return self.make(Kind::NestedName, None, start, alloc::vec![so_far, base]);
+            return self.make(Kind::NestedName, None, start, [so_far, base]);
         }
         if !self.starts_with(b"sr") {
             let base = self.parse_base_unresolved_name()?;
             if global {
-                return self.make(Kind::GlobalName, None, start, alloc::vec![base]);
+                return self.make(Kind::GlobalName, None, start, [base]);
             }
             return Ok(base);
         }
@@ -2297,12 +2241,8 @@ impl<'a, 's> Parser<'a, 's> {
             loop {
                 let level = self.parse_simple_id()?;
                 so_far = Some(match so_far {
-                    Some(prefix) => {
-                        self.make(Kind::NestedName, None, start, alloc::vec![prefix, level])?
-                    }
-                    None if global => {
-                        self.make(Kind::GlobalName, None, start, alloc::vec![level])?
-                    }
+                    Some(prefix) => self.make(Kind::NestedName, None, start, [prefix, level])?,
+                    None if global => self.make(Kind::GlobalName, None, start, [level])?,
                     None => level,
                 });
                 if self.eat(b'E') {
@@ -2317,12 +2257,12 @@ impl<'a, 's> Parser<'a, 's> {
             let mut so_far = self.parse_unresolved_type()?;
             if self.peek() == Some(b'I') {
                 let arguments = self.parse_template_args()?;
-                so_far = self.make(Kind::Name, None, start, alloc::vec![so_far, arguments])?;
+                so_far = self.make(Kind::Name, None, start, [so_far, arguments])?;
             }
             so_far
         };
         let base = self.parse_base_unresolved_name()?;
-        self.make(Kind::NestedName, None, start, alloc::vec![so_far, base])
+        self.make(Kind::NestedName, None, start, [so_far, base])
     }
 
     /// Parse `<unresolved-type>`: a template parameter, a `decltype` or a
@@ -2340,7 +2280,7 @@ impl<'a, 's> Parser<'a, 's> {
                 self.tick()?;
                 let expression = self.parse_expression()?;
                 self.expect(b'E')?;
-                let node = self.make(Kind::Decltype, None, start, alloc::vec![expression])?;
+                let node = self.make(Kind::Decltype, None, start, [expression])?;
                 self.push_sub(Rc::clone(&node));
                 Ok(node)
             }
@@ -2353,10 +2293,10 @@ impl<'a, 's> Parser<'a, 's> {
     fn parse_simple_id(&mut self) -> Result<NodeRef<'a>, ParseError> {
         let start = self.input.pos();
         let identifier = self.parse_source_name()?;
-        let base = self.make(Kind::UnqualifiedName, None, start, alloc::vec![identifier])?;
+        let base = self.make(Kind::UnqualifiedName, None, start, [identifier])?;
         if self.peek() == Some(b'I') {
             let arguments = self.parse_template_args()?;
-            return self.make(Kind::Name, None, start, alloc::vec![base, arguments]);
+            return self.make(Kind::Name, None, start, [base, arguments]);
         }
         Ok(base)
     }
@@ -2376,7 +2316,7 @@ impl<'a, 's> Parser<'a, 's> {
             } else {
                 self.parse_unresolved_type()?
             };
-            return self.make(Kind::DestructorName, None, start, alloc::vec![target]);
+            return self.make(Kind::DestructorName, None, start, [target]);
         }
         if self.starts_with(b"on") {
             self.bump(2)?;
@@ -2385,7 +2325,7 @@ impl<'a, 's> Parser<'a, 's> {
         let operator = self.parse_unqualified_name_leaf()?;
         if self.peek() == Some(b'I') {
             let arguments = self.parse_template_args()?;
-            return self.make(Kind::Name, None, start, alloc::vec![operator, arguments]);
+            return self.make(Kind::Name, None, start, [operator, arguments]);
         }
         Ok(operator)
     }
@@ -2428,7 +2368,7 @@ impl<'a, 's> Parser<'a, 's> {
                 self.tick()?;
                 let expression = self.parse_expression()?;
                 self.expect(b'E')?;
-                let node = self.make(Kind::Decltype, None, start, alloc::vec![expression])?;
+                let node = self.make(Kind::Decltype, None, start, [expression])?;
                 self.push_sub(Rc::clone(&node));
                 Ok(node)
             }
@@ -2441,7 +2381,7 @@ impl<'a, 's> Parser<'a, 's> {
                 self.tick()?;
                 let pack = self.parse_type()?;
                 let index = self.parse_expression()?;
-                let node = self.make(Kind::PackIndexType, None, start, alloc::vec![pack, index])?;
+                let node = self.make(Kind::PackIndexType, None, start, [pack, index])?;
                 self.push_sub(Rc::clone(&node));
                 Ok(node)
             }
@@ -2450,11 +2390,10 @@ impl<'a, 's> Parser<'a, 's> {
                 self.bump(1)?;
                 self.tick()?;
                 let identifier = self.parse_source_name()?;
-                let vendor = self.make(Kind::VendorType, None, start, alloc::vec![identifier])?;
+                let vendor = self.make(Kind::VendorType, None, start, [identifier])?;
                 if self.peek() == Some(b'I') {
                     let arguments = self.parse_template_args()?;
-                    let node =
-                        self.make(Kind::Name, None, start, alloc::vec![vendor, arguments])?;
+                    let node = self.make(Kind::Name, None, start, [vendor, arguments])?;
                     self.push_sub(Rc::clone(&node));
                     Ok(node)
                 } else {
@@ -2466,7 +2405,7 @@ impl<'a, 's> Parser<'a, 's> {
                 self.bump(1)?;
                 self.tick()?;
                 let inner = self.parse_type()?;
-                let node = self.make(Kind::PointerType, None, start, alloc::vec![inner])?;
+                let node = self.make(Kind::PointerType, None, start, [inner])?;
                 self.push_sub(Rc::clone(&node));
                 Ok(node)
             }
@@ -2474,7 +2413,7 @@ impl<'a, 's> Parser<'a, 's> {
                 self.bump(1)?;
                 self.tick()?;
                 let inner = self.parse_type()?;
-                let node = self.make(Kind::ReferenceType, None, start, alloc::vec![inner])?;
+                let node = self.make(Kind::ReferenceType, None, start, [inner])?;
                 self.push_sub(Rc::clone(&node));
                 Ok(node)
             }
@@ -2482,7 +2421,7 @@ impl<'a, 's> Parser<'a, 's> {
                 self.bump(1)?;
                 self.tick()?;
                 let inner = self.parse_type()?;
-                let node = self.make(Kind::RvalueReferenceType, None, start, alloc::vec![inner])?;
+                let node = self.make(Kind::RvalueReferenceType, None, start, [inner])?;
                 self.push_sub(Rc::clone(&node));
                 Ok(node)
             }
@@ -2522,7 +2461,7 @@ impl<'a, 's> Parser<'a, 's> {
                         Kind::ElaboratedType,
                         Some(Cow::Borrowed(tag)),
                         start,
-                        alloc::vec![name],
+                        [name],
                     )?;
                     self.push_sub(Rc::clone(&node));
                     return Ok(node);
@@ -2531,7 +2470,7 @@ impl<'a, 's> Parser<'a, 's> {
                 if self.try_parse_template_args && self.peek() == Some(b'I') {
                     self.push_sub(Rc::clone(&base));
                     let arguments = self.parse_template_args()?;
-                    let node = self.make(Kind::Name, None, start, alloc::vec![base, arguments])?;
+                    let node = self.make(Kind::Name, None, start, [base, arguments])?;
                     self.push_sub(Rc::clone(&node));
                     Ok(node)
                 } else {
@@ -2554,8 +2493,7 @@ impl<'a, 's> Parser<'a, 's> {
                     };
                     if self.peek() == Some(b'I') && (module || self.try_parse_template_args) {
                         let arguments = self.parse_template_args()?;
-                        let node =
-                            self.make(Kind::Name, None, start, alloc::vec![base, arguments])?;
+                        let node = self.make(Kind::Name, None, start, [base, arguments])?;
                         self.push_sub(Rc::clone(&node));
                         Ok(node)
                     } else {
@@ -2624,12 +2562,8 @@ impl<'a, 's> Parser<'a, 's> {
                     // An instantiation-dependent size: `DB <expression> _`.
                     let size = self.parse_expression()?;
                     self.expect(b'_')?;
-                    let node = self.make(
-                        Kind::BuiltinType,
-                        Some(Cow::Borrowed(name)),
-                        start,
-                        alloc::vec![size],
-                    )?;
+                    let node =
+                        self.make(Kind::BuiltinType, Some(Cow::Borrowed(name)), start, [size])?;
                     self.push_sub(Rc::clone(&node));
                     return Ok(node);
                 }
@@ -2658,7 +2592,7 @@ impl<'a, 's> Parser<'a, 's> {
                     Kind::PostfixQualifiedType,
                     Some(Cow::Borrowed(suffix)),
                     start,
-                    alloc::vec![constraint],
+                    [constraint],
                 )?;
                 self.push_sub(Rc::clone(&node));
                 Ok(node)
@@ -2681,12 +2615,7 @@ impl<'a, 's> Parser<'a, 's> {
                 self.bump(1)?;
                 self.tick()?;
                 let pattern = self.parse_type()?;
-                let node = self.make(
-                    Kind::Pack,
-                    Some(Cow::Borrowed("Dp")),
-                    start,
-                    alloc::vec![pattern],
-                )?;
+                let node = self.make(Kind::Pack, Some(Cow::Borrowed("Dp")), start, [pattern])?;
                 self.push_sub(Rc::clone(&node));
                 Ok(node)
             }
@@ -2700,28 +2629,18 @@ impl<'a, 's> Parser<'a, 's> {
     fn parse_vector_type(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
         if self.eat(b'_') {
             let element = self.parse_type()?;
-            return self.make(Kind::VectorType, None, start, alloc::vec![element]);
+            return self.make(Kind::VectorType, None, start, [element]);
         }
         if matches!(self.peek(), Some(b'1'..=b'9')) {
             let digits = self.parse_digits()?;
             self.expect(b'_')?;
             let element = self.parse_type()?;
-            return self.make(
-                Kind::VectorType,
-                Some(decode(digits)),
-                start,
-                alloc::vec![element],
-            );
+            return self.make(Kind::VectorType, Some(decode(digits)), start, [element]);
         }
         let dimension = self.parse_expression()?;
         self.expect(b'_')?;
         let element = self.parse_type()?;
-        self.make(
-            Kind::VectorType,
-            None,
-            start,
-            alloc::vec![dimension, element],
-        )
+        self.make(Kind::VectorType, None, start, [dimension, element])
     }
 
     /// Parse `U <source-name> [<template-args>] <type>`, a vendor extended type
@@ -2752,7 +2671,7 @@ impl<'a, 's> Parser<'a, 's> {
                 Kind::ObjCProtocolType,
                 Some(decode(protocol)),
                 start,
-                alloc::vec![inner],
+                [inner],
             );
         }
         let arguments = if self.peek() == Some(b'I') {
@@ -2874,7 +2793,7 @@ impl<'a, 's> Parser<'a, 's> {
             Kind::QualifiedType,
             Some(Cow::Borrowed(text)),
             start,
-            alloc::vec![inner],
+            [inner],
         )
     }
 
@@ -2922,7 +2841,7 @@ impl<'a, 's> Parser<'a, 's> {
             Kind::QualifiedType,
             Some(Cow::Borrowed(text)),
             start,
-            alloc::vec![function],
+            [function],
         )?;
         self.push_sub(Rc::clone(&node));
         Ok(node)
@@ -2932,7 +2851,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.expect(b'A')?;
         if self.eat(b'_') {
             let element = self.parse_type()?;
-            let node = self.make(Kind::ArrayType, None, start, alloc::vec![element])?;
+            let node = self.make(Kind::ArrayType, None, start, [element])?;
             self.push_sub(Rc::clone(&node));
             return Ok(node);
         }
@@ -2940,12 +2859,7 @@ impl<'a, 's> Parser<'a, 's> {
             let digits = self.parse_digits()?;
             self.expect(b'_')?;
             let element = self.parse_type()?;
-            let node = self.make(
-                Kind::ArrayType,
-                Some(decode(digits)),
-                start,
-                alloc::vec![element],
-            )?;
+            let node = self.make(Kind::ArrayType, Some(decode(digits)), start, [element])?;
             self.push_sub(Rc::clone(&node));
             return Ok(node);
         }
@@ -2953,7 +2867,7 @@ impl<'a, 's> Parser<'a, 's> {
         let bound = self.parse_expression()?;
         self.expect(b'_')?;
         let element = self.parse_type()?;
-        let node = self.make(Kind::ArrayType, None, start, alloc::vec![bound, element])?;
+        let node = self.make(Kind::ArrayType, None, start, [bound, element])?;
         self.push_sub(Rc::clone(&node));
         Ok(node)
     }
@@ -3028,7 +2942,7 @@ impl<'a, 's> Parser<'a, 's> {
                 Kind::ExceptionSpec,
                 Some(Cow::Borrowed("noexcept")),
                 start,
-                alloc::vec![operand],
+                [operand],
             )?));
         }
         if self.starts_with(b"Dw") {
@@ -3084,12 +2998,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.expect(b'M')?;
         let class = self.parse_type()?;
         let member = self.parse_type()?;
-        let node = self.make(
-            Kind::MemberPointerType,
-            None,
-            start,
-            alloc::vec![class, member],
-        )?;
+        let node = self.make(Kind::MemberPointerType, None, start, [class, member])?;
         self.push_sub(Rc::clone(&node));
         Ok(node)
     }
