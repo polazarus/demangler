@@ -162,10 +162,6 @@ impl Ast<'_> {
 /// [`parse`] uses it, so it keeps exactly the compiled-in limits; a
 /// [`crate::Demangler`] resolves its configured [`crate::Budget`] for
 /// [`Scheme::Fortran`](crate::Scheme::Fortran) instead.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the unit tests parse with the default budget")
-)]
 pub(crate) const DEFAULT_BUDGET: EffectiveBudget = EffectiveBudget {
     input_bytes: Some(Limit::Bounded(MAX_INPUT_LEN)),
     parse_depth: None,

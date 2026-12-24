@@ -189,16 +189,8 @@ pub(crate) fn legacy_claimed_bytes(symbol: &[u8]) -> bool {
         || tail.starts_with(b"iC")
 }
 
-/// Parse a pre-stable `_T` symbol when it is valid, without claiming unrelated
-/// `_T`-prefixed C names.
-pub(crate) fn parse_legacy_if(symbol: &[u8]) -> Option<Ast<'_>> {
-    parse_legacy_if_with(symbol, DEFAULT_BUDGET)
-}
-
-/// Parse a pre-stable `_T` symbol with one resolved budget.
-///
-/// Detection uses this so its legacy prefilter sees the configured limits; the
-/// default-budget wrapper keeps [`parse_legacy_if`] unchanged.
+/// Parse a pre-stable `_T` symbol with one resolved budget when it is valid,
+/// without claiming unrelated `_T`-prefixed C names.
 pub(crate) fn parse_legacy_if_with(symbol: &[u8], budget: EffectiveBudget) -> Option<Ast<'_>> {
     if symbol.starts_with(b"_T") && !symbol.starts_with(b"_T0") {
         parse_bytes_with_budget(symbol, budget).ok()

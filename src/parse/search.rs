@@ -9,12 +9,21 @@
 ///
 /// Returns `None` for an empty needle or one longer than `haystack`.
 pub fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return None;
-    }
+    let (first, rest) = needle.split_first()?;
+    // Only a byte equal to the needle's first one can start a match, so the
+    // common miss is a plain byte scan rather than a comparison per window.
+    let starts = haystack.len().checked_sub(rest.len())?;
     haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
+        .get(..starts)?
+        .iter()
+        .enumerate()
+        .filter(|(_, byte)| *byte == first)
+        .map(|(index, _)| index)
+        .find(|index| {
+            haystack
+                .get(index + 1..)
+                .is_some_and(|tail| tail.starts_with(rest))
+        })
 }
 
 /// Byte offset of the last occurrence of `needle` in `haystack`.

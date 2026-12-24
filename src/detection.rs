@@ -5,6 +5,17 @@
 //! parsing the same symbol again.
 
 use crate::budget::Budget;
+#[cfg(any(
+    feature = "d",
+    feature = "swift",
+    feature = "delphi",
+    feature = "ocaml",
+    feature = "jni",
+    feature = "cpp-gnu-v2",
+    feature = "ada",
+    feature = "fortran"
+))]
+use crate::budget::EffectiveBudget;
 use crate::scheme::{Scheme, is_plain_c_name, strip_decorations_bytes};
 
 #[cfg(feature = "cpp-gnu-v2")]
@@ -104,9 +115,11 @@ pub fn detect_with(name: &[u8], budget: Budget) -> Detection<'_> {
     }
 
     #[cfg(feature = "d")]
-    if let Ok(ast) = crate::d::parse_bytes_with_budget(parse_symbol, budget.effective(Scheme::D))
-        .or_else(|_| crate::d::parse_bytes_with_budget(parse_symbol, crate::d::DEFAULT_BUDGET))
-    {
+    if let Some(ast) = probe(
+        budget.effective(Scheme::D),
+        crate::d::DEFAULT_BUDGET,
+        |limits| crate::d::parse_bytes_with_budget(parse_symbol, limits).ok(),
+    ) {
         return with_parsed(plain(Scheme::D, name, parse_symbol), Parsed::D(ast));
     }
 
@@ -150,12 +163,11 @@ pub fn detect_with(name: &[u8], budget: Budget) -> Detection<'_> {
     }
 
     #[cfg(feature = "delphi")]
-    if let Ok(ast) =
-        crate::delphi::parse_bytes_with_budget(parse_symbol, budget.effective(Scheme::Delphi))
-            .or_else(|_| {
-                crate::delphi::parse_bytes_with_budget(parse_symbol, crate::delphi::DEFAULT_BUDGET)
-            })
-    {
+    if let Some(ast) = probe(
+        budget.effective(Scheme::Delphi),
+        crate::delphi::DEFAULT_BUDGET,
+        |limits| crate::delphi::parse_bytes_with_budget(parse_symbol, limits).ok(),
+    ) {
         let mut detection = plain(Scheme::Delphi, name, parse_symbol);
         // Dispatch parses the decorated spelling; only reuse the tree when
         // detection parsed exactly those bytes.
@@ -166,12 +178,11 @@ pub fn detect_with(name: &[u8], budget: Budget) -> Detection<'_> {
     }
 
     #[cfg(feature = "ocaml")]
-    if let Ok(ast) =
-        crate::ocaml::parse_bytes_with_budget(parse_symbol, budget.effective(Scheme::OCaml))
-            .or_else(|_| {
-                crate::ocaml::parse_bytes_with_budget(parse_symbol, crate::ocaml::DEFAULT_BUDGET)
-            })
-    {
+    if let Some(ast) = probe(
+        budget.effective(Scheme::OCaml),
+        crate::ocaml::DEFAULT_BUDGET,
+        |limits| crate::ocaml::parse_bytes_with_budget(parse_symbol, limits).ok(),
+    ) {
         let mut detection = plain(Scheme::OCaml, name, parse_symbol);
         if name == parse_symbol {
             detection.parsed = Some(Parsed::OCaml(ast));
@@ -185,33 +196,42 @@ pub fn detect_with(name: &[u8], budget: Budget) -> Detection<'_> {
     }
 
     #[cfg(feature = "jni")]
-    if let Ok(ast) =
-        crate::jni::parse_bytes_with_budget(parse_symbol, budget.effective(Scheme::Jni)).or_else(
-            |_| crate::jni::parse_bytes_with_budget(parse_symbol, crate::jni::DEFAULT_BUDGET),
-        )
-    {
+    if let Some(ast) = probe(
+        budget.effective(Scheme::Jni),
+        crate::jni::DEFAULT_BUDGET,
+        |limits| crate::jni::parse_bytes_with_budget(parse_symbol, limits).ok(),
+    ) {
         return with_parsed(plain(Scheme::Jni, name, parse_symbol), Parsed::Jni(ast));
     }
 
     #[cfg(feature = "ada")]
-    if crate::ada::is_ada_with_budget(parse_symbol, budget.effective(Scheme::Ada))
-        || crate::ada::is_ada(parse_symbol)
+    if probe(
+        budget.effective(Scheme::Ada),
+        crate::ada::DEFAULT_BUDGET,
+        |limits| crate::ada::is_ada_with_budget(parse_symbol, limits).then_some(()),
+    )
+    .is_some()
     {
         return plain(Scheme::Ada, name, parse_symbol);
     }
 
     #[cfg(feature = "fortran")]
-    if crate::fortran::is_fortran_with_budget(parse_symbol, budget.effective(Scheme::Fortran))
-        || crate::fortran::is_fortran(parse_symbol)
+    if probe(
+        budget.effective(Scheme::Fortran),
+        crate::fortran::DEFAULT_BUDGET,
+        |limits| crate::fortran::is_fortran_with_budget(parse_symbol, limits).then_some(()),
+    )
+    .is_some()
     {
         return plain(Scheme::Fortran, name, parse_symbol);
     }
 
     #[cfg(feature = "cpp-gnu-v2")]
-    if let Some(ast) =
-        crate::cpp::legacy::parse_if_legacy_with(parse_symbol, budget.effective(Scheme::CppGnuV2))
-            .or_else(|| crate::cpp::legacy::parse_if_legacy(parse_symbol))
-    {
+    if let Some(ast) = probe(
+        budget.effective(Scheme::CppGnuV2),
+        Budget::default().effective(Scheme::CppGnuV2),
+        |limits| crate::cpp::legacy::parse_if_legacy_with(parse_symbol, limits),
+    ) {
         let scheme = scheme_for_cpp_dialect(ast.dialect());
         return with_parsed(plain(scheme, name, parse_symbol), Parsed::Cpp(ast));
     }
@@ -221,6 +241,36 @@ pub fn detect_with(name: &[u8], budget: Budget) -> Detection<'_> {
     }
 
     plain(Scheme::Unknown, name, parse_symbol)
+}
+
+/// Run one parse prefilter with the configured limits, then with the default
+/// ones.
+///
+/// The second run classifies a name whose configured budget is too small, so
+/// dispatch can report the exhausted budget. It is skipped when both budgets
+/// are equal: the same parse would fail the same way.
+#[cfg(any(
+    feature = "d",
+    feature = "swift",
+    feature = "delphi",
+    feature = "ocaml",
+    feature = "jni",
+    feature = "cpp-gnu-v2",
+    feature = "ada",
+    feature = "fortran"
+))]
+fn probe<T>(
+    configured: EffectiveBudget,
+    default: EffectiveBudget,
+    parse: impl Fn(EffectiveBudget) -> Option<T>,
+) -> Option<T> {
+    parse(configured).or_else(|| {
+        if configured == default {
+            None
+        } else {
+            parse(default)
+        }
+    })
 }
 
 const fn plain<'a>(scheme: Scheme, symbol: &'a [u8], parse_symbol: &'a [u8]) -> Detection<'a> {
@@ -249,10 +299,11 @@ fn with_parsed<'a>(mut detection: Detection<'a>, parsed: Parsed<'a>) -> Detectio
 fn swift_scheme_bytes(name: &[u8], budget: Budget) -> Option<(Scheme, Option<Parsed<'_>>)> {
     let prefix = crate::swift::prefix_len_bytes(name)?;
     if prefix == 2 && name.starts_with(b"_T") {
-        if let Some(ast) =
-            crate::swift::parse_legacy_if_with(name, budget.effective(Scheme::SwiftLegacy))
-                .or_else(|| crate::swift::parse_legacy_if(name))
-        {
+        if let Some(ast) = probe(
+            budget.effective(Scheme::SwiftLegacy),
+            crate::swift::DEFAULT_BUDGET,
+            |limits| crate::swift::parse_legacy_if_with(name, limits),
+        ) {
             return Some((Scheme::SwiftLegacy, Some(Parsed::Swift(ast))));
         }
         return crate::swift::legacy_claimed_bytes(name).then_some((Scheme::SwiftLegacy, None));

@@ -68,3 +68,23 @@ fn coff_detection_retains_the_inner_tree_and_outer_decoration() {
     assert_eq!(detection.parse_symbol, b"foo__Fiv");
     assert!(detection.decoration.is_some());
 }
+
+#[cfg(feature = "d")]
+#[test]
+fn a_failed_prefilter_is_retried_only_for_a_configured_budget() {
+    let runs = |budget: Budget| {
+        let count = core::cell::Cell::new(0);
+        let found = probe(
+            budget.effective(Scheme::D),
+            crate::d::DEFAULT_BUDGET,
+            |_| -> Option<()> {
+                count.set(count.get() + 1);
+                None
+            },
+        );
+        assert!(found.is_none());
+        count.get()
+    };
+    assert_eq!(runs(Budget::default()), 1);
+    assert_eq!(runs(Budget::new().with_input_bytes(1)), 2);
+}

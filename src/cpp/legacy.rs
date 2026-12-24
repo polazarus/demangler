@@ -143,8 +143,8 @@ use core::fmt::{self, Write};
 use super::node::{Kind, Node, NodeRef};
 use super::print_buffer::PrintBuffer;
 use super::{
-    Ast, BudgetKind, DEFAULT_BUDGET, Dialect, MIN_WORK, ParseError, ParseErrorKind, ParseLimits,
-    WORK_PER_BYTE, decode,
+    Ast, BudgetKind, Dialect, MIN_WORK, ParseError, ParseErrorKind, ParseLimits, WORK_PER_BYTE,
+    decode,
 };
 use crate::budget::EffectiveBudget;
 
@@ -179,21 +179,13 @@ const CFRONT_TEMPLATE_MARKERS: [&str; 3] = ["__pt__", "__tm__", "__ps__"];
 /// This predicate is the test-facing form of the same bounded parse.
 #[cfg(test)]
 pub fn is_legacy_name_bytes(symbol: &[u8]) -> bool {
-    parse_if_legacy(symbol).is_some()
+    parse_if_legacy_with(symbol, super::DEFAULT_BUDGET).is_some()
 }
 
-/// Parse `symbol` as a complete legacy C++ name and return its AST.
+/// Parse `symbol` as a complete legacy C++ name with one resolved budget.
 ///
 /// Detection uses the AST's dialect to report the precise scheme and keeps the
 /// AST for dispatch, avoiding a second parse.
-pub fn parse_if_legacy(symbol: &[u8]) -> Option<Ast<'_>> {
-    parse_if_legacy_with(symbol, DEFAULT_BUDGET)
-}
-
-/// Parse a legacy C++ name with one resolved budget.
-///
-/// Detection uses this so its legacy prefilter sees the configured limits; the
-/// default-budget wrapper keeps [`parse_if_legacy`] unchanged.
 pub fn parse_if_legacy_with(symbol: &[u8], budget: EffectiveBudget) -> Option<Ast<'_>> {
     if !looks_like_legacy_bytes(symbol) {
         return None;

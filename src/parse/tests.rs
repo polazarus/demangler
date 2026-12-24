@@ -136,6 +136,9 @@ fn find_and_rfind_report_the_first_and_last_occurrence() {
     assert_eq!(find(b"abcabc", b"abc"), Some(0));
     assert_eq!(rfind(b"abcabc", b"abc"), Some(3));
     assert_eq!(find(b"abc", b"bc"), Some(1));
+    // A repeated first byte restarts the match at the next candidate.
+    assert_eq!(find(b"aaab", b"aab"), Some(1));
+    assert_eq!(find(b"xa", b"ab"), None);
     assert_eq!(rfind(b"abc", b"bc"), Some(1));
     assert_eq!(find(b"abc", b"abcd"), None);
     assert_eq!(rfind(b"abc", b"abcd"), None);

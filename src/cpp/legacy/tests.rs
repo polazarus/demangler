@@ -2,6 +2,7 @@ use alloc::string::String;
 
 use super::super::MAX_INPUT_LEN;
 use super::*;
+use crate::cpp::DEFAULT_BUDGET;
 use crate::cpp::{self, Dialect};
 
 fn parse(symbol: &str) -> Result<Ast<'_>, ParseError> {
