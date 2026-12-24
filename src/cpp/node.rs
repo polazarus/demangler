@@ -5,7 +5,7 @@
 //! may be a DAG. Literal text borrows the input; reconstructed text is owned by
 //! `Cow`.
 
-use alloc::{borrow::Cow, boxed::Box, rc::Rc, vec::Vec};
+use alloc::{borrow::Cow, rc::Rc};
 use core::fmt;
 use core::ops::Range;
 
@@ -488,55 +488,8 @@ pub enum Kind {
     Opaque,
 }
 
-/// A node's sealed children, stored inline up to two.
-///
-/// Most nodes wrap one child or pair two, so only longer lists allocate.
-pub enum Children<'a> {
-    None,
-    One([NodeRef<'a>; 1]),
-    Two([NodeRef<'a>; 2]),
-    Many(Box<[NodeRef<'a>]>),
-}
-
-impl<'a> Children<'a> {
-    fn as_slice(&self) -> &[NodeRef<'a>] {
-        match self {
-            Self::None => &[],
-            Self::One(children) => children,
-            Self::Two(children) => children,
-            Self::Many(children) => children,
-        }
-    }
-}
-
-impl<'a> From<[NodeRef<'a>; 1]> for Children<'a> {
-    fn from(children: [NodeRef<'a>; 1]) -> Self {
-        Self::One(children)
-    }
-}
-
-impl<'a> From<[NodeRef<'a>; 2]> for Children<'a> {
-    fn from(children: [NodeRef<'a>; 2]) -> Self {
-        Self::Two(children)
-    }
-}
-
-impl<'a> From<Vec<NodeRef<'a>>> for Children<'a> {
-    fn from(children: Vec<NodeRef<'a>>) -> Self {
-        if children.is_empty() {
-            return Self::None;
-        }
-        // Moving a short list inline also avoids the reallocation that sealing
-        // a vector with spare capacity costs.
-        match <[NodeRef<'a>; 1]>::try_from(children) {
-            Ok(one) => Self::One(one),
-            Err(children) => <[NodeRef<'a>; 2]>::try_from(children).map_or_else(
-                |children| Self::Many(children.into_boxed_slice()),
-                Self::Two,
-            ),
-        }
-    }
-}
+/// The children of one C++ node.
+pub type Children<'a> = crate::parse::Children<NodeRef<'a>>;
 
 /// One immutable AST node.
 ///

@@ -8,6 +8,7 @@
 //!   keep untrusted symbol names bounded (AST node budgets stay with the
 //!   building backend);
 //! - [`find`] and [`rfind`] locate a marker inside a byte slice;
+//! - [`Children`] stores one or two AST children without allocating;
 //! - [`text`] and [`owned`] turn identifier or payload bytes into the node
 //!   text a printer writes, escaping them under an explicit [`Escape`] policy;
 //! - [`write_escaped`] renders those bytes reversibly (`\\` for a literal
@@ -46,6 +47,15 @@
     allow(dead_code)
 )]
 
+// The child list is for the backends whose graphs are reference-counted.
+#[cfg(any(
+    feature = "cpp-itanium",
+    feature = "cpp-msvc",
+    feature = "cpp-gnu-v2",
+    feature = "rust",
+    feature = "swift"
+))]
+mod children;
 mod combinator;
 mod cursor;
 mod error;
@@ -67,6 +77,15 @@ mod span;
     feature = "kotlin-native"
 ))]
 mod text;
+
+#[cfg(any(
+    feature = "cpp-itanium",
+    feature = "cpp-msvc",
+    feature = "cpp-gnu-v2",
+    feature = "rust",
+    feature = "swift"
+))]
+pub use children::Children;
 
 // Backends are feature-gated, so any given feature subset leaves some of these
 // re-exports unused; the core-only build is covered by the module attribute.

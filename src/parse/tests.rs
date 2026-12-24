@@ -259,3 +259,27 @@ fn many0_stops_on_a_backtracking_failure() {
     assert_eq!(fail.mode, FailMode::Cut);
     assert_eq!(fail.kind, FailKind::Work);
 }
+
+#[cfg(any(
+    feature = "cpp-itanium",
+    feature = "cpp-msvc",
+    feature = "cpp-gnu-v2",
+    feature = "rust",
+    feature = "swift"
+))]
+#[test]
+fn children_keep_their_order_at_every_storage_size() {
+    use std::vec::Vec;
+
+    use super::Children;
+
+    let mut pushed = Children::None;
+    for len in 0..6 {
+        let expected: Vec<usize> = (0..len).collect();
+        assert_eq!(pushed.as_slice(), expected);
+        assert_eq!(Children::from(expected.clone()).as_slice(), expected);
+        pushed.push(len);
+    }
+    assert_eq!(Children::from([1]).as_slice(), [1]);
+    assert_eq!(Children::from([1, 2]).as_slice(), [1, 2]);
+}

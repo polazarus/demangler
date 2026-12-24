@@ -14,11 +14,10 @@
 //! bytes are rendered (see [`crate::rust::printer`]).
 
 use alloc::borrow::Cow;
-use alloc::boxed::Box;
 use alloc::rc::Rc;
 
 use crate::budget::{EffectiveBudget, clamp};
-use crate::parse::Limits;
+use crate::parse::{Children, Limits};
 use crate::{BudgetKind, ParseError};
 
 /// Default maximum nesting depth of the parser.
@@ -475,7 +474,7 @@ pub struct Node<'a> {
     kind: Kind,
     text: Option<Cow<'a, [u8]>>,
     span: Option<Span>,
-    children: Box<[NodeRef<'a>]>,
+    children: Children<NodeRef<'a>>,
     data: NodeData<'a>,
     /// Expanded printer visits for this node, counting a shared child once per
     /// reference (saturating).
@@ -516,7 +515,7 @@ impl<'a> Node<'a> {
     /// The node's children, in the order documented on its [`Kind`].
     #[must_use]
     pub fn children(&self) -> &[NodeRef<'a>] {
-        &self.children
+        self.children.as_slice()
     }
 
     /// The typed payload.
@@ -613,20 +612,21 @@ impl<'a> Builder {
         text: Option<Cow<'a, [u8]>>,
         span: Option<Span>,
         data: NodeData<'a>,
-        children: alloc::vec::Vec<NodeRef<'a>>,
+        children: impl Into<Children<NodeRef<'a>>>,
     ) -> Result<NodeRef<'a>, ParseError> {
         self.nodes = self.nodes.saturating_add(1);
         if self.nodes > self.max_nodes {
             return Err(ParseError::budget(BudgetKind::Nodes));
         }
         self.charge(1)?;
+        let children = children.into();
         let (print_visits, print_depth, print_bytes) =
-            envelope(kind, text.as_deref(), &data, &children);
+            envelope(kind, text.as_deref(), &data, children.as_slice());
         Ok(Rc::new(Node {
             kind,
             text,
             span,
-            children: children.into_boxed_slice(),
+            children,
             data,
             print_visits,
             print_depth,

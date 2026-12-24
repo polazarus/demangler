@@ -7,7 +7,8 @@
 //! owned by `Cow`. Identifier bytes that are not valid UTF-8 are escaped when
 //! they become node text, so text is always valid `str`.
 
-use alloc::{borrow::Cow, boxed::Box, rc::Rc, vec::Vec};
+use crate::parse::Children;
+use alloc::{borrow::Cow, rc::Rc, vec::Vec};
 
 /// Node kinds produced by the parser and consumed by the printer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1211,7 +1212,7 @@ pub struct Node<'a> {
     kind: Kind,
     text: Text<'a>,
     data: NodeData,
-    children: Box<[NodeRef<'a>]>,
+    children: Children<NodeRef<'a>>,
     /// Expanded printer visits for this node, counting a shared child once per
     /// reference (saturating).
     print_visits: usize,
@@ -1248,25 +1249,25 @@ impl<'a> Node<'a> {
     /// The node's children in order.
     #[must_use]
     pub fn children(&self) -> &[NodeRef<'a>] {
-        &self.children
+        self.children.as_slice()
     }
 
     /// The child at `index`, if present.
     #[must_use]
     pub fn child(&self, index: usize) -> Option<NodeRef<'a>> {
-        self.children.get(index).cloned()
+        self.children().get(index).cloned()
     }
 
     /// The number of children.
     #[must_use]
     pub fn child_count(&self) -> usize {
-        self.children.len()
+        self.children().len()
     }
 
     /// True when the node has no children.
     #[must_use]
     pub fn is_leaf(&self) -> bool {
-        self.children.is_empty()
+        self.children().is_empty()
     }
 
     /// Expanded printer visits, counting a shared child once per reference.
@@ -1444,7 +1445,7 @@ impl core::fmt::Debug for Node<'_> {
         f.debug_struct("Node")
             .field("kind", &self.kind)
             .field("text", &self.text)
-            .field("child_count", &self.children.len())
+            .field("child_count", &self.children().len())
             .finish()
     }
 }
@@ -1457,7 +1458,7 @@ pub struct Builder<'a> {
     kind: Kind,
     text: Text<'a>,
     data: NodeData,
-    children: Vec<NodeRef<'a>>,
+    children: Children<NodeRef<'a>>,
 }
 
 impl<'a> Builder<'a> {
@@ -1501,7 +1502,7 @@ impl<'a> Builder<'a> {
     pub(crate) fn build(self) -> NodeRef<'a> {
         let text_len = self.text.as_deref().map_or(0, str::len);
         let (mut print_visits, print_depth, mut print_bytes) =
-            envelope(self.kind, text_len, &self.children);
+            envelope(self.kind, text_len, self.children.as_slice());
         // A parameter count prints one generic parameter name per counted
         // parameter, so its output is charged here rather than capped in the
         // printer.
@@ -1516,7 +1517,7 @@ impl<'a> Builder<'a> {
             kind: self.kind,
             text: self.text,
             data: self.data,
-            children: self.children.into_boxed_slice(),
+            children: self.children,
             print_visits,
             print_depth,
             print_bytes,
@@ -1610,7 +1611,7 @@ impl<'a> Context<'a> {
             kind,
             text,
             data,
-            children: Vec::new(),
+            children: Children::None,
         }
     }
 
@@ -1747,13 +1748,14 @@ impl<'a> Context<'a> {
     pub(crate) fn relabel(&mut self, id: &NodeRef<'a>, kind: Kind) -> NodeRef<'a> {
         self.charge();
         let text_len = id.text().map_or(0, str::len);
-        let children = id.children().to_vec();
-        let (print_visits, print_depth, print_bytes) = envelope(kind, text_len, &children);
+        let children = id.children.clone();
+        let (print_visits, print_depth, print_bytes) =
+            envelope(kind, text_len, children.as_slice());
         Rc::new(Node {
             kind,
             text: id.text_cow(),
             data: *id.data(),
-            children: children.into_boxed_slice(),
+            children,
             print_visits,
             print_depth,
             print_bytes,
@@ -1768,13 +1770,15 @@ impl<'a> Context<'a> {
         children: Vec<NodeRef<'a>>,
     ) -> NodeRef<'a> {
         self.charge();
+        let children = Children::from(children);
         let text_len = id.text().map_or(0, str::len);
-        let (print_visits, print_depth, print_bytes) = envelope(kind, text_len, &children);
+        let (print_visits, print_depth, print_bytes) =
+            envelope(kind, text_len, children.as_slice());
         Rc::new(Node {
             kind,
             text: id.text_cow(),
             data: *id.data(),
-            children: children.into_boxed_slice(),
+            children,
             print_visits,
             print_depth,
             print_bytes,
@@ -1787,16 +1791,16 @@ impl<'a> Context<'a> {
     /// The copy is a new node, so it is charged to the node budget.
     pub(crate) fn append(&mut self, id: &NodeRef<'a>, child: NodeRef<'a>) -> NodeRef<'a> {
         self.charge();
-        let mut children = Vec::with_capacity(id.child_count() + 1);
-        children.extend(id.children().iter().cloned());
+        let mut children = id.children.clone();
         children.push(child);
         let text_len = id.text().map_or(0, str::len);
-        let (print_visits, print_depth, print_bytes) = envelope(id.kind(), text_len, &children);
+        let (print_visits, print_depth, print_bytes) =
+            envelope(id.kind(), text_len, children.as_slice());
         Rc::new(Node {
             kind: id.kind(),
             text: id.text_cow(),
             data: *id.data(),
-            children: children.into_boxed_slice(),
+            children,
             print_visits,
             print_depth,
             print_bytes,

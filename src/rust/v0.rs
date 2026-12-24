@@ -17,7 +17,7 @@ use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::parse::{Checkpoint, Cursor, State};
+use crate::parse::{Checkpoint, Children, Cursor, State};
 use crate::{BudgetKind, ParseError};
 
 use super::node::{
@@ -74,13 +74,7 @@ pub(super) fn parse(
     // The instantiating crate is another path, parsed for validation only.
     let instantiating_crate = if parser.peek().is_some_and(|tag| tag.is_ascii_uppercase()) {
         let path = parser.path()?;
-        Some(parser.node(
-            Kind::InstantiatingCrate,
-            None,
-            None,
-            NodeData::None,
-            vec![path],
-        )?)
+        Some(parser.node(Kind::InstantiatingCrate, None, None, NodeData::None, [path])?)
     } else {
         None
     };
@@ -335,20 +329,21 @@ struct Parser<'a, 's> {
     /// Length of the mangling prefix: backref indices are offsets into the
     /// encoding, which starts just past it.
     base: usize,
-    /// A checkpoint at every byte offset of the symbol, so a backref can seek
-    /// to an earlier offset without re-reading the bytes before it.
-    offsets: Vec<Checkpoint>,
     /// Current recursion depth.
     depth: u32,
     /// Maximum recursion depth this parse accepts.
     max_depth: u32,
     /// Node and work budget accounting.
     builder: Builder,
-    /// Nodes already parsed, indexed by absolute offset in the symbol, with the
-    /// offset just past the production. A cache hit must advance the cursor,
+    /// One past the latest `cache` entry of each absolute offset in the symbol;
+    /// zero when nothing was parsed there. Few offsets start a production, so
+    /// the per-byte table holds an index rather than the entry.
+    cached: Vec<u32>,
+    /// Nodes already parsed, in completion order, with the offset just past the
+    /// production. A cache hit must advance the cursor,
     /// otherwise a caller parsing at an already-seen offset would stop making
     /// progress.
-    cache: Vec<Option<(Production, NodeRef<'a>, usize)>>,
+    cache: Vec<(Production, NodeRef<'a>, usize)>,
     /// Late-bound lifetimes in scope for the current production.
     binder_depth: u64,
 }
@@ -371,14 +366,6 @@ impl<'a, 's> Parser<'a, 's> {
         limits: ParserLimits,
     ) -> Result<Self, ParseError> {
         let len = input.remaining().len();
-        let mut offsets = Vec::with_capacity(len);
-        for _ in 0..len {
-            offsets.push(input.checkpoint());
-            let _ = input.advance(1)?;
-        }
-        // The walk left the cursor at the end of the symbol.
-        let begin = offsets.first().copied().ok_or_else(|| input.invalid())?;
-        input.reset(begin);
         let _ = input.advance(prefix_len)?;
         // Paths always start with an uppercase tag.
         if !input.peek().is_some_and(|tag| tag.is_ascii_uppercase()) {
@@ -387,11 +374,11 @@ impl<'a, 's> Parser<'a, 's> {
         Ok(Self {
             input,
             base: prefix_len,
-            offsets,
             depth: 0,
             max_depth: limits.depth,
             builder: Builder::new(limits),
-            cache: vec![None; len],
+            cached: vec![0; len],
+            cache: Vec::new(),
             binder_depth: 0,
         })
     }
@@ -403,7 +390,7 @@ impl<'a, 's> Parser<'a, 's> {
         text: Option<Cow<'a, [u8]>>,
         span: Option<Span>,
         data: NodeData<'a>,
-        children: Vec<NodeRef<'a>>,
+        children: impl Into<Children<NodeRef<'a>>>,
     ) -> Result<NodeRef<'a>, ParseError> {
         self.builder.node(kind, text, span, data, children)
     }
@@ -604,12 +591,13 @@ impl<'a, 's> Parser<'a, 's> {
         self.builder.charge(1)?;
         let start = self.pos();
         let checkpoint = self.input.checkpoint();
-        if let Some(Some((cached, node, end))) = self.cache.get(start)
+        if let Some((cached, node, end)) = self.cached_at(start)
             && *cached == production
         {
+            let node = node.clone();
             let skip = end.checked_sub(start).ok_or_else(|| self.invalid())?;
             let _ = self.input.advance(skip)?;
-            return Ok(node.clone());
+            return Ok(node);
         }
         let node = match production {
             Production::Path => self.path_inner(checkpoint)?,
@@ -617,10 +605,18 @@ impl<'a, 's> Parser<'a, 's> {
             Production::Const => self.const_inner(checkpoint)?,
         };
         let end = self.pos();
-        if let Some(slot) = self.cache.get_mut(start) {
-            *slot = Some((production, node.clone(), end));
+        self.cache.push((production, node.clone(), end));
+        if let Some(slot) = self.cached.get_mut(start) {
+            // The node budget keeps the count far below `u32::MAX`.
+            *slot = u32::try_from(self.cache.len()).unwrap_or(0);
         }
         Ok(node)
+    }
+
+    /// The latest production parsed at the absolute offset `start`.
+    fn cached_at(&self, start: usize) -> Option<&(Production, NodeRef<'a>, usize)> {
+        let entry = usize::try_from(*self.cached.get(start)?).ok()?;
+        self.cache.get(entry.checked_sub(1)?)
     }
 
     /// Parse a `path` whose first tag is at `start`.
@@ -660,7 +656,7 @@ impl<'a, 's> Parser<'a, 's> {
                     None,
                     Some(self.span(start)),
                     NodeData::Namespace(namespace),
-                    vec![parent, ident],
+                    [parent, ident],
                 )
             }
             tag @ (b'M' | b'X' | b'Y') => {
@@ -764,11 +760,7 @@ impl<'a, 's> Parser<'a, 's> {
         production: Production,
     ) -> Result<NodeRef<'a>, ParseError> {
         let saved = self.input.checkpoint();
-        let target = *self
-            .offsets
-            .get(self.base.saturating_add(offset))
-            .ok_or_else(|| self.invalid())?;
-        self.input.reset(target);
+        self.input.seek(self.base.saturating_add(offset))?;
         let node = self.enter(production);
         self.input.reset(saved);
         self.pop_depth();
@@ -789,7 +781,7 @@ impl<'a, 's> Parser<'a, 's> {
                 None,
                 Some(self.span(start)),
                 NodeData::None,
-                vec![ty],
+                [ty],
             );
         }
         let tag = self.bump()?;
@@ -831,7 +823,7 @@ impl<'a, 's> Parser<'a, 's> {
                     None,
                     Some(self.span(start)),
                     NodeData::Mutability(tag == b'O'),
-                    vec![pointee],
+                    [pointee],
                 )
             }
             b'A' => {
@@ -842,7 +834,7 @@ impl<'a, 's> Parser<'a, 's> {
                     None,
                     Some(self.span(start)),
                     NodeData::None,
-                    vec![element, len],
+                    [element, len],
                 )
             }
             b'S' => {
@@ -852,7 +844,7 @@ impl<'a, 's> Parser<'a, 's> {
                     None,
                     Some(self.span(start)),
                     NodeData::None,
-                    vec![element],
+                    [element],
                 )
             }
             b'T' => {
@@ -882,7 +874,7 @@ impl<'a, 's> Parser<'a, 's> {
                     None,
                     Some(self.span(start)),
                     NodeData::None,
-                    vec![ty, pattern],
+                    [ty, pattern],
                 )
             }
             // Every other tag starts a path, which `type_inner` already
@@ -988,7 +980,7 @@ impl<'a, 's> Parser<'a, 's> {
                 None,
                 Some(self.span(binding_start)),
                 NodeData::None,
-                vec![name, value],
+                [name, value],
             )?);
         }
         self.node(
@@ -1053,7 +1045,7 @@ impl<'a, 's> Parser<'a, 's> {
                     start,
                     NodeData::Const(ConstValueKind::Placeholder),
                 )?;
-                self.const_node(start, vec![value])
+                self.const_node(start, [value])
             }
             _ if is_integer_type(tag) => {
                 let name = basic_type(tag).ok_or_else(|| self.invalid())?;
@@ -1072,7 +1064,7 @@ impl<'a, 's> Parser<'a, 's> {
                     NodeData::Const(ConstValueKind::Integer { negative }),
                     Vec::new(),
                 )?;
-                self.const_node(start, vec![ty, value])
+                self.const_node(start, [ty, value])
             }
             b'b' => {
                 let (nibbles, span) = self.nibbles()?;
@@ -1088,7 +1080,7 @@ impl<'a, 's> Parser<'a, 's> {
                     NodeData::Const(ConstValueKind::Bool(flag)),
                     Vec::new(),
                 )?;
-                self.const_node(start, vec![value])
+                self.const_node(start, [value])
             }
             b'c' => {
                 let (nibbles, span) = self.nibbles()?;
@@ -1105,7 +1097,7 @@ impl<'a, 's> Parser<'a, 's> {
                     NodeData::Const(ConstValueKind::Char),
                     Vec::new(),
                 )?;
-                self.const_node(start, vec![value])
+                self.const_node(start, [value])
             }
             b'e' => {
                 let (nibbles, span) = self.nibbles()?;
@@ -1117,7 +1109,7 @@ impl<'a, 's> Parser<'a, 's> {
                     NodeData::Const(ConstValueKind::Str),
                     Vec::new(),
                 )?;
-                self.const_node(start, vec![value])
+                self.const_node(start, [value])
             }
             // `Re` is a `&str` literal; every other `R`/`Q` wraps a const.
             b'R' | b'Q' => {
@@ -1131,7 +1123,7 @@ impl<'a, 's> Parser<'a, 's> {
                         NodeData::Const(ConstValueKind::StrRef),
                         Vec::new(),
                     )?;
-                    return self.const_node(start, vec![value]);
+                    return self.const_node(start, [value]);
                 }
                 let inner = self.const_value()?;
                 let value = self.node(
@@ -1141,9 +1133,9 @@ impl<'a, 's> Parser<'a, 's> {
                     NodeData::Const(ConstValueKind::Ref {
                         mutability: tag == b'Q',
                     }),
-                    vec![inner],
+                    [inner],
                 )?;
-                self.const_node(start, vec![value])
+                self.const_node(start, [value])
             }
             b'A' | b'T' => {
                 let mut children = Vec::new();
@@ -1162,7 +1154,7 @@ impl<'a, 's> Parser<'a, 's> {
                     NodeData::Const(kind),
                     children,
                 )?;
-                self.const_node(start, vec![value])
+                self.const_node(start, [value])
             }
             b'V' => {
                 let path = self.path()?;
@@ -1195,7 +1187,7 @@ impl<'a, 's> Parser<'a, 's> {
                                 None,
                                 Some(self.span(field_start)),
                                 NodeData::None,
-                                vec![name, value],
+                                [name, value],
                             )?);
                         }
                         AdtConstKind::Struct
@@ -1209,7 +1201,7 @@ impl<'a, 's> Parser<'a, 's> {
                     NodeData::Const(ConstValueKind::Adt(kind)),
                     children,
                 )?;
-                self.const_node(start, vec![value])
+                self.const_node(start, [value])
             }
             b'B' => {
                 let target = self.backref()?;
@@ -1223,7 +1215,7 @@ impl<'a, 's> Parser<'a, 's> {
     fn const_node(
         &mut self,
         start: Checkpoint,
-        children: Vec<NodeRef<'a>>,
+        children: impl Into<Children<NodeRef<'a>>>,
     ) -> Result<NodeRef<'a>, ParseError> {
         self.node(
             Kind::Const,

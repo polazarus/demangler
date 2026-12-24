@@ -10,8 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Speed up Microsoft C++ parsing by rendering each back-reference key once.
-- Reduce allocations in every C++ parser by storing up to two children inline in
-  each AST node.
+- Reduce allocations in the C++, Rust and Swift parsers by storing up to two
+  children inline in each AST node.
+- Speed up Rust v0 parsing by replacing the per-byte checkpoint and node tables
+  with one compact index.
 - Speed up scheme detection by running each failed parse prefilter once when no
   budget is configured.
 
