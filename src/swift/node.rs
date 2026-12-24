@@ -7,8 +7,9 @@
 //! owned by `Cow`. Identifier bytes that are not valid UTF-8 are escaped when
 //! they become node text, so text is always valid `str`.
 
-use crate::parse::Children;
 use alloc::{borrow::Cow, rc::Rc, vec::Vec};
+
+use crate::parse::Children;
 
 /// Node kinds produced by the parser and consumed by the printer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
