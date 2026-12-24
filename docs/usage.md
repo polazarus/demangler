@@ -124,9 +124,16 @@ order given, each with the exact-scheme rules above. Errors:
 The byte twins are `demangle_bytes_with_language` and
 `Selection::demangle_bytes`.
 
+## Reuse
+
+Keep one `Demangler` for many symbols. It reuses the memory of dropped Rust
+results, so once warm it demangles Rust symbols without allocating. Results do
+not borrow it: they may be kept, dropped in any order, or outlive it. It is
+neither `Copy` nor `Send` nor `Sync`, so give each thread its own.
+
 ## Selection
 
-`Demangler::selection()` starts a reusable, `Copy` `Selection`. `allow` adds a
+`Demangler::selection()` starts a reusable `Selection`. `allow` adds a
 scheme or every scheme of a language; `prefer` also moves the expanded schemes
 to the front:
 

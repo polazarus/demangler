@@ -240,31 +240,10 @@ fn text_borrows_only_when_the_policy_rewrites_nothing() {
     assert_eq!(owned(b"a\\b", Escape::Verbatim), "a\\b");
 }
 
-#[cfg(feature = "rust")]
-#[test]
-fn many0_stops_on_a_backtracking_failure() {
-    use super::combinator::many0;
-
-    let mut state = make_state(100);
-    let mut cursor = Cursor::new(b"aab", 0, &mut state).unwrap();
-    let spans = many0(tag(b"a")).parse(&mut cursor).unwrap();
-    assert_eq!(spans, [Span::new(0, 1), Span::new(1, 2)]);
-    assert_eq!(cursor.pos(), 2);
-
-    // A committed failure inside a repetition is propagated, not treated as
-    // the end of the list. An exhausted work budget is such a failure.
-    let mut state = make_state(2);
-    let mut cursor = Cursor::new(b"aaa", 0, &mut state).unwrap();
-    let fail = many0(tag(b"a")).parse(&mut cursor).unwrap_err();
-    assert_eq!(fail.mode, FailMode::Cut);
-    assert_eq!(fail.kind, FailKind::Work);
-}
-
 #[cfg(any(
     feature = "cpp-itanium",
     feature = "cpp-msvc",
     feature = "cpp-gnu-v2",
-    feature = "rust",
     feature = "swift"
 ))]
 #[test]

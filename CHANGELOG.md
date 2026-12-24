@@ -13,6 +13,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`SymbolInfo`, `Name`, `Scope`, `SymbolKind`) in every language, without walking
   the scheme-specific tree. It adds nothing to the tree.
 
+### Changed
+
+- **Breaking:** a `Demangler` reuses the memory of dropped Rust results, so a warm
+  one demangles Rust symbols without allocating. It is no longer `Copy`, `Send` or
+  `Sync`, and `Selection` is no longer `Copy`: clone them, and give each thread its
+  own `Demangler`. `Demangler::selection` is no longer `const`. These two, and
+  `Demangled`, are no longer `UnwindSafe`: wrap them in `AssertUnwindSafe` to use
+  them across `catch_unwind`.
+- **Breaking:** `rust::NodeRef` is a `Copy` handle that borrows its `rust::Ast` and
+  replaces `rust::Node`. `children()` returns `rust::Children`, `data()` returns
+  `NodeData` by value, and `NodeData::Function::abi` is a plain slice.
+
 ## [0.5.1] - 2026-12-24
 
 ### Changed

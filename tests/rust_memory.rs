@@ -1,0 +1,86 @@
+//! A `Demangler` reuses its memory: once warm, Rust symbols allocate nothing.
+#![cfg(feature = "rust")]
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::hint::black_box;
+
+use demangler::{Demangler, Language};
+
+/// Counts the allocations of the current thread.
+struct Counting;
+
+thread_local! {
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+// SAFETY: every call goes to the system allocator unchanged.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS.set(ALLOCATIONS.get() + 1);
+        // SAFETY: the caller upholds the contract of `alloc`.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        // SAFETY: the caller upholds the contract of `dealloc`.
+        unsafe { System.dealloc(pointer, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+const SYMBOLS: [&str; 5] = [
+    "_ZN71_$LT$Test$u20$$u2b$$u20$$u27$static$u20$as$u20$foo..Bar$LT$Test$GT$$GT$3bar17h05af221e174051e9E",
+    "_RMC0TTTTTTpB8_EB7_EB6_EB5_EB4_EB3_E",
+    "_RNCNCNgCs6DXkGYLi8lr_2cc5spawn00B5_",
+    "_RIC0Kanb_E",
+    "_RNvNtCs1234_4test3foo3bar",
+];
+
+fn count(demangler: &Demangler) -> usize {
+    let before = ALLOCATIONS.get();
+    // The latest result is alive while the next symbol is demangled.
+    let mut last = None;
+    for symbol in SYMBOLS {
+        last = Some(black_box(demangler.demangle(symbol).unwrap()));
+    }
+    drop(last);
+    ALLOCATIONS.get() - before
+}
+
+#[test]
+fn a_warm_demangler_does_not_allocate() {
+    let demangler = Demangler::new();
+    assert!(count(&demangler) > 0);
+    let _ = count(&demangler);
+    assert_eq!(count(&demangler), 0);
+}
+
+/// A selection made before the first symbol still shares its demangler's memory.
+#[test]
+fn a_selection_shares_the_memory() {
+    let demangler = Demangler::new();
+    let selection = demangler.selection().allow(Language::Rust);
+    for _ in 0..2 {
+        let _ = count(&demangler);
+    }
+    let before = ALLOCATIONS.get();
+    for symbol in SYMBOLS {
+        drop(black_box(selection.demangle(symbol).unwrap()));
+    }
+    assert_eq!(ALLOCATIONS.get(), before);
+}
+
+#[test]
+fn results_do_not_borrow_the_demangler() {
+    let kept: Vec<_> = SYMBOLS
+        .into_iter()
+        .map(|symbol| Demangler::new().demangle(symbol).unwrap())
+        .collect();
+    for (symbol, result) in SYMBOLS.into_iter().zip(&kept) {
+        let again = Demangler::new().demangle(symbol).unwrap();
+        assert_eq!(result.to_string(), again.to_string());
+    }
+}

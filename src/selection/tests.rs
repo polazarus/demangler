@@ -4,7 +4,7 @@ use std::vec::Vec;
 use super::*;
 
 /// Collect the candidate order of a selection.
-fn order(selection: Selection) -> Vec<Scheme> {
+fn order(selection: &Selection) -> Vec<Scheme> {
     selection.candidates().collect()
 }
 
@@ -28,7 +28,7 @@ fn detection_order_covers_every_scheme_once() {
 
 #[test]
 fn empty_selection_has_no_candidates() {
-    assert_eq!(order(Demangler::new().selection()), []);
+    assert_eq!(order(&Demangler::new().selection()), []);
 }
 
 #[test]
@@ -39,7 +39,7 @@ fn allow_scheme_uses_detection_order() {
         .allow(Scheme::CppMsvc)
         .allow(Scheme::RustV0);
     assert_eq!(
-        order(selection),
+        order(&selection),
         [Scheme::RustV0, Scheme::CppMsvc, Scheme::Unknown]
     );
 }
@@ -48,7 +48,7 @@ fn allow_scheme_uses_detection_order() {
 fn allow_language_expands_the_group() {
     let selection = Demangler::new().selection().allow(Language::Cpp);
     assert_eq!(
-        order(selection),
+        order(&selection),
         [
             Scheme::CppItanium,
             Scheme::CppMsvc,
@@ -68,11 +68,11 @@ fn prefer_moves_schemes_to_the_front() {
         .prefer(Scheme::CppHp)
         .prefer(Scheme::CppMsvc);
     assert_eq!(
-        order(selection)[..2],
+        order(&selection)[..2],
         [Scheme::CppHp, Scheme::CppMsvc],
         "preference is in call order"
     );
-    assert_eq!(order(selection).len(), 6, "duplicates are dropped");
+    assert_eq!(order(&selection).len(), 6, "duplicates are dropped");
 }
 
 #[test]
@@ -81,8 +81,8 @@ fn prefer_language_moves_the_group_to_the_front() {
         .selection()
         .allow(Language::Cpp)
         .prefer(Language::Rust);
-    assert_eq!(order(selection)[..2], [Scheme::RustLegacy, Scheme::RustV0]);
-    assert_eq!(order(selection).len(), 8);
+    assert_eq!(order(&selection)[..2], [Scheme::RustLegacy, Scheme::RustV0]);
+    assert_eq!(order(&selection).len(), 8);
 }
 
 #[test]
@@ -92,14 +92,14 @@ fn prefer_c_and_unknown_override_the_tail_rule() {
         .allow(Scheme::CppItanium)
         .allow(Scheme::C)
         .prefer(Scheme::C);
-    assert_eq!(order(selection), [Scheme::C, Scheme::CppItanium]);
+    assert_eq!(order(&selection), [Scheme::C, Scheme::CppItanium]);
 
     let selection = Demangler::new()
         .selection()
         .allow(Scheme::CppItanium)
         .allow(Scheme::Unknown)
         .prefer(Scheme::Unknown);
-    assert_eq!(order(selection), [Scheme::Unknown, Scheme::CppItanium]);
+    assert_eq!(order(&selection), [Scheme::Unknown, Scheme::CppItanium]);
 }
 
 #[test]
@@ -110,19 +110,19 @@ fn empty_slices_are_no_ops() {
         .allow_languages(&[])
         .prefer_schemes(&[])
         .prefer_languages(&[]);
-    assert_eq!(order(selection), []);
+    assert_eq!(order(&selection), []);
 }
 
 #[test]
 fn plural_methods_match_their_singular_forms() {
     assert_eq!(
         order(
-            Demangler::new()
+            &Demangler::new()
                 .selection()
                 .allow_schemes(&[Scheme::Go, Scheme::CppItanium])
         ),
         order(
-            Demangler::new()
+            &Demangler::new()
                 .selection()
                 .allow(Scheme::Go)
                 .allow(Scheme::CppItanium)
@@ -130,12 +130,12 @@ fn plural_methods_match_their_singular_forms() {
     );
     assert_eq!(
         order(
-            Demangler::new()
+            &Demangler::new()
                 .selection()
                 .prefer_languages(&[Language::Rust, Language::C])
         ),
         order(
-            Demangler::new()
+            &Demangler::new()
                 .selection()
                 .prefer(Language::Rust)
                 .prefer(Language::C)
@@ -143,12 +143,12 @@ fn plural_methods_match_their_singular_forms() {
     );
     assert_eq!(
         order(
-            Demangler::new()
+            &Demangler::new()
                 .selection()
                 .prefer_schemes(&[Scheme::ObjC, Scheme::D])
         ),
         order(
-            Demangler::new()
+            &Demangler::new()
                 .selection()
                 .prefer(Scheme::ObjC)
                 .prefer(Scheme::D)
@@ -278,7 +278,7 @@ fn coff_decoration_is_reported_on_the_winning_candidate() {
 #[test]
 fn selection_is_copy_and_reusable() {
     let selection = Demangler::new().selection().allow(Scheme::C);
-    let copy = selection;
+    let copy = selection.clone();
     assert_eq!(copy.demangle("main").unwrap().to_string(), "main");
     assert_eq!(selection.demangle("foo").unwrap().to_string(), "foo");
 }

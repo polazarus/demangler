@@ -1172,9 +1172,8 @@ fn demangler_carries_a_budget() {
 #[test]
 fn demangler_construction_stays_const() {
     const BUDGET: Budget = Budget::new().with_work(4096);
-    const DEMANGLER: Demangler = Demangler::with_budget(BUDGET);
-    const CONFIGURED: Budget = DEMANGLER.budget();
+    let demangler = const { Demangler::with_budget(BUDGET) };
 
-    assert_eq!(CONFIGURED, BUDGET);
+    assert_eq!(demangler.budget(), BUDGET);
     assert_eq!(Demangler::new().budget(), Budget::default());
 }

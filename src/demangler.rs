@@ -39,18 +39,45 @@ fn parse_error(scheme: Scheme, failure: impl Into<crate::ParseError>) -> Error {
 /// budget keeps every backend's compiled-in limits; every backend enforces the
 /// resolved overrides. See [`Budget`](crate::Budget) for the per-scheme defaults and
 /// hard caps.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+///
+/// It keeps the memory of a few dropped results for the next symbols, so use
+/// one `Demangler` for many symbols. Clones share that memory. It is neither
+/// [`Copy`] nor [`Send`] nor [`Sync`]: give each thread its own.
+#[derive(Debug, Default)]
 pub struct Demangler {
     budget: Budget,
+    #[cfg(feature = "rust")]
+    rust: core::cell::OnceCell<alloc::rc::Rc<crate::rust::Pool>>,
 }
+
+/// The clone shares the original's memory.
+impl Clone for Demangler {
+    fn clone(&self) -> Self {
+        // Make the pool now, or each clone would later make one of its own.
+        #[cfg(feature = "rust")]
+        let _ = self.rust_pool();
+        Self {
+            budget: self.budget,
+            #[cfg(feature = "rust")]
+            rust: self.rust.clone(),
+        }
+    }
+}
+
+/// Two are equal when they have the same budget.
+impl PartialEq for Demangler {
+    fn eq(&self, other: &Self) -> bool {
+        self.budget == other.budget
+    }
+}
+
+impl Eq for Demangler {}
 
 impl Demangler {
     /// Create a new [`Demangler`] with the default [`Budget`].
     #[must_use]
     pub const fn new() -> Self {
-        Self {
-            budget: Budget::new(),
-        }
+        Self::with_budget(Budget::new())
     }
 
     /// Create a [`Demangler`] with an explicit [`Budget`].
@@ -63,7 +90,11 @@ impl Demangler {
     /// configured budget.
     #[must_use]
     pub const fn with_budget(budget: Budget) -> Self {
-        Self { budget }
+        Self {
+            budget,
+            #[cfg(feature = "rust")]
+            rust: core::cell::OnceCell::new(),
+        }
     }
 
     /// The configured [`Budget`].
@@ -92,8 +123,8 @@ impl Demangler {
     /// with [`Selection::allow`] or [`Selection::prefer`] to restrict or order
     /// the candidates.
     #[must_use]
-    pub const fn selection(&self) -> Selection {
-        Selection::new(*self)
+    pub fn selection(&self) -> Selection {
+        Selection::new(self.clone())
     }
 
     /// Detect the scheme and demangle a UTF-8 symbol name.
@@ -387,10 +418,8 @@ impl Demangler {
                 }
                 #[cfg(feature = "rust")]
                 if allow_rust_fallback
-                    && let Ok(parsed) = crate::rust::parse_bytes_with_budget(
-                        parse_symbol,
-                        self.rust_fallback_budget(parse_symbol),
-                    )
+                    && let Ok(parsed) =
+                        self.parse_rust(parse_symbol, self.rust_fallback_budget(parse_symbol))
                 {
                     let scheme = crate::scheme::scheme_for_rust_encoding(parsed.encoding());
                     return Ok(Demangled::rust(scheme, parsed));
@@ -517,6 +546,21 @@ impl Demangler {
         self.effective_budget(scheme)
     }
 
+    /// Parse a Rust symbol in this demangler's memory.
+    #[cfg(feature = "rust")]
+    fn parse_rust<'a>(
+        &self,
+        symbol: &'a [u8],
+        budget: EffectiveBudget,
+    ) -> Result<crate::rust::Ast<'a>, crate::ParseError> {
+        crate::rust::parse_pooled(symbol, budget, self.rust_pool())
+    }
+
+    #[cfg(feature = "rust")]
+    fn rust_pool(&self) -> &alloc::rc::Rc<crate::rust::Pool> {
+        self.rust.get_or_init(alloc::rc::Rc::default)
+    }
+
     /// Dispatch an already selected scheme to its backend.
     ///
     /// A scheme is exact: a C++ dialect, rustc encoding or Swift mangling the
@@ -583,8 +627,7 @@ impl Demangler {
             ),
             #[cfg(feature = "rust")]
             Scheme::RustLegacy | Scheme::RustV0 => {
-                match crate::rust::parse_bytes_with_budget(stripped, self.effective_budget(scheme))
-                {
+                match self.parse_rust(stripped, self.effective_budget(scheme)) {
                     Ok(parsed)
                         if crate::scheme::scheme_for_rust_encoding(parsed.encoding()) == scheme =>
                     {
@@ -618,10 +661,8 @@ impl Demangler {
                 };
                 #[cfg(feature = "rust")]
                 if allow_rust_fallback
-                    && let Ok(parsed) = crate::rust::parse_bytes_with_budget(
-                        stripped,
-                        self.rust_fallback_budget(stripped),
-                    )
+                    && let Ok(parsed) =
+                        self.parse_rust(stripped, self.rust_fallback_budget(stripped))
                 {
                     let scheme = crate::scheme::scheme_for_rust_encoding(parsed.encoding());
                     return Ok(Demangled::rust(scheme, parsed));

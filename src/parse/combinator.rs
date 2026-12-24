@@ -1,15 +1,13 @@
 //! Byte-level combinators shared by the byte-native backends.
 //!
 //! A combinator is a closure over [`Cursor`]. Failure carries a [`FailMode`]:
-//! [`many0`] keeps going on `Backtrack` and stops on `Cut`, so a parser commits
+//! a repetition ends on `Backtrack` and fails on `Cut`, so a parser commits
 //! only once it has consumed bytes that cannot be reinterpreted by a sibling
 //! production.
 //!
 //! Grammars live in the backends; this module keeps only the primitives that a
 //! backend needs and the failure vocabulary that `src/parse/tests.rs` pins.
 
-#[cfg(feature = "rust")]
-use super::FailMode;
 use super::{Cursor, Fail, Parser, Span};
 
 /// Match a literal byte tag and return its span.
@@ -25,29 +23,6 @@ pub fn tag<'a>(literal: &'static [u8]) -> impl Parser<'a, Output = Span> {
         }
         let _ = input.advance(literal.len())?;
         Ok(input.span(checkpoint))
-    }
-}
-
-/// Zero or more repetitions.
-#[cfg(feature = "rust")]
-pub fn many0<'a, O, P>(mut parser: P) -> impl Parser<'a, Output = alloc::vec::Vec<O>>
-where
-    P: Parser<'a, Output = O>,
-{
-    move |input: &mut Cursor<'a, '_>| {
-        let mut values = alloc::vec::Vec::new();
-        loop {
-            let checkpoint = input.checkpoint();
-            match parser.parse(input) {
-                Ok(value) => values.push(value),
-                Err(fail) if fail.mode == FailMode::Backtrack => {
-                    input.reset(checkpoint);
-                    break;
-                }
-                Err(fail) => return Err(fail),
-            }
-        }
-        Ok(values)
     }
 }
 

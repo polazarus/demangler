@@ -1,9 +1,7 @@
-use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
-use super::*;
 use crate::rust::{DEFAULT_BUDGET, parse_bytes_with_budget};
 use crate::rust::{Encoding, Kind, NodeData};
 
@@ -101,8 +99,8 @@ fn hash_flag_is_recorded() {
     let ast = parse_bytes_with_budget(b"_ZN3foo17h05af221e174051e9E", DEFAULT_BUDGET).unwrap();
     let children = ast.root().children();
     assert_eq!(children.len(), 2);
-    assert_eq!(children[0].data(), &NodeData::Hash(false));
-    assert_eq!(children[1].data(), &NodeData::Hash(true));
+    assert_eq!(children.get(0).unwrap().data(), NodeData::Hash(false));
+    assert_eq!(children.get(1).unwrap().data(), NodeData::Hash(true));
 }
 
 #[test]
@@ -171,22 +169,42 @@ fn length_prefixes_must_fit() {
     assert!(parse_bytes_with_budget(b"_ZN3fooE", DEFAULT_BUDGET).is_ok());
 }
 
+/// The text of a one-element path, and whether it is the symbol's own bytes.
+fn element_text(element: &[u8]) -> (Vec<u8>, bool) {
+    let mut symbol = alloc::format!("_ZN{}", element.len()).into_bytes();
+    symbol.extend_from_slice(element);
+    symbol.push(b'E');
+    let ast = parse_bytes_with_budget(&symbol, DEFAULT_BUDGET).unwrap();
+    let text = ast.root().children().first().unwrap().text().unwrap();
+    (
+        text.to_vec(),
+        symbol.as_ptr_range().contains(&text.as_ptr()),
+    )
+}
+
 #[test]
-fn unescape_returns_borrowed_when_unchanged() {
-    assert!(matches!(unescape(b"plain"), Cow::Borrowed(_)));
-    assert!(matches!(unescape(b"a.b"), Cow::Borrowed(_)));
-    assert!(matches!(unescape(b"a..b"), Cow::Owned(_)));
-    assert!(matches!(unescape(b"$LT$"), Cow::Owned(_)));
-    assert!(matches!(unescape(b"_$LT$"), Cow::Owned(_)));
+fn unescape_borrows_when_unchanged() {
+    for (element, borrowed) in [
+        (&b"plain"[..], true),
+        (b"a.b", true),
+        (b"a..b", false),
+        (b"$LT$", false),
+        (b"_$LT$", false),
+    ] {
+        assert_eq!(element_text(element).1, borrowed, "{element:?}");
+    }
 }
 
 /// Escapes decode to bytes, and non-UTF-8 bytes pass through decoding.
 #[test]
 fn unescape_keeps_raw_bytes() {
-    assert_eq!(unescape(b"a\xffb").as_ref(), &b"a\xffb"[..]);
-    assert_eq!(unescape(b"a\xff..b").as_ref(), &b"a\xff::b"[..]);
-    assert_eq!(unescape(b"$u7b$\xff").as_ref(), &b"{\xff"[..]);
-    assert_eq!(unescape(b"a$zz$\xff").as_ref(), &b"a$zz$\xff"[..]);
-    let decoded: Vec<u8> = unescape(b"$u7b$$u7d$").into_owned();
-    assert_eq!(decoded, b"{}");
+    for (element, text) in [
+        (&b"a\xffb"[..], &b"a\xffb"[..]),
+        (b"a\xff..b", b"a\xff::b"),
+        (b"$u7b$\xff", b"{\xff"),
+        (b"a$zz$\xff", b"a$zz$\xff"),
+        (b"$u7b$$u7d$", b"{}"),
+    ] {
+        assert_eq!(element_text(element).0, text);
+    }
 }

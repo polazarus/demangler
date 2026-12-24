@@ -154,6 +154,7 @@ fn prefer_decides_between_two_matching_schemes() {
         .allow(Scheme::RustLegacy);
 
     let rust = base
+        .clone()
         .prefer(Scheme::RustLegacy)
         .demangle(symbol)
         .expect("legacy Rust name");
@@ -388,12 +389,12 @@ fn a_single_member_language_reports_its_scheme() {
 
 #[cfg(feature = "cpp-itanium")]
 #[test]
-fn a_selection_is_copy_and_reusable() {
+fn a_selection_is_reusable() {
     let demangler = Demangler::new();
     let base = demangler.selection().allow(Scheme::CppItanium);
-    let with_c = base.allow(Scheme::C);
+    let with_c = base.clone().allow(Scheme::C);
 
-    // `allow` consumes a copy, so `base` stays usable.
+    // `allow` consumed the clone, so `base` stays usable.
     assert_eq!(
         base.demangle("_Z3foov").map(|d| d.scheme()),
         Ok(Scheme::CppItanium),

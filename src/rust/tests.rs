@@ -486,21 +486,21 @@ fn corpus_print_envelope_holds() {
                 Ok(stats) => stats,
                 Err(error) => panic!("{symbol}: print failed after envelope: {error:?}"),
             };
-            let root = ast.root();
+            let envelope = ast.envelope();
             assert!(
-                visits <= root.print_visits(),
+                visits <= envelope.visits,
                 "{symbol}: {visits} visits > {}",
-                root.print_visits()
+                envelope.visits
             );
             assert!(
-                depth <= root.print_depth().saturating_mul(2),
+                depth <= envelope.depth.saturating_mul(2),
                 "{symbol}: depth {depth} > {}",
-                root.print_depth().saturating_mul(2)
+                envelope.depth.saturating_mul(2)
             );
             assert!(
-                bytes <= root.print_bytes(),
+                bytes <= envelope.bytes,
                 "{symbol}: {bytes} bytes > {}",
-                root.print_bytes()
+                envelope.bytes
             );
         }
     }

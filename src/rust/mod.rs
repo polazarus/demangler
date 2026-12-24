@@ -22,10 +22,11 @@
 //!
 //! # Inspecting a tree
 //!
-//! [`crate::rust::Ast`] exposes the encoding, the mangling prefix, the vendor suffix and an
-//! `Rc`-owned [`crate::rust::Node`] graph. Children are sealed and shared, so the graph is a
-//! DAG and `Ast` is `!Send + !Sync`; demangle again on the target thread
-//! instead of moving a tree across threads.
+//! [`crate::rust::Ast`] exposes the encoding, the mangling prefix, the vendor suffix and a
+//! graph read through [`crate::rust::NodeRef`] handles. Backrefs share nodes, so the graph is
+//! a DAG. A result keeps a handle to the memory its [`crate::Demangler`] reuses, so `Ast` is
+//! `!Send + !Sync`; demangle again on the target thread instead of moving a tree across
+//! threads.
 //!
 //! # Budgets
 //!
@@ -42,7 +43,7 @@
 //! Two further dimensions are parse-time expansion gates. A v0 backref makes
 //! the graph a DAG, so one node can be printed once per reference: the parser
 //! charges every expanded visit and a conservative upper bound on the rendered
-//! bytes while it builds each node, and rejects a tree that exceeds the
+//! bytes once the graph is built, and rejects a tree that exceeds the
 //! resolved `expansion_visits` or `expansion_bytes` gate. The defaults are
 //! 4,000,000 visits and 1 MiB; a [`crate::Budget`] may lower or raise them
 //! within the scheme's hard ceiling.
@@ -63,6 +64,7 @@
 //! normalizes that one documented divergence rather than rewriting the
 //! expectations.
 
+mod arena;
 mod legacy;
 pub(crate) mod names;
 mod node;
@@ -70,14 +72,16 @@ mod printer;
 mod v0;
 
 use crate::{BudgetKind, ParseError, ParseErrorKind};
+use alloc::rc::Rc;
 use core::fmt;
 
 use crate::budget::{EffectiveBudget, Limit};
+use arena::{Arena, NodeId, Scratch, Tree};
 use node::ParserLimits;
 
-pub use node::{
-    AdtConstKind, ConstValueKind, ImplKind, Kind, Namespace, Node, NodeData, NodeRef, Span,
-};
+pub(crate) use arena::Pool;
+pub use arena::{ChildIter, Children};
+pub use node::{AdtConstKind, ConstValueKind, ImplKind, Kind, Namespace, NodeData, NodeRef, Span};
 pub(crate) use node::{MAX_DEPTH, MAX_INPUT_LEN, MAX_NODES, MAX_WORK};
 
 /// Which rustc mangling encoding a symbol uses.
@@ -93,16 +97,18 @@ pub(crate) enum Encoding {
 ///
 /// The tree is retained and can be printed more than once, but every
 /// `Display` call re-renders it; cache the rendered text if it is printed
-/// repeatedly. It is `Rc`-owned, so `Ast` is `!Send + !Sync`. Parsing rejects a
+/// repeatedly. Dropping it gives its memory back to the [`crate::Demangler`] that
+/// made it, so `Ast` is `!Send + !Sync`. Parsing rejects a
 /// tree the recursive printer cannot safely descend into, so every `Ast`
 /// prints completely; the printer itself has no depth, visit or output limit.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Ast<'a> {
     encoding: Encoding,
     prefix: &'a str,
     suffix: &'a str,
-    root: NodeRef<'a>,
-    instantiating_crate: Option<NodeRef<'a>>,
+    tree: Tree<'a>,
+    root: NodeId,
+    instantiating_crate: Option<NodeId>,
 }
 
 impl<'a> Ast<'a> {
@@ -137,8 +143,14 @@ impl<'a> Ast<'a> {
 
     /// The root of the tree: the demangled path, or the legacy path.
     #[must_use]
-    pub const fn root(&self) -> &NodeRef<'a> {
-        &self.root
+    pub const fn root(&self) -> NodeRef<'_> {
+        self.tree.node(self.root)
+    }
+
+    /// What printing the tree costs at most.
+    #[cfg(test)]
+    pub(super) fn envelope(&self) -> node::Envelope {
+        self.tree.envelope(self.root, &mut Scratch::default())
     }
 
     /// The v0 instantiating crate, when the symbol carries one.
@@ -146,8 +158,20 @@ impl<'a> Ast<'a> {
     /// It is parsed for validation and never printed, so it is exposed
     /// separately from [`Ast::root`].
     #[must_use]
-    pub const fn instantiating_crate(&self) -> Option<&NodeRef<'a>> {
-        self.instantiating_crate.as_ref()
+    pub fn instantiating_crate(&self) -> Option<NodeRef<'_>> {
+        self.instantiating_crate.map(|id| self.tree.node(id))
+    }
+}
+
+impl fmt::Debug for Ast<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ast")
+            .field("encoding", &self.encoding)
+            .field("prefix", &self.prefix)
+            .field("suffix", &self.suffix)
+            .field("root", &self.root())
+            .field("instantiating_crate", &self.instantiating_crate())
+            .finish()
     }
 }
 
@@ -255,6 +279,29 @@ pub(crate) fn parse_bytes_with_budget(
     symbol: &[u8],
     budget: EffectiveBudget,
 ) -> Result<Ast<'_>, ParseError> {
+    parse_with_scratch(symbol, budget, None, &mut Scratch::default())
+}
+
+/// [`parse_bytes_with_budget`] in memory from `pool`, to which the tree returns
+/// it.
+pub(crate) fn parse_pooled<'a>(
+    symbol: &'a [u8],
+    budget: EffectiveBudget,
+    pool: &Rc<Pool>,
+) -> Result<Ast<'a>, ParseError> {
+    let mut scratch = pool.take_scratch();
+    let result = parse_with_scratch(symbol, budget, Some(pool), &mut scratch);
+    pool.give_scratch(scratch);
+    result
+}
+
+/// The parse behind both entry points.
+fn parse_with_scratch<'a>(
+    symbol: &'a [u8],
+    budget: EffectiveBudget,
+    pool: Option<&Rc<Pool>>,
+    scratch: &mut Scratch,
+) -> Result<Ast<'a>, ParseError> {
     let limits = ParserLimits::from_effective(budget, v0::prefix(symbol).is_some());
     if symbol.len() > limits.input {
         return Err(ParseError::budget(BudgetKind::Input));
@@ -263,7 +310,8 @@ pub(crate) fn parse_bytes_with_budget(
     // ThinLTO renames internal symbols; the shared decoration stripper removes
     // those endings before parsing and never prints them back.
     let stripped = crate::scheme::strip_thin_lto_bytes(symbol);
-    let parsed = parse_symbol(stripped, limits)?;
+    let mut tree = Tree::new(stripped, pool);
+    let parsed = parse_symbol(stripped, limits, tree.arena_mut(), scratch)?;
     let suffix_bytes = stripped.get(parsed.end()..).unwrap_or(&[]);
     if !suffix_bytes.is_empty()
         && (!suffix_bytes.starts_with(b".") || !is_symbol_like(suffix_bytes))
@@ -283,44 +331,45 @@ pub(crate) fn parse_bytes_with_budget(
             ..
         } => (Encoding::V0, prefix, root, instantiating_crate),
     };
-    let ast = Ast {
-        encoding,
-        prefix,
-        suffix,
-        root,
-        instantiating_crate,
-    };
     // The printer has no caps, so the parser is the only place that can reject
     // a tree it could not render: the two expansion gates bound a DAG's
     // expanded output and the fixed ceiling bounds the printer's recursion.
-    if ast.root.print_visits() > limits.expansion_visits {
+    let envelope = tree.envelope(root, scratch);
+    if envelope.visits > limits.expansion_visits {
         return Err(ParseError::budget(BudgetKind::ExpansionVisits));
     }
-    if ast.root.print_bytes() > limits.expansion_bytes {
+    if envelope.bytes > limits.expansion_bytes {
         return Err(ParseError::budget(BudgetKind::ExpansionBytes));
     }
-    if ast.root.print_depth() > node::MAX_PRINT_DEPTH {
+    if envelope.depth > node::MAX_PRINT_DEPTH {
         return Err(ParseError::budget(BudgetKind::ParseDepth));
     }
-    Ok(ast)
+    Ok(Ast {
+        encoding,
+        prefix,
+        suffix,
+        tree,
+        root,
+        instantiating_crate,
+    })
 }
 
 /// A successful parse of one encoding, before the suffix rule is applied.
-enum Parsed<'a> {
+enum Parsed {
     Legacy {
         prefix: &'static str,
-        root: NodeRef<'a>,
+        root: NodeId,
         end: usize,
     },
     V0 {
         prefix: &'static str,
-        root: NodeRef<'a>,
-        instantiating_crate: Option<NodeRef<'a>>,
+        root: NodeId,
+        instantiating_crate: Option<NodeId>,
         end: usize,
     },
 }
 
-impl Parsed<'_> {
+impl Parsed {
     /// Byte offset just past the mangled path.
     const fn end(&self) -> usize {
         match self {
@@ -330,11 +379,16 @@ impl Parsed<'_> {
 }
 
 /// Try the legacy front-end, then the v0 one, like `rustc-demangle` does.
-fn parse_symbol(symbol: &[u8], limits: ParserLimits) -> Result<Parsed<'_>, ParseError> {
+fn parse_symbol(
+    symbol: &[u8],
+    limits: ParserLimits,
+    arena: &mut Arena,
+    scratch: &mut Scratch,
+) -> Result<Parsed, ParseError> {
     let mut budget_error = None;
     let mut legacy_error = None;
     if let Some((prefix_len, prefix)) = legacy::prefix(symbol) {
-        match legacy::parse(symbol, prefix_len, limits) {
+        match legacy::parse(symbol, prefix_len, limits, arena, scratch) {
             Ok((root, end)) => {
                 return Ok(Parsed::Legacy { prefix, root, end });
             }
@@ -350,7 +404,7 @@ fn parse_symbol(symbol: &[u8], limits: ParserLimits) -> Result<Parsed<'_>, Parse
             .or(legacy_error)
             .unwrap_or(ParseError::new(ParseErrorKind::NotThisScheme)));
     };
-    match v0::parse(symbol, prefix_len, limits) {
+    match v0::parse(symbol, prefix_len, limits, arena, scratch) {
         Ok(parsed) => Ok(Parsed::V0 {
             prefix,
             root: parsed.root,

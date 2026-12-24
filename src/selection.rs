@@ -66,10 +66,11 @@ const _: () = assert!(SCHEME_COUNT <= MAX_PREFERRED);
 /// An ordered set of candidate schemes.
 ///
 /// Build one with [`Demangler::selection`], add targets with [`Selection::allow`]
-/// or [`Selection::prefer`], then demangle. A `Selection` is `Copy`, holds no
-/// allocation and can be reused for as many symbols as needed. It copies the
-/// source [`Demangler`] and therefore snapshots its [`Budget`](crate::Budget):
-/// changing the demangler afterwards does not change an existing selection.
+/// or [`Selection::prefer`], then demangle. A `Selection`
+/// can be reused for as many symbols as needed; the building methods consume it,
+/// so clone one to derive several. It holds a clone of the source [`Demangler`]
+/// and therefore snapshots its [`Budget`](crate::Budget): changing the demangler
+/// afterwards does not change an existing selection.
 ///
 /// Selection never falls back to another language: every candidate is demangled
 /// through the exact-scheme path, so a failed candidate moves on to the next
@@ -94,7 +95,7 @@ const _: () = assert!(SCHEME_COUNT <= MAX_PREFERRED);
 /// assert_eq!(demangled.scheme(), Scheme::C);
 /// assert_eq!(demangled.to_string(), "main");
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
     demangler: Demangler,
     allowed: SchemeSet,

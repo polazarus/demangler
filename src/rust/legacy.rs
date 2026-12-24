@@ -12,12 +12,12 @@
 //! Reference: `refs/rust/rustc-demangle/src/legacy.rs` (decoder) and
 //! `refs/rust/rustc/compiler/rustc_symbol_mangling/src/legacy.rs` (encoder).
 
-use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use crate::parse::{Cursor, PResult, Parser, Span as ParseSpan, State, decimal_length, many0, tag};
+use crate::parse::{Cursor, FailMode, PResult, Parser, State, decimal_length, tag};
 
-use super::node::{Builder, Kind, NodeData, NodeRef, ParserLimits, Span};
+use super::arena::{Arena, NodeId, Range, Scratch, Text};
+use super::node::{Builder, Kind, NodeData, ParserLimits, Span};
 use crate::ParseError;
 
 /// The legacy mangling prefixes, longest first, with their text spelling.
@@ -36,7 +36,9 @@ pub(super) fn parse(
     symbol: &[u8],
     prefix_len: usize,
     limits: ParserLimits,
-) -> Result<(NodeRef<'_>, usize), ParseError> {
+    arena: &mut Arena,
+    scratch: &mut Scratch,
+) -> Result<(NodeId, usize), ParseError> {
     let mut state = State::new(limits.cursor());
     let mut input = Cursor::new(symbol, 0, &mut state)?;
     let _ = input.advance(prefix_len)?;
@@ -44,46 +46,58 @@ pub(super) fn parse(
     // Elements are length-prefixed and the path ends at `E`; an element parser
     // that backtracks at `E` (or at any other byte) ends the list, and the
     // terminator check below rejects a missing `E`.
-    let elements = many0(element).parse(&mut input)?;
+    let elements = &mut scratch.elements;
+    elements.clear();
+    loop {
+        let checkpoint = input.checkpoint();
+        match element(&mut input) {
+            Ok(span) => elements.push(span),
+            Err(fail) if fail.mode == FailMode::Backtrack => {
+                input.reset(checkpoint);
+                break;
+            }
+            Err(fail) => return Err(fail.into()),
+        }
+    }
     let _ = tag(b"E").parse(&mut input)?;
     let end = input.pos();
 
-    let mut builder = Builder::new(limits);
-    let mut children = Vec::with_capacity(elements.len());
+    let mut builder = Builder::new(limits, arena, &mut scratch.stack);
+    let children = builder.list();
     let count = elements.len();
-    for (index, (span, raw)) in elements.into_iter().enumerate() {
+    for (index, &span) in elements.iter().enumerate() {
+        let range = Range::new(span.start as usize, span.len() as usize);
         // Only the last element can be the trailing rustc hash.
-        let is_hash = index + 1 == count && is_rust_hash(raw);
-        children.push(builder.node(
-            Kind::LegacyElement,
-            Some(unescape(raw)),
-            Some(span),
-            NodeData::Hash(is_hash),
-            Vec::new(),
-        )?);
+        let is_hash = index + 1 == count && is_rust_hash(range.of(symbol));
+        let text = unescape(symbol, range, &mut builder);
+        let data = NodeData::Hash(is_hash);
+        let node = builder.node(Kind::LegacyElement, text, Some(span), data, &[])?;
+        builder.push(node);
     }
     let span = Span {
         start: position(prefix_len),
         end: position(end),
     };
-    let root = builder.node(Kind::LegacyPath, None, Some(span), NodeData::None, children)?;
+    let root = builder.node_with_list(
+        Kind::LegacyPath,
+        Text::None,
+        Some(span),
+        NodeData::None,
+        children,
+    )?;
     Ok((root, end))
 }
 
-/// One length-prefixed path element: its span and its raw bytes.
-fn element<'a>(input: &mut Cursor<'a, '_>) -> PResult<(Span, &'a [u8])> {
+/// The span of one length-prefixed path element, without the length.
+fn element(input: &mut Cursor<'_, '_>) -> PResult<Span> {
     let len = decimal_length().parse(input)?;
-    // The span covers the element bytes, not the length prefix.
     let start = input.checkpoint();
-    let bytes = input.advance(len)?;
-    let span: ParseSpan = input.span(start);
-    Ok((
-        Span {
-            start: span.start,
-            end: span.end,
-        },
-        bytes,
-    ))
+    let _ = input.advance(len)?;
+    let span = input.span(start);
+    Ok(Span {
+        start: span.start,
+        end: span.end,
+    })
 }
 
 /// `offset` as a span bound, saturating at `u32::MAX`.
@@ -99,17 +113,27 @@ fn is_rust_hash(raw: &[u8]) -> bool {
 
 /// Decode the `$`-escapes of one path element.
 ///
-/// Borrowed when the element needs no rewriting, owned when it does. An
+/// An element that needs no rewriting stays where it is in the symbol. An
 /// unrecognised escape ends decoding, and the rest is kept verbatim — exactly
 /// like the reference printer. Bytes that are not part of an escape are copied
 /// unchanged, so a non-UTF-8 element survives decoding.
-fn unescape(element: &[u8]) -> Cow<'_, [u8]> {
+fn unescape(symbol: &[u8], range: Range, builder: &mut Builder<'_>) -> Text {
+    let element = range.of(symbol);
     // Fast path: only `..` and `$` are rewritten.
     if !element.contains(&b'$') && !element.windows(2).any(|pair| pair == b"..") {
-        return Cow::Borrowed(element);
+        return Text::Symbol(range);
     }
+    let decoded = builder.generate(|out| {
+        decode_escapes(element, out);
+        Ok::<_, core::convert::Infallible>(())
+    });
+    match decoded {
+        Ok(text) => text,
+    }
+}
 
-    let mut out = Vec::with_capacity(element.len());
+/// Append `element` to `out`, decoded.
+fn decode_escapes(element: &[u8], out: &mut Vec<u8>) {
     let mut rest = element;
     // A leading `_$` keeps the escape but drops the `_`.
     if rest.starts_with(b"_$") {
@@ -158,7 +182,6 @@ fn unescape(element: &[u8]) -> Cow<'_, [u8]> {
     }
 
     out.extend_from_slice(rest);
-    Cow::Owned(out)
 }
 
 /// The decoded form of a `$...$` escape.

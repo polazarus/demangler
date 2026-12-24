@@ -2,23 +2,24 @@
 //!
 //! One immutable node graph serves both rustc encodings: the v0 front-end
 //! fills the path/type/const vocabulary and the legacy front-end contributes
-//! [`Kind::LegacyPath`]/[`Kind::LegacyElement`]. Children are sealed at
-//! construction and nodes are `Rc`-shared, so v0 backrefs make the graph a DAG
-//! rather than a tree.
+//! [`Kind::LegacyPath`]/[`Kind::LegacyElement`]. v0 backrefs share nodes, which
+//! makes the graph a DAG rather than a tree. The nodes themselves are stored in
+//! [`super::arena`].
 //!
-//! [`Node`] is only built by the parsers, which are also the only place where
+//! A node is only built by the parsers, which are also the only place where
 //! the node and work budgets are enforced.
 //!
 //! Node text is raw bytes, not `str`: a symbol name is a byte string, so an
 //! identifier may carry bytes that are not UTF-8. The printer decides how those
 //! bytes are rendered (see [`crate::rust::printer`]).
 
-use alloc::borrow::Cow;
-use alloc::rc::Rc;
+use alloc::vec::Vec;
 
 use crate::budget::{EffectiveBudget, clamp};
-use crate::parse::{Children, Limits};
+use crate::parse::Limits;
 use crate::{BudgetKind, ParseError};
+
+use super::arena::{Arena, NodeId, Text, Tree};
 
 /// Default maximum nesting depth of the parser.
 ///
@@ -218,6 +219,16 @@ impl Namespace {
             Self::Internal => 'a',
         }
     }
+
+    /// The namespace of an encoded tag, an ASCII letter.
+    pub(super) const fn from_tag(tag: u8) -> Self {
+        match tag {
+            b'C' => Self::Closure,
+            b'S' => Self::Shim,
+            b'A'..=b'Z' => Self::Other(tag as char),
+            _ => Self::Internal,
+        }
+    }
 }
 
 /// Which v0 impl production a [`Kind::Impl`] node came from.
@@ -292,9 +303,9 @@ pub enum PatternKind {
 /// A typed node payload that is not a child node.
 ///
 /// Every payload the implemented grammar produces lives here; accessors on
-/// [`Node`] are convenience reads, not a parallel set of fields. The lifetime
+/// [`NodeRef`] are convenience reads, not a parallel set of fields. The lifetime
 /// is the symbol's: function ABI names borrow the input.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NodeData<'a> {
     /// No payload.
@@ -325,7 +336,7 @@ pub enum NodeData<'a> {
         is_unsafe: bool,
         /// The ABI name of `K`, printed inside `extern "..."`; `None` when
         /// the encoding carried no `K`. Raw bytes, like every other name.
-        abi: Option<Cow<'a, [u8]>>,
+        abi: Option<&'a [u8]>,
         /// True when the return type was the bare `u` tag, which the
         /// reference prints as nothing instead of ` -> ()`.
         ret_elided: bool,
@@ -459,75 +470,22 @@ pub enum Kind {
     LegacyElement,
 }
 
-/// A shared handle to an AST node.
+/// A handle to one immutable AST node, borrowed from its [`Ast`](super::Ast).
 ///
-/// Cloning a `NodeRef` only bumps a reference count; v0 backrefs hand out the
-/// same handle for every reference to one encoded position.
-pub type NodeRef<'a> = Rc<Node<'a>>;
-
-/// One immutable AST node.
-///
-/// Built only by the parsers (which also enforce the budgets), so the graph is
-/// acyclic by construction and every child slice is sealed.
-#[derive(Debug)]
-pub struct Node<'a> {
-    kind: Kind,
-    text: Option<Cow<'a, [u8]>>,
-    span: Option<Span>,
-    children: Children<NodeRef<'a>>,
-    data: NodeData<'a>,
-    /// Expanded printer visits for this node, counting a shared child once per
-    /// reference (saturating).
-    print_visits: usize,
-    /// Structural printer depth for this node (saturating).
-    print_depth: u32,
-    /// Conservative upper bound on the bytes printing this node writes
-    /// (saturating).
-    print_bytes: usize,
+/// It is two words and [`Copy`]. v0 backrefs share nodes, so the graph is a DAG:
+/// every reference to one encoded position gives an equal handle. The graph is
+/// acyclic by construction, because a child is built before its parent.
+#[derive(Clone, Copy)]
+pub struct NodeRef<'t> {
+    pub(super) tree: &'t Tree<'t>,
+    pub(super) id: NodeId,
 }
 
-impl<'a> Node<'a> {
-    /// The node kind.
-    #[must_use]
-    pub const fn kind(&self) -> Kind {
-        self.kind
-    }
-
-    /// The node's text bytes, if it has any.
-    ///
-    /// Identifiers, basic types and legacy elements borrow the input; text
-    /// that had to be reconstructed is owned. The bytes are not guaranteed to
-    /// be UTF-8: an identifier copied from a symbol may hold arbitrary bytes,
-    /// and the printer escapes them.
-    #[must_use]
-    pub fn text(&self) -> Option<&[u8]> {
-        self.text.as_deref()
-    }
-
-    /// The byte range this node was parsed from, if it has one.
-    ///
-    /// Backref targets keep the span of the bytes they were first parsed from.
-    #[must_use]
-    pub const fn span(&self) -> Option<Span> {
-        self.span
-    }
-
-    /// The node's children, in the order documented on its [`Kind`].
-    #[must_use]
-    pub fn children(&self) -> &[NodeRef<'a>] {
-        self.children.as_slice()
-    }
-
-    /// The typed payload.
-    #[must_use]
-    pub const fn data(&self) -> &NodeData<'a> {
-        &self.data
-    }
-
+impl NodeRef<'_> {
     /// The disambiguator of an [`Kind::Ident`] or [`Kind::CrateRoot`].
     #[must_use]
-    pub const fn disambiguator(&self) -> Option<u64> {
-        match self.data {
+    pub fn disambiguator(self) -> Option<u64> {
+        match self.data() {
             NodeData::Disambiguator(value) => Some(value),
             _ => None,
         }
@@ -535,8 +493,8 @@ impl<'a> Node<'a> {
 
     /// The namespace tag of a [`Kind::Nested`] path.
     #[must_use]
-    pub const fn namespace(&self) -> Option<Namespace> {
-        match self.data {
+    pub fn namespace(self) -> Option<Namespace> {
+        match self.data() {
             NodeData::Namespace(namespace) => Some(namespace),
             _ => None,
         }
@@ -544,51 +502,38 @@ impl<'a> Node<'a> {
 
     /// The base-62 index of a [`Kind::Lifetime`].
     #[must_use]
-    pub const fn lifetime_index(&self) -> Option<u64> {
-        match self.data {
+    pub fn lifetime_index(self) -> Option<u64> {
+        match self.data() {
             NodeData::Lifetime(index) => Some(index),
             _ => None,
         }
     }
-
-    /// Expanded printer visits, counting a shared child once per reference.
-    #[must_use]
-    pub(crate) const fn print_visits(&self) -> usize {
-        self.print_visits
-    }
-
-    /// Structural printer depth.
-    #[must_use]
-    pub(crate) const fn print_depth(&self) -> u32 {
-        self.print_depth
-    }
-
-    /// Conservative upper bound on the rendered bytes of this subtree.
-    ///
-    /// The bound counts node text expansion, a fixed per-kind syntax charge
-    /// and any `for<...>` binder or ABI name, and sums over every reference, so
-    /// it is an upper bound on what printing this node writes, not an estimate
-    /// of the exact size. The vendor suffix is printed outside the tree and is
-    /// bounded by the input budget.
-    #[must_use]
-    pub(crate) const fn print_bytes(&self) -> usize {
-        self.print_bytes
-    }
 }
 
 /// Node factory that charges the node and work budgets.
-pub(super) struct Builder {
+pub(super) struct Builder<'p> {
+    arena: &'p mut Arena,
+    /// Children of the productions being parsed, innermost last.
+    stack: &'p mut Vec<NodeId>,
     nodes: usize,
     work: usize,
     max_nodes: usize,
     max_work: usize,
 }
 
-impl<'a> Builder {
-    /// A builder with no nodes charged yet and the parse's work and node
+impl<'p> Builder<'p> {
+    /// A builder of a new graph in `arena`, with the parse's work and node
     /// ceilings.
-    pub(super) const fn new(limits: ParserLimits) -> Self {
+    pub(super) fn new(
+        limits: ParserLimits,
+        arena: &'p mut Arena,
+        stack: &'p mut Vec<NodeId>,
+    ) -> Self {
+        arena.clear();
+        stack.clear();
         Self {
+            arena,
+            stack,
             nodes: 0,
             work: 0,
             max_nodes: limits.nodes,
@@ -606,59 +551,108 @@ impl<'a> Builder {
     }
 
     /// Create a node, charging one node and one work unit.
+    ///
+    /// The ABI of a [`Kind::Fn`] is its `text`.
     pub(super) fn node(
         &mut self,
         kind: Kind,
-        text: Option<Cow<'a, [u8]>>,
+        text: Text,
         span: Option<Span>,
-        data: NodeData<'a>,
-        children: impl Into<Children<NodeRef<'a>>>,
-    ) -> Result<NodeRef<'a>, ParseError> {
+        data: NodeData<'_>,
+        children: &[NodeId],
+    ) -> Result<NodeId, ParseError> {
+        self.charge_node()?;
+        Ok(self.arena.push(kind, text, span, data, children))
+    }
+
+    /// [`Self::node`] with the children pushed since `list` was opened.
+    pub(super) fn node_with_list(
+        &mut self,
+        kind: Kind,
+        text: Text,
+        span: Option<Span>,
+        data: NodeData<'_>,
+        list: List,
+    ) -> Result<NodeId, ParseError> {
+        self.charge_node()?;
+        let children = &self.stack[list.0..];
+        let id = self.arena.push(kind, text, span, data, children);
+        self.stack.truncate(list.0);
+        Ok(id)
+    }
+
+    const fn charge_node(&mut self) -> Result<(), ParseError> {
         self.nodes = self.nodes.saturating_add(1);
         if self.nodes > self.max_nodes {
             return Err(ParseError::budget(BudgetKind::Nodes));
         }
-        self.charge(1)?;
-        let children = children.into();
-        let (print_visits, print_depth, print_bytes) =
-            envelope(kind, text.as_deref(), &data, children.as_slice());
-        Ok(Rc::new(Node {
-            kind,
-            text,
-            span,
-            children,
-            data,
-            print_visits,
-            print_depth,
-            print_bytes,
-        }))
+        self.charge(1)
+    }
+
+    /// Open a list of children. Lists nest: an inner one is used first.
+    pub(super) const fn list(&self) -> List {
+        List(self.stack.len())
+    }
+
+    /// Add a child to the innermost list.
+    pub(super) fn push(&mut self, child: NodeId) {
+        self.stack.push(child);
+    }
+
+    /// Append to the generated text, and return where it is.
+    pub(super) fn generate<E>(
+        &mut self,
+        write: impl FnOnce(&mut Vec<u8>) -> Result<(), E>,
+    ) -> Result<Text, E> {
+        self.arena.generate(write)
     }
 }
 
-/// Conservative printer envelope for one node.
+/// Where a list of children starts on the builder's stack.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct List(usize);
+
+/// Conservative printer envelope of a node.
 ///
 /// Visits count a shared child once per reference and depth is the structural
-/// nesting; both are exact. Bytes are an upper bound: node text can expand to
-/// [`ESCAPED_BYTE_FACTOR`] bytes per input byte, each kind contributes a fixed
-/// [`syntax_bytes`] charge and a `for<...>` binder or ABI name adds its own.
-fn envelope<'a>(
-    kind: Kind,
-    text: Option<&[u8]>,
-    data: &NodeData<'a>,
-    children: &[NodeRef<'a>],
-) -> (usize, u32, usize) {
-    let mut visits = 1_usize;
-    let mut depth = 1_u32;
-    let mut bytes = text
-        .map_or(0, |text| text.len().saturating_mul(ESCAPED_BYTE_FACTOR))
-        .saturating_add(syntax_bytes(kind))
-        .saturating_add(data_bytes(data));
-    for child in children {
-        visits = visits.saturating_add(child.print_visits());
-        depth = depth.max(child.print_depth().saturating_add(1));
-        bytes = bytes.saturating_add(child.print_bytes());
+/// nesting; both are exact. Bytes are an upper bound, not an estimate: node
+/// text can expand to [`ESCAPED_BYTE_FACTOR`] bytes per input byte, each kind
+/// contributes a fixed [`syntax_bytes`] charge and a `for<...>` binder adds its
+/// own. The vendor suffix is printed outside the tree and is bounded by the
+/// input budget. Every sum saturates.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Envelope {
+    /// Expanded printer visits.
+    pub(super) visits: usize,
+    /// Structural printer depth.
+    pub(super) depth: u32,
+    /// Upper bound on the rendered bytes.
+    pub(super) bytes: usize,
+}
+
+impl Envelope {
+    /// The envelope of a node from its text length, the lifetimes it binds and
+    /// its children's envelopes.
+    pub(super) fn new(
+        kind: Kind,
+        text: usize,
+        bound: u64,
+        children: impl Iterator<Item = Self>,
+    ) -> Self {
+        let own = Self {
+            visits: 1,
+            depth: 1,
+            bytes: text
+                .saturating_mul(ESCAPED_BYTE_FACTOR)
+                .saturating_add(syntax_bytes(kind))
+                .saturating_add(binder_bytes(bound)),
+        };
+        children.fold(own, |sum, child| Self {
+            visits: sum.visits.saturating_add(child.visits),
+            depth: sum.depth.max(child.depth.saturating_add(1)),
+            bytes: sum.bytes.saturating_add(child.bytes),
+        })
     }
-    (visits, depth, bytes)
 }
 
 /// Bytes one input byte can render as: `\xNN` for a byte that is not UTF-8.
@@ -712,21 +706,6 @@ const fn syntax_bytes(kind: Kind) -> usize {
         // `::` + `::{closure:` above; every remaining kind only separates its
         // children or prints nothing.
         _ => 3,
-    }
-}
-
-/// Rendered bytes charged for the payload shapes the printer expands.
-///
-/// A `for<...>` binder prints two bytes per bound lifetime plus a separator and
-/// an ABI name is escaped like identifier text.
-fn data_bytes(data: &NodeData<'_>) -> usize {
-    match data {
-        NodeData::Function { binder, abi, .. } => binder_bytes(*binder).saturating_add(
-            abi.as_ref()
-                .map_or(0, |abi| abi.len().saturating_mul(ESCAPED_BYTE_FACTOR)),
-        ),
-        NodeData::Binder(binder) => binder_bytes(*binder),
-        _ => 0,
     }
 }
 

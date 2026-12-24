@@ -4,7 +4,7 @@
 //! `rustc-demangle`'s parser: the same recursion points, the same depth limit
 //! and the same checked base-62/decimal arithmetic. Backrefs are resolved
 //! through a per-offset cache, so every reference to one encoded position
-//! shares a single [`NodeRef`] and the graph becomes a DAG.
+//! shares a single node and the graph becomes a DAG.
 //!
 //! The symbol is read as bytes through [`crate::parse::Cursor`]: every length
 //! and every backref is a byte offset, and an identifier may hold bytes that
@@ -13,16 +13,15 @@
 //! The unstable `w` splat marker is accepted as a [`Kind::Splat`] wrapper, and
 //! printed with the pinned reference's `#[rustc_splat] ` spelling.
 
-use alloc::borrow::Cow;
-use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::parse::{Checkpoint, Children, Cursor, State};
+use crate::parse::{Checkpoint, Cursor, State};
 use crate::{BudgetKind, ParseError};
 
+use super::arena::{Arena, NodeId, Range, Scratch, Text};
 use super::node::{
-    AdtConstKind, Builder, ConstValueKind, ImplKind, Kind, Namespace, NodeData, NodeRef,
-    ParserLimits, PatternKind, Span,
+    AdtConstKind, Builder, ConstValueKind, ImplKind, Kind, List, Namespace, NodeData, ParserLimits,
+    PatternKind, Span,
 };
 
 /// The production a cached offset was parsed as.
@@ -31,7 +30,7 @@ use super::node::{
 /// be a valid path *and* a valid type, so the cache only reuses a node that was
 /// parsed as the same production.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Production {
+pub(super) enum Production {
     /// A `path`.
     Path,
     /// A `type`.
@@ -41,11 +40,11 @@ enum Production {
 }
 
 /// A v0 symbol split into its root path, instantiating crate and end offset.
-pub(super) struct Parsed<'a> {
+pub(super) struct Parsed {
     /// The demangled root path.
-    pub(super) root: NodeRef<'a>,
+    pub(super) root: NodeId,
     /// The instantiating crate, when the symbol carries one.
-    pub(super) instantiating_crate: Option<NodeRef<'a>>,
+    pub(super) instantiating_crate: Option<NodeId>,
     /// Absolute offset in the original symbol, just past the last parsed byte.
     pub(super) end: usize,
 }
@@ -66,15 +65,23 @@ pub(super) fn parse(
     symbol: &[u8],
     prefix_len: usize,
     limits: ParserLimits,
-) -> Result<Parsed<'_>, ParseError> {
+    arena: &mut Arena,
+    scratch: &mut Scratch,
+) -> Result<Parsed, ParseError> {
     let mut state = State::new(limits.cursor());
     let input = Cursor::new(symbol, 0, &mut state)?;
-    let mut parser = Parser::new(input, prefix_len, limits)?;
+    let mut parser = Parser::new(input, prefix_len, limits, arena, scratch)?;
     let root = parser.path()?;
     // The instantiating crate is another path, parsed for validation only.
     let instantiating_crate = if parser.peek().is_some_and(|tag| tag.is_ascii_uppercase()) {
         let path = parser.path()?;
-        Some(parser.node(Kind::InstantiatingCrate, None, None, NodeData::None, [path])?)
+        Some(parser.node(
+            Kind::InstantiatingCrate,
+            Text::None,
+            None,
+            NodeData::None,
+            &[path],
+        )?)
     } else {
         None
     };
@@ -86,7 +93,7 @@ pub(super) fn parse(
 }
 
 /// The `basic-type` table, printed verbatim.
-const fn basic_type(tag: u8) -> Option<&'static str> {
+pub(super) const fn basic_type(tag: u8) -> Option<&'static str> {
     Some(match tag {
         b'b' => "bool",
         b'c' => "char",
@@ -127,11 +134,13 @@ const fn is_signed_integer_type(tag: u8) -> bool {
 }
 
 /// A parsed identifier.
-struct Ident<'a> {
+struct Ident {
     /// The `s` disambiguator, zero when the encoding carried none.
     disambiguator: u64,
-    /// The printed name: borrowed bytes, or an owned punycode decoding.
-    text: Cow<'a, [u8]>,
+    /// The printed name: symbol bytes, or a punycode decoding.
+    text: Text,
+    /// True when the name has no bytes.
+    is_empty: bool,
     /// True when the encoding carried the `u` (punycode) marker.
     punycode: bool,
     /// The span of the whole identifier, disambiguator included.
@@ -147,13 +156,13 @@ struct Ident<'a> {
 /// the chars after it, and that shift is charged to the work budget through
 /// `builder`, so a long name costs its quadratic decoding in work units
 /// instead of being refused at a fixed length.
-fn decode_punycode<'a>(
-    ascii: &'a [u8],
-    punycode: &'a [u8],
-    builder: &mut Builder,
-) -> Result<Cow<'a, [u8]>, ParseError> {
+fn decode_punycode(
+    ascii: &[u8],
+    punycode: &[u8],
+    builder: &mut Builder<'_>,
+) -> Result<Text, ParseError> {
     let Ok(ascii_text) = core::str::from_utf8(ascii) else {
-        return Ok(punycode_fallback(ascii, punycode));
+        return punycode_fallback(ascii, punycode, builder);
     };
     let mut out: Vec<char> = Vec::new();
     let mut budget = Ok(());
@@ -170,26 +179,33 @@ fn decode_punycode<'a>(
     });
     budget?;
     if decoded.is_err() {
-        return Ok(punycode_fallback(ascii, punycode));
+        return punycode_fallback(ascii, punycode, builder);
     }
-    let mut bytes = Vec::with_capacity(out.len());
-    let mut buf = [0_u8; 4];
-    for c in out {
-        bytes.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-    }
-    Ok(Cow::Owned(bytes))
+    builder.generate(|text| {
+        let mut buf = [0_u8; 4];
+        for c in out {
+            text.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+        }
+        Ok(())
+    })
 }
 
 /// The reference's `punycode{ascii-punycode}` fallback text, as raw bytes.
-fn punycode_fallback<'a>(ascii: &'a [u8], punycode: &'a [u8]) -> Cow<'a, [u8]> {
-    let mut text = Vec::from(&b"punycode{"[..]);
-    if !ascii.is_empty() {
-        text.extend_from_slice(ascii);
-        text.push(b'-');
-    }
-    text.extend_from_slice(punycode);
-    text.push(b'}');
-    Cow::Owned(text)
+fn punycode_fallback(
+    ascii: &[u8],
+    punycode: &[u8],
+    builder: &mut Builder<'_>,
+) -> Result<Text, ParseError> {
+    builder.generate(|text| {
+        text.extend_from_slice(b"punycode{");
+        if !ascii.is_empty() {
+            text.extend_from_slice(ascii);
+            text.push(b'-');
+        }
+        text.extend_from_slice(punycode);
+        text.push(b'}');
+        Ok(())
+    })
 }
 
 /// Decode RFC 3492 punycode, reporting every insertion through `insert`.
@@ -303,27 +319,26 @@ fn parse_uint(nibbles: &[u8]) -> Option<u64> {
     })
 }
 
-/// Decode a hex-nibble string into the bytes it spells, like the reference.
+/// Append the bytes a hex-nibble string spells, like the reference.
 ///
 /// The nibbles are arbitrary bytes: a literal that is not UTF-8 is kept as
 /// bytes and escaped by the printer, never replaced. `start` is the symbol
 /// offset of `nibbles`, for error offsets.
-fn parse_str(nibbles: &[u8], start: usize) -> Result<Vec<u8>, ParseError> {
+fn parse_str(nibbles: &[u8], start: usize, decoded: &mut Vec<u8>) -> Result<(), ParseError> {
     if !nibbles.len().is_multiple_of(2) {
         return Err(ParseError::invalid_at(start + nibbles.len()));
     }
-    let mut decoded = Vec::with_capacity(nibbles.len() / 2);
     for (index, pair) in nibbles.as_chunks::<2>().0.iter().enumerate() {
         let at = start + 2 * index;
         let high = hex_value(pair[0]).ok_or_else(|| ParseError::invalid_at(at))?;
         let low = hex_value(pair[1]).ok_or_else(|| ParseError::invalid_at(at + 1))?;
         decoded.push(high << 4 | low);
     }
-    Ok(decoded)
+    Ok(())
 }
 
 /// A byte cursor over one v0 symbol.
-struct Parser<'a, 's> {
+struct Parser<'a, 's, 'p> {
     /// The symbol bytes, positioned just past the mangling prefix.
     input: Cursor<'a, 's>,
     /// Length of the mangling prefix: backref indices are offsets into the
@@ -334,20 +349,18 @@ struct Parser<'a, 's> {
     /// Maximum recursion depth this parse accepts.
     max_depth: u32,
     /// Node and work budget accounting.
-    builder: Builder,
-    /// One past the `cache` entry of each absolute offset in the symbol;
-    /// zero when nothing was parsed there. Few offsets start a production, so
-    /// the per-byte table holds an index rather than the entry.
-    cached: Vec<u32>,
-    /// The latest node parsed at each offset that has one, with the offset just
-    /// past the production. A cache hit must advance the cursor, otherwise a
-    /// caller parsing at an already-seen offset would stop making progress.
-    cache: Vec<(Production, NodeRef<'a>, usize)>,
+    builder: Builder<'p>,
+    /// Where `cache` has each absolute offset; see [`Scratch::cached`].
+    cached: &'p mut Vec<u32>,
+    /// The latest node parsed at an offset; see [`Scratch::cache`]. A cache hit
+    /// must advance the cursor, otherwise a caller parsing at an already-seen
+    /// offset would stop making progress.
+    cache: &'p mut Vec<(Production, NodeId, usize)>,
     /// Late-bound lifetimes in scope for the current production.
     binder_depth: u64,
 }
 
-impl<'a, 's> Parser<'a, 's> {
+impl<'a, 's, 'p> Parser<'a, 's, 'p> {
     /// A malformed-input error at the current position.
     fn invalid(&self) -> ParseError {
         self.input.invalid()
@@ -363,6 +376,8 @@ impl<'a, 's> Parser<'a, 's> {
         mut input: Cursor<'a, 's>,
         prefix_len: usize,
         limits: ParserLimits,
+        arena: &'p mut Arena,
+        scratch: &'p mut Scratch,
     ) -> Result<Self, ParseError> {
         let len = input.remaining().len();
         let _ = input.advance(prefix_len)?;
@@ -370,14 +385,23 @@ impl<'a, 's> Parser<'a, 's> {
         if !input.peek().is_some_and(|tag| tag.is_ascii_uppercase()) {
             return Err(input.invalid());
         }
+        let Scratch {
+            stack,
+            cached,
+            cache,
+            ..
+        } = scratch;
+        cached.clear();
+        cached.resize(len, 0);
+        cache.clear();
         Ok(Self {
             input,
             base: prefix_len,
             depth: 0,
             max_depth: limits.depth,
-            builder: Builder::new(limits),
-            cached: vec![0; len],
-            cache: Vec::new(),
+            builder: Builder::new(limits, arena, stack),
+            cached,
+            cache,
             binder_depth: 0,
         })
     }
@@ -386,11 +410,11 @@ impl<'a, 's> Parser<'a, 's> {
     fn node(
         &mut self,
         kind: Kind,
-        text: Option<Cow<'a, [u8]>>,
+        text: Text,
         span: Option<Span>,
-        data: NodeData<'a>,
-        children: impl Into<Children<NodeRef<'a>>>,
-    ) -> Result<NodeRef<'a>, ParseError> {
+        data: NodeData<'_>,
+        children: &[NodeId],
+    ) -> Result<NodeId, ParseError> {
         self.builder.node(kind, text, span, data, children)
     }
 
@@ -398,12 +422,26 @@ impl<'a, 's> Parser<'a, 's> {
     fn leaf(
         &mut self,
         kind: Kind,
-        text: Option<Cow<'a, [u8]>>,
+        text: Text,
         start: Checkpoint,
-        data: NodeData<'a>,
-    ) -> Result<NodeRef<'a>, ParseError> {
+        data: NodeData<'_>,
+    ) -> Result<NodeId, ParseError> {
         let span = self.span(start);
-        self.node(kind, text, Some(span), data, Vec::new())
+        self.node(kind, text, Some(span), data, &[])
+    }
+
+    /// Build a node spanning `start..self.pos()` with a list of children.
+    fn listed(
+        &mut self,
+        kind: Kind,
+        text: Text,
+        start: Checkpoint,
+        data: NodeData<'_>,
+        list: List,
+    ) -> Result<NodeId, ParseError> {
+        let span = self.span(start);
+        self.builder
+            .node_with_list(kind, text, Some(span), data, list)
     }
 
     /// The offset of the next unread byte in the symbol.
@@ -528,7 +566,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// An `identifier`: optional disambiguator, then the name.
-    fn ident(&mut self) -> Result<Ident<'a>, ParseError> {
+    fn ident(&mut self) -> Result<Ident, ParseError> {
         let start = self.input.checkpoint();
         let disambiguator = self.disambiguator()?;
         let is_punycode = self.eat(b'u');
@@ -557,43 +595,43 @@ impl<'a, 's> Parser<'a, 's> {
             }
             decode_punycode(ascii, punycode, &mut self.builder)?
         } else {
-            Cow::Borrowed(raw)
+            Text::Symbol(Range::new(self.pos() - len, len))
         };
         Ok(Ident {
             disambiguator,
             text,
+            is_empty: raw.is_empty(),
             punycode: is_punycode,
             span: self.span(start),
         })
     }
 
     /// A `path`.
-    fn path(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn path(&mut self) -> Result<NodeId, ParseError> {
         self.enter(Production::Path)
     }
 
     /// A `type`.
-    fn ty(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn ty(&mut self) -> Result<NodeId, ParseError> {
         self.enter(Production::Type)
     }
 
     /// A `const`.
-    fn const_value(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn const_value(&mut self) -> Result<NodeId, ParseError> {
         self.enter(Production::Const)
     }
 
     /// Parse the production at the cursor, reusing a cached node when the same
     /// production was already parsed at this offset.
-    fn enter(&mut self, production: Production) -> Result<NodeRef<'a>, ParseError> {
+    fn enter(&mut self, production: Production) -> Result<NodeId, ParseError> {
         // Charge every production entry, including cache hits, so total parser
         // work is bounded even when a caller re-enters cached spans.
         self.builder.charge(1)?;
         let start = self.pos();
         let checkpoint = self.input.checkpoint();
-        if let Some((cached, node, end)) = self.cached_at(start)
-            && *cached == production
+        if let Some(&(cached, node, end)) = self.cached_at(start)
+            && cached == production
         {
-            let node = node.clone();
             let skip = end.checked_sub(start).ok_or_else(|| self.invalid())?;
             let _ = self.input.advance(skip)?;
             return Ok(node);
@@ -604,7 +642,7 @@ impl<'a, 's> Parser<'a, 's> {
             Production::Const => self.const_inner(checkpoint)?,
         };
         let end = self.pos();
-        self.remember(start, (production, node.clone(), end));
+        self.remember(start, (production, node, end));
         Ok(node)
     }
 
@@ -612,7 +650,7 @@ impl<'a, 's> Parser<'a, 's> {
     ///
     /// Another production at the same offset replaces the entry, so the cache
     /// never outgrows the input.
-    fn remember(&mut self, start: usize, entry: (Production, NodeRef<'a>, usize)) {
+    fn remember(&mut self, start: usize, entry: (Production, NodeId, usize)) {
         let Some(slot) = self.cached.get_mut(start) else {
             return;
         };
@@ -628,13 +666,13 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// The latest production parsed at the absolute offset `start`.
-    fn cached_at(&self, start: usize) -> Option<&(Production, NodeRef<'a>, usize)> {
+    fn cached_at(&self, start: usize) -> Option<&(Production, NodeId, usize)> {
         let entry = usize::try_from(*self.cached.get(start)?).ok()?;
         self.cache.get(entry.checked_sub(1)?)
     }
 
     /// Parse a `path` whose first tag is at `start`.
-    fn path_inner(&mut self, start: Checkpoint) -> Result<NodeRef<'a>, ParseError> {
+    fn path_inner(&mut self, start: Checkpoint) -> Result<NodeId, ParseError> {
         self.push_depth()?;
         let node = self.path_body(start);
         self.pop_depth();
@@ -642,14 +680,14 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// The body of [`Parser::path_inner`].
-    fn path_body(&mut self, start: Checkpoint) -> Result<NodeRef<'a>, ParseError> {
+    fn path_body(&mut self, start: Checkpoint) -> Result<NodeId, ParseError> {
         match self.bump()? {
             b'C' => {
                 let disambiguator = self.disambiguator()?;
                 let ident = self.ident()?;
                 self.leaf(
                     Kind::CrateRoot,
-                    Some(ident.text),
+                    ident.text,
                     start,
                     NodeData::Disambiguator(disambiguator),
                 )
@@ -660,17 +698,17 @@ impl<'a, 's> Parser<'a, 's> {
                 let ident = self.ident()?;
                 let ident = self.node(
                     Kind::Ident,
-                    Some(ident.text),
+                    ident.text,
                     Some(ident.span),
                     NodeData::Disambiguator(ident.disambiguator),
-                    Vec::new(),
+                    &[],
                 )?;
                 self.node(
                     Kind::Nested,
-                    None,
+                    Text::None,
                     Some(self.span(start)),
                     NodeData::Namespace(namespace),
-                    [parent, ident],
+                    &[parent, ident],
                 )
             }
             tag @ (b'M' | b'X' | b'Y') => {
@@ -679,35 +717,40 @@ impl<'a, 's> Parser<'a, 's> {
                     b'X' => ImplKind::TraitImpl,
                     _ => ImplKind::TraitDef,
                 };
-                let mut children = Vec::new();
+                let children = self.builder.list();
                 if kind != ImplKind::TraitDef {
                     // The impl path's own disambiguator is never printed; the
                     // path itself is kept for inspection.
                     let _ = self.disambiguator()?;
-                    children.push(self.path()?);
+                    let child = self.path()?;
+                    self.builder.push(child);
                 }
-                children.push(self.ty()?);
+                let child = self.ty()?;
+                self.builder.push(child);
                 if kind != ImplKind::Inherent {
-                    children.push(self.path()?);
+                    let child = self.path()?;
+                    self.builder.push(child);
                 }
-                self.node(
+                self.listed(
                     Kind::Impl,
-                    None,
-                    Some(self.span(start)),
+                    Text::None,
+                    start,
                     NodeData::Impl(kind),
                     children,
                 )
             }
             b'I' => {
                 let base = self.path()?;
-                let mut children = vec![base];
+                let children = self.builder.list();
+                self.builder.push(base);
                 while !self.eat(b'E') {
-                    children.push(self.generic_arg()?);
+                    let child = self.generic_arg()?;
+                    self.builder.push(child);
                 }
-                self.node(
+                self.listed(
                     Kind::GenericArgs,
-                    None,
-                    Some(self.span(start)),
+                    Text::None,
+                    start,
                     NodeData::None,
                     children,
                 )
@@ -721,7 +764,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// A `generic-arg`: lifetime, const or type.
-    fn generic_arg(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn generic_arg(&mut self) -> Result<NodeId, ParseError> {
         if self.eat(b'L') {
             self.lifetime()
         } else if self.eat(b'K') {
@@ -732,7 +775,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// A `lifetime`: `L` + base-62. The caller consumes the `L`.
-    fn lifetime(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn lifetime(&mut self) -> Result<NodeId, ParseError> {
         let start = self.pos().saturating_sub(1);
         let index = self.integer_62()?;
         if index > self.binder_depth {
@@ -741,10 +784,10 @@ impl<'a, 's> Parser<'a, 's> {
         let span = Self::span_of(start, self.pos());
         self.node(
             Kind::Lifetime,
-            None,
+            Text::None,
             Some(span),
             NodeData::Lifetime(index),
-            Vec::new(),
+            &[],
         )
     }
 
@@ -768,11 +811,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// Parse `production` at `offset`, then leave the backref's depth level.
-    fn enter_at(
-        &mut self,
-        offset: usize,
-        production: Production,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    fn enter_at(&mut self, offset: usize, production: Production) -> Result<NodeId, ParseError> {
         let saved = self.input.checkpoint();
         self.input.seek(self.base.saturating_add(offset))?;
         let node = self.enter(production);
@@ -782,7 +821,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// Parse a `type` whose first tag is at `start`.
-    fn type_inner(&mut self, start: Checkpoint) -> Result<NodeRef<'a>, ParseError> {
+    fn type_inner(&mut self, start: Checkpoint) -> Result<NodeId, ParseError> {
         // The unstable splat marker prefixes a type. The reference consumes at
         // most one marker per type, so `ww...` is invalid rather than nested.
         if self.eat(b'w') {
@@ -792,20 +831,15 @@ impl<'a, 's> Parser<'a, 's> {
             let ty = self.ty()?;
             return self.node(
                 Kind::Splat,
-                None,
+                Text::None,
                 Some(self.span(start)),
                 NodeData::None,
-                [ty],
+                &[ty],
             );
         }
         let tag = self.bump()?;
-        if let Some(name) = basic_type(tag) {
-            return self.leaf(
-                Kind::BasicType,
-                Some(Cow::Borrowed(name.as_bytes())),
-                start,
-                NodeData::None,
-            );
+        if basic_type(tag).is_some() {
+            return self.leaf(Kind::BasicType, Text::BasicType, start, NodeData::None);
         }
         self.push_depth()?;
         let node = self.type_body(tag, start);
@@ -814,18 +848,20 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// The body of [`Parser::type_inner`], after its tag.
-    fn type_body(&mut self, tag: u8, start: Checkpoint) -> Result<NodeRef<'a>, ParseError> {
+    fn type_body(&mut self, tag: u8, start: Checkpoint) -> Result<NodeId, ParseError> {
         match tag {
             b'R' | b'Q' => {
-                let mut children = Vec::new();
+                let children = self.builder.list();
                 if self.eat(b'L') {
-                    children.push(self.lifetime()?);
+                    let child = self.lifetime()?;
+                    self.builder.push(child);
                 }
-                children.push(self.ty()?);
-                self.node(
+                let child = self.ty()?;
+                self.builder.push(child);
+                self.listed(
                     Kind::Ref,
-                    None,
-                    Some(self.span(start)),
+                    Text::None,
+                    start,
                     NodeData::Mutability(tag == b'Q'),
                     children,
                 )
@@ -834,10 +870,10 @@ impl<'a, 's> Parser<'a, 's> {
                 let pointee = self.ty()?;
                 self.node(
                     Kind::RawPtr,
-                    None,
+                    Text::None,
                     Some(self.span(start)),
                     NodeData::Mutability(tag == b'O'),
-                    [pointee],
+                    &[pointee],
                 )
             }
             b'A' => {
@@ -845,34 +881,29 @@ impl<'a, 's> Parser<'a, 's> {
                 let len = self.const_value()?;
                 self.node(
                     Kind::Array,
-                    None,
+                    Text::None,
                     Some(self.span(start)),
                     NodeData::None,
-                    [element, len],
+                    &[element, len],
                 )
             }
             b'S' => {
                 let element = self.ty()?;
                 self.node(
                     Kind::Slice,
-                    None,
+                    Text::None,
                     Some(self.span(start)),
                     NodeData::None,
-                    [element],
+                    &[element],
                 )
             }
             b'T' => {
-                let mut children = Vec::new();
+                let children = self.builder.list();
                 while !self.eat(b'E') {
-                    children.push(self.ty()?);
+                    let child = self.ty()?;
+                    self.builder.push(child);
                 }
-                self.node(
-                    Kind::Tuple,
-                    None,
-                    Some(self.span(start)),
-                    NodeData::None,
-                    children,
-                )
+                self.listed(Kind::Tuple, Text::None, start, NodeData::None, children)
             }
             b'B' => {
                 let target = self.backref()?;
@@ -885,10 +916,10 @@ impl<'a, 's> Parser<'a, 's> {
                 let pattern = self.pattern()?;
                 self.node(
                     Kind::PatternType,
-                    None,
+                    Text::None,
                     Some(self.span(start)),
                     NodeData::None,
-                    [ty, pattern],
+                    &[ty, pattern],
                 )
             }
             // Every other tag starts a path, which `type_inner` already
@@ -901,42 +932,44 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// A `fn-sig`: `[binder] ["U"] ["K" abi] {type} "E" type`.
-    fn fn_sig(&mut self, start: Checkpoint) -> Result<NodeRef<'a>, ParseError> {
+    fn fn_sig(&mut self, start: Checkpoint) -> Result<NodeId, ParseError> {
         let binder = self.opt_integer_62(b'G')?;
         let is_unsafe = self.eat(b'U');
         let abi = if self.eat(b'K') {
             if self.eat(b'C') {
-                Some(Cow::Borrowed(b"C".as_slice()))
+                Text::Symbol(Range::new(self.pos() - 1, 1))
             } else {
                 // An ABI name is a plain identifier: the reference rejects an
                 // empty name and a punycode one.
-                let Ident { text, punycode, .. } = self.ident()?;
-                if text.is_empty() || punycode {
+                let ident = self.ident()?;
+                if ident.is_empty || ident.punycode {
                     return Err(self.invalid());
                 }
-                Some(text)
+                ident.text
             }
         } else {
-            None
+            Text::None
         };
         let outer_binder = self.binder_depth;
         self.binder_depth = self.binder_depth.saturating_add(binder);
-        let mut children = Vec::new();
+        let children = self.builder.list();
         while !self.eat(b'E') {
-            children.push(self.ty()?);
+            let child = self.ty()?;
+            self.builder.push(child);
         }
         // A bare `u` tag is `()`; the reference prints no `-> ()` for it.
         let ret_elided = self.peek() == Some(b'u');
-        children.push(self.ty()?);
+        let child = self.ty()?;
+        self.builder.push(child);
         self.binder_depth = outer_binder;
-        self.node(
+        self.listed(
             Kind::Fn,
-            None,
-            Some(self.span(start)),
+            abi,
+            start,
             NodeData::Function {
                 binder,
                 is_unsafe,
-                abi,
+                abi: None,
                 ret_elided,
             },
             children,
@@ -944,33 +977,36 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// A `dyn-bounds`: `[binder] {dyn-trait} "E" "L" <base-62>`.
-    fn dyn_bounds(&mut self, start: Checkpoint) -> Result<NodeRef<'a>, ParseError> {
+    fn dyn_bounds(&mut self, start: Checkpoint) -> Result<NodeId, ParseError> {
         let binder = self.opt_integer_62(b'G')?;
         let outer_binder = self.binder_depth;
         self.binder_depth = self.binder_depth.saturating_add(binder);
-        let mut children = Vec::new();
+        let children = self.builder.list();
         while !self.eat(b'E') {
-            children.push(self.dyn_trait()?);
+            let child = self.dyn_trait()?;
+            self.builder.push(child);
         }
         self.binder_depth = outer_binder;
         if !self.eat(b'L') {
             return Err(self.invalid());
         }
-        children.push(self.lifetime()?);
-        self.node(
+        let child = self.lifetime()?;
+        self.builder.push(child);
+        self.listed(
             Kind::Dyn,
-            None,
-            Some(self.span(start)),
+            Text::None,
+            start,
             NodeData::Binder(binder),
             children,
         )
     }
 
     /// A `dyn-trait`: a path followed by its `p` associated bindings.
-    fn dyn_trait(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn dyn_trait(&mut self) -> Result<NodeId, ParseError> {
         let start = self.input.checkpoint();
         let path = self.path()?;
-        let mut children = vec![path];
+        let children = self.builder.list();
+        self.builder.push(path);
         loop {
             let binding_start = self.input.checkpoint();
             if !self.eat(b'p') {
@@ -979,65 +1015,63 @@ impl<'a, 's> Parser<'a, 's> {
             let ident = self.ident()?;
             let name = self.node(
                 Kind::Ident,
-                Some(ident.text),
+                ident.text,
                 Some(ident.span),
                 NodeData::Disambiguator(ident.disambiguator),
-                Vec::new(),
+                &[],
             )?;
             let value = if self.eat(b'K') {
                 self.const_value()?
             } else {
                 self.ty()?
             };
-            children.push(self.node(
+            let child = self.node(
                 Kind::DynAssocBinding,
-                None,
+                Text::None,
                 Some(self.span(binding_start)),
                 NodeData::None,
-                [name, value],
-            )?);
+                &[name, value],
+            )?;
+            self.builder.push(child);
         }
-        self.node(
-            Kind::DynTrait,
-            None,
-            Some(self.span(start)),
-            NodeData::None,
-            children,
-        )
+        self.listed(Kind::DynTrait, Text::None, start, NodeData::None, children)
     }
 
     /// A `pattern`: a range, an or-pattern or `!null`.
-    fn pattern(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn pattern(&mut self) -> Result<NodeId, ParseError> {
         let start = self.input.checkpoint();
-        let (kind, children) = match self.bump()? {
+        let children = self.builder.list();
+        let kind = match self.bump()? {
             b'R' => {
                 let low = self.const_value()?;
                 let high = self.const_value()?;
-                (PatternKind::Range, vec![low, high])
+                self.builder.push(low);
+                self.builder.push(high);
+                PatternKind::Range
             }
             b'O' => {
                 self.push_depth()?;
-                let mut children = Vec::new();
                 while !self.eat(b'E') {
-                    children.push(self.pattern()?);
+                    let child = self.pattern()?;
+                    self.builder.push(child);
                 }
                 self.pop_depth();
-                (PatternKind::Or, children)
+                PatternKind::Or
             }
-            b'N' => (PatternKind::NeverNull, Vec::new()),
+            b'N' => PatternKind::NeverNull,
             _ => return Err(self.invalid()),
         };
-        self.node(
+        self.listed(
             Kind::Pattern,
-            None,
-            Some(self.span(start)),
+            Text::None,
+            start,
             NodeData::Pattern(kind),
             children,
         )
     }
 
     /// Parse a `const` whose first tag is at `start`.
-    fn const_inner(&mut self, start: Checkpoint) -> Result<NodeRef<'a>, ParseError> {
+    fn const_inner(&mut self, start: Checkpoint) -> Result<NodeId, ParseError> {
         let tag = self.bump()?;
         self.push_depth()?;
         let node = self.const_body(tag, start);
@@ -1050,134 +1084,139 @@ impl<'a, 's> Parser<'a, 's> {
         clippy::too_many_lines,
         reason = "one match arm per grammar production"
     )]
-    fn const_body(&mut self, tag: u8, start: Checkpoint) -> Result<NodeRef<'a>, ParseError> {
+    fn const_body(&mut self, tag: u8, start: Checkpoint) -> Result<NodeId, ParseError> {
         match tag {
             b'p' => {
                 let value = self.leaf(
                     Kind::ConstValue,
-                    None,
+                    Text::None,
                     start,
                     NodeData::Const(ConstValueKind::Placeholder),
                 )?;
-                self.const_node(start, [value])
+                self.const_node(start, &[value])
             }
             _ if is_integer_type(tag) => {
-                let name = basic_type(tag).ok_or_else(|| self.invalid())?;
-                let ty = self.leaf(
-                    Kind::BasicType,
-                    Some(Cow::Borrowed(name.as_bytes())),
-                    start,
-                    NodeData::None,
-                )?;
+                let ty = self.leaf(Kind::BasicType, Text::BasicType, start, NodeData::None)?;
                 let negative = is_signed_integer_type(tag) && self.eat(b'n');
                 let (nibbles, span) = self.nibbles()?;
                 let value = self.node(
                     Kind::ConstValue,
-                    Some(nibbles),
+                    Text::Symbol(Range::new(span.start as usize, nibbles.len())),
                     Some(span),
                     NodeData::Const(ConstValueKind::Integer { negative }),
-                    Vec::new(),
+                    &[],
                 )?;
-                self.const_node(start, [ty, value])
+                self.const_node(start, &[ty, value])
             }
             b'b' => {
                 let (nibbles, span) = self.nibbles()?;
-                let flag = match parse_uint(&nibbles) {
+                let flag = match parse_uint(nibbles) {
                     Some(0) => false,
                     Some(1) => true,
                     _ => return Err(self.invalid()),
                 };
                 let value = self.node(
                     Kind::ConstValue,
-                    None,
+                    Text::None,
                     Some(span),
                     NodeData::Const(ConstValueKind::Bool(flag)),
-                    Vec::new(),
+                    &[],
                 )?;
-                self.const_node(start, [value])
+                self.const_node(start, &[value])
             }
             b'c' => {
                 let (nibbles, span) = self.nibbles()?;
-                let c = parse_uint(&nibbles)
+                let c = parse_uint(nibbles)
                     .and_then(|value| u32::try_from(value).ok())
                     .and_then(char::from_u32)
                     .ok_or_else(|| self.invalid())?;
                 let mut buf = [0_u8; 4];
-                let text = Vec::from(c.encode_utf8(&mut buf).as_bytes());
+                let utf8 = c.encode_utf8(&mut buf).as_bytes();
+                let text = self.builder.generate(|text| {
+                    text.extend_from_slice(utf8);
+                    Ok::<_, ParseError>(())
+                })?;
                 let value = self.node(
                     Kind::ConstValue,
-                    Some(Cow::Owned(text)),
+                    text,
                     Some(span),
                     NodeData::Const(ConstValueKind::Char),
-                    Vec::new(),
+                    &[],
                 )?;
-                self.const_node(start, [value])
+                self.const_node(start, &[value])
             }
             b'e' => {
                 let (nibbles, span) = self.nibbles()?;
-                let text = parse_str(&nibbles, span.start as usize)?;
+                let text = self
+                    .builder
+                    .generate(|text| parse_str(nibbles, span.start as usize, text))?;
                 let value = self.node(
                     Kind::ConstValue,
-                    Some(Cow::Owned(text)),
+                    text,
                     Some(span),
                     NodeData::Const(ConstValueKind::Str),
-                    Vec::new(),
+                    &[],
                 )?;
-                self.const_node(start, [value])
+                self.const_node(start, &[value])
             }
             // `Re` is a `&str` literal; every other `R`/`Q` wraps a const.
             b'R' | b'Q' => {
                 if tag == b'R' && self.eat(b'e') {
                     let (nibbles, span) = self.nibbles()?;
-                    let text = parse_str(&nibbles, span.start as usize)?;
+                    let text = self
+                        .builder
+                        .generate(|text| parse_str(nibbles, span.start as usize, text))?;
                     let value = self.node(
                         Kind::ConstValue,
-                        Some(Cow::Owned(text)),
+                        text,
                         Some(span),
                         NodeData::Const(ConstValueKind::StrRef),
-                        Vec::new(),
+                        &[],
                     )?;
-                    return self.const_node(start, [value]);
+                    return self.const_node(start, &[value]);
                 }
                 let inner = self.const_value()?;
                 let value = self.node(
                     Kind::ConstValue,
-                    None,
+                    Text::None,
                     Some(self.span(start)),
                     NodeData::Const(ConstValueKind::Ref {
                         mutability: tag == b'Q',
                     }),
-                    [inner],
+                    &[inner],
                 )?;
-                self.const_node(start, [value])
+                self.const_node(start, &[value])
             }
             b'A' | b'T' => {
-                let mut children = Vec::new();
+                let children = self.builder.list();
                 while !self.eat(b'E') {
-                    children.push(self.const_value()?);
+                    let child = self.const_value()?;
+                    self.builder.push(child);
                 }
                 let kind = if tag == b'A' {
                     ConstValueKind::Array
                 } else {
                     ConstValueKind::Tuple
                 };
-                let value = self.node(
+                let value = self.listed(
                     Kind::ConstValue,
-                    None,
-                    Some(self.span(start)),
+                    Text::None,
+                    start,
                     NodeData::Const(kind),
                     children,
                 )?;
-                self.const_node(start, [value])
+                self.const_node(start, &[value])
             }
             b'V' => {
                 let path = self.path()?;
-                let mut children = vec![path];
+                let children = self.builder.list();
+                self.builder.push(path);
                 let kind = match self.bump()? {
                     b'U' => AdtConstKind::Unit,
                     b'T' => {
                         while !self.eat(b'E') {
-                            children.push(self.const_value()?);
+                            let child = self.const_value()?;
+                            self.builder.push(child);
                         }
                         AdtConstKind::Tuple
                     }
@@ -1190,32 +1229,33 @@ impl<'a, 's> Parser<'a, 's> {
                             let ident = self.ident()?;
                             let name = self.node(
                                 Kind::Ident,
-                                Some(ident.text),
+                                ident.text,
                                 Some(ident.span),
                                 NodeData::Disambiguator(ident.disambiguator),
-                                Vec::new(),
+                                &[],
                             )?;
                             let value = self.const_value()?;
-                            children.push(self.node(
+                            let child = self.node(
                                 Kind::AdtField,
-                                None,
+                                Text::None,
                                 Some(self.span(field_start)),
                                 NodeData::None,
-                                [name, value],
-                            )?);
+                                &[name, value],
+                            )?;
+                            self.builder.push(child);
                         }
                         AdtConstKind::Struct
                     }
                     _ => return Err(self.invalid()),
                 };
-                let value = self.node(
+                let value = self.listed(
                     Kind::ConstValue,
-                    None,
-                    Some(self.span(start)),
+                    Text::None,
+                    start,
                     NodeData::Const(ConstValueKind::Adt(kind)),
                     children,
                 )?;
-                self.const_node(start, [value])
+                self.const_node(start, &[value])
             }
             b'B' => {
                 let target = self.backref()?;
@@ -1226,14 +1266,10 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// A `Const` node wrapping `children`, spanning `start..self.pos()`.
-    fn const_node(
-        &mut self,
-        start: Checkpoint,
-        children: impl Into<Children<NodeRef<'a>>>,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    fn const_node(&mut self, start: Checkpoint, children: &[NodeId]) -> Result<NodeId, ParseError> {
         self.node(
             Kind::Const,
-            None,
+            Text::None,
             Some(self.span(start)),
             NodeData::None,
             children,
@@ -1242,7 +1278,7 @@ impl<'a, 's> Parser<'a, 's> {
 
     /// A run of lowercase hex nibbles terminated by `_`, with the span of the
     /// digits alone.
-    fn nibbles(&mut self) -> Result<(Cow<'a, [u8]>, Span), ParseError> {
+    fn nibbles(&mut self) -> Result<(&'a [u8], Span), ParseError> {
         let start = self.pos();
         let nibbles = self.hex_nibbles()?;
         let span = Self::span_of(start, self.pos().saturating_sub(1));
@@ -1250,7 +1286,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// A run of lowercase hex nibbles terminated by `_`.
-    fn hex_nibbles(&mut self) -> Result<Cow<'a, [u8]>, ParseError> {
+    fn hex_nibbles(&mut self) -> Result<&'a [u8], ParseError> {
         let start = self.pos();
         loop {
             match self.bump()? {
@@ -1259,11 +1295,9 @@ impl<'a, 's> Parser<'a, 's> {
                 _ => return Err(self.invalid()),
             }
         }
-        let nibbles = self
-            .input
+        self.input
             .bytes_between(start, self.pos().saturating_sub(1))
-            .ok_or_else(|| self.invalid())?;
-        Ok(Cow::Borrowed(nibbles))
+            .ok_or_else(|| self.invalid())
     }
 }
 

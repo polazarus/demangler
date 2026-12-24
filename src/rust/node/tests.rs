@@ -1,4 +1,3 @@
-use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -8,26 +7,23 @@ use crate::rust::parse_bytes_with_budget;
 
 #[test]
 fn print_envelope_counts_shared_references() {
-    let mut builder = Builder::new(ParserLimits::from_effective(DEFAULT_BUDGET, true));
-    let leaf = builder
-        .node(Kind::Ident, None, None, NodeData::None, vec![])
-        .unwrap();
-    let root = builder
-        .node(
-            Kind::Tuple,
-            None,
-            None,
-            NodeData::None,
-            vec![leaf.clone(), leaf],
-        )
-        .unwrap();
-    assert_eq!(root.print_visits(), 3);
-    assert_eq!(root.print_depth(), 2);
-    // Two shared leaves and the tuple: each leaf is charged its text and
-    // syntax once per reference.
+    // The two elements of the tuple are one node.
+    let ast = parse_bytes_with_budget(b"_RMC0TTmmEB3_E", DEFAULT_BUDGET).unwrap();
+    let tuple = ast.root().children().get(1).unwrap();
+    let elements = tuple.children();
+    assert_eq!(elements.first(), elements.last());
+    let envelope = ast.envelope();
+    // Impl, crate, tuple, then a tuple of two leaves twice.
+    assert_eq!(envelope.visits, 3 + 2 * 3);
+    assert_eq!(envelope.depth, 4);
+    let leaf = "u32".len() * ESCAPED_BYTE_FACTOR + syntax_bytes(Kind::BasicType);
+    let inner = 2 * leaf + syntax_bytes(Kind::Tuple);
     assert_eq!(
-        root.print_bytes(),
-        2 * syntax_bytes(Kind::Ident) + syntax_bytes(Kind::Tuple)
+        envelope.bytes,
+        2 * inner
+            + syntax_bytes(Kind::Tuple)
+            + syntax_bytes(Kind::Impl)
+            + syntax_bytes(Kind::CrateRoot)
     );
 }
 
@@ -51,10 +47,10 @@ fn print_bytes_cover_rendered_bytes() {
         let mut out = alloc::string::String::new();
         core::fmt::Write::write_fmt(&mut out, format_args!("{ast}")).unwrap();
         assert!(
-            out.len() <= ast.root().print_bytes(),
+            out.len() <= ast.envelope().bytes,
             "{symbol}: {} bytes rendered, envelope {}",
             out.len(),
-            ast.root().print_bytes()
+            ast.envelope().bytes
         );
     }
 }
@@ -111,19 +107,18 @@ fn graph_invariants() {
         "_RIC0hKj4_E",
     ] {
         let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
-        let mut on_path: Vec<*const Node<'_>> = Vec::new();
-        let mut stack = vec![(ast.root().clone(), 0_usize)];
+        let mut on_path: Vec<NodeRef<'_>> = Vec::new();
+        let mut stack = vec![(ast.root(), 0_usize)];
         let mut entered = 0_usize;
         while let Some(top) = stack.last_mut() {
-            let node = top.0.clone();
+            let node = top.0;
             let index = top.1;
             if index == 0 {
-                let pointer = Rc::as_ptr(&node);
                 assert!(
-                    !on_path.contains(&pointer),
+                    !on_path.contains(&node),
                     "{symbol}: node is its own ancestor"
                 );
-                on_path.push(pointer);
+                on_path.push(node);
                 entered += 1;
                 assert!(entered < 100_000, "{symbol}: walk did not terminate");
                 if let Some(span) = node.span() {
@@ -134,7 +129,7 @@ fn graph_invariants() {
                     );
                 }
             }
-            if let Some(child) = node.children().get(index).cloned() {
+            if let Some(child) = node.children().get(index) {
                 top.1 += 1;
                 stack.push((child, 0));
             } else {
@@ -162,12 +157,13 @@ fn builder_charges_the_resolved_limits() {
         expansion_visits: DEFAULT_EXPANSION_VISITS,
         expansion_bytes: DEFAULT_EXPANSION_BYTES,
     };
-    let mut builder = Builder::new(limits);
+    let (mut arena, mut stack) = (Arena::default(), Vec::new());
+    let mut builder = Builder::new(limits, &mut arena, &mut stack);
     let _ = builder
-        .node(Kind::Ident, None, None, NodeData::None, vec![])
+        .node(Kind::Ident, Text::None, None, NodeData::None, &[])
         .expect("first node");
     assert!(matches!(builder
-            .node(Kind::Ident, None, None, NodeData::None, vec![])
+            .node(Kind::Ident, Text::None, None, NodeData::None, &[])
             .unwrap_err(), e if e.budget_kind().is_some()));
 }
 

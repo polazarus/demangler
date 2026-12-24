@@ -52,7 +52,6 @@
     feature = "cpp-itanium",
     feature = "cpp-msvc",
     feature = "cpp-gnu-v2",
-    feature = "rust",
     feature = "swift"
 ))]
 mod children;
@@ -82,19 +81,12 @@ mod text;
     feature = "cpp-itanium",
     feature = "cpp-msvc",
     feature = "cpp-gnu-v2",
-    feature = "rust",
     feature = "swift"
 ))]
 pub use children::Children;
 
 // Backends are feature-gated, so any given feature subset leaves some of these
 // re-exports unused; the core-only build is covered by the module attribute.
-#[cfg(feature = "rust")]
-#[allow(
-    unused_imports,
-    reason = "each backend feature uses a different subset"
-)]
-pub use combinator::many0;
 #[allow(
     unused_imports,
     reason = "each backend feature uses a different subset"

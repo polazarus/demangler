@@ -1,5 +1,4 @@
 use alloc::format;
-use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -254,17 +253,16 @@ fn backrefs_share_nodes() {
 
 /// Count child links that point at an already-visited node.
 fn shared_links(ast: &crate::rust::Ast<'_>) -> usize {
-    let mut seen: Vec<*const crate::rust::Node<'_>> = Vec::new();
-    let mut stack = vec![ast.root().clone()];
+    let mut seen: Vec<crate::rust::NodeRef<'_>> = Vec::new();
+    let mut stack = vec![ast.root()];
     let mut shared = 0;
     while let Some(node) = stack.pop() {
-        let pointer = Rc::as_ptr(&node);
-        if seen.contains(&pointer) {
+        if seen.contains(&node) {
             shared += 1;
             continue;
         }
-        seen.push(pointer);
-        stack.extend(node.children().iter().cloned());
+        seen.push(node);
+        stack.extend(node.children());
     }
     shared
 }
@@ -590,14 +588,14 @@ fn fn_dyn_and_pattern_nodes_are_inspectable() {
     else {
         panic!("fn node without a function payload");
     };
-    assert_eq!(*binder, 1);
-    assert!(!*is_unsafe);
+    assert_eq!(binder, 1);
+    assert!(!is_unsafe);
     assert!(abi.is_none());
-    assert!(!*ret_elided);
+    assert!(!ret_elided);
     let children = fn_node.children();
     assert_eq!(children.len(), 2, "one parameter and the return type");
-    assert_eq!(children[0].kind(), Kind::Ref);
-    assert_eq!(children[1].kind(), Kind::BasicType);
+    assert_eq!(children.get(0).unwrap().kind(), Kind::Ref);
+    assert_eq!(children.get(1).unwrap().kind(), Kind::BasicType);
     // A bare `u` return keeps its node but is flagged as elided.
     let ast = parse_bytes_with_budget(b"_RMC0FhEu", DEFAULT_BUDGET).unwrap();
     let fn_node = ast.root().children().get(1).expect("fn type");
@@ -613,17 +611,17 @@ fn fn_dyn_and_pattern_nodes_are_inspectable() {
     let ast = parse_bytes_with_budget(b"_RMC0DG_C3fooEL_", DEFAULT_BUDGET).unwrap();
     let dyn_node = ast.root().children().get(1).expect("dyn type");
     assert_eq!(dyn_node.kind(), Kind::Dyn);
-    assert_eq!(dyn_node.data(), &NodeData::Binder(1));
+    assert_eq!(dyn_node.data(), NodeData::Binder(1));
     let children = dyn_node.children();
     assert_eq!(children.len(), 2, "one trait and the trailing lifetime");
-    assert_eq!(children[0].kind(), Kind::DynTrait);
-    assert_eq!(children[1].kind(), Kind::Lifetime);
+    assert_eq!(children.get(0).unwrap().kind(), Kind::DynTrait);
+    assert_eq!(children.get(1).unwrap().kind(), Kind::Lifetime);
 
     let ast = parse_bytes_with_budget(b"_RMC0WmRm1_m9_", DEFAULT_BUDGET).unwrap();
     let pattern_type = ast.root().children().get(1).expect("pattern type");
     assert_eq!(pattern_type.kind(), Kind::PatternType);
     let pattern = pattern_type.children().get(1).expect("pattern");
-    assert_eq!(pattern.data(), &NodeData::Pattern(PatternKind::Range));
+    assert_eq!(pattern.data(), NodeData::Pattern(PatternKind::Range));
     assert_eq!(pattern.children().len(), 2);
 }
 
@@ -633,10 +631,17 @@ fn ast_is_inspectable() {
     let root = ast.root();
     assert_eq!(root.kind(), Kind::GenericArgs);
     assert_eq!(root.children().len(), 3);
-    assert_eq!(root.children()[0].kind(), Kind::CrateRoot);
-    assert_eq!(root.children()[1].kind(), Kind::BasicType);
-    assert_eq!(root.children()[2].kind(), Kind::Const);
-    let value = root.children()[2].children()[1].data().clone();
+    assert_eq!(root.children().get(0).unwrap().kind(), Kind::CrateRoot);
+    assert_eq!(root.children().get(1).unwrap().kind(), Kind::BasicType);
+    assert_eq!(root.children().get(2).unwrap().kind(), Kind::Const);
+    let value = root
+        .children()
+        .get(2)
+        .unwrap()
+        .children()
+        .get(1)
+        .unwrap()
+        .data();
     assert!(matches!(
         value,
         NodeData::Const(ConstValueKind::Integer { negative: false })
@@ -651,7 +656,8 @@ fn alternating_productions_at_one_offset_reuse_its_cache_entry() {
     let limits = ParserLimits::from_effective(DEFAULT_BUDGET, true);
     let mut state = State::new(limits.cursor());
     let input = Cursor::new(symbol, 0, &mut state).unwrap();
-    let mut parser = Parser::new(input, 2, limits).unwrap();
+    let (mut arena, mut scratch) = (Arena::default(), Scratch::default());
+    let mut parser = Parser::new(input, 2, limits, &mut arena, &mut scratch).unwrap();
     for _ in 0..symbol.len() {
         let _ = parser.enter_at(0, Production::Path).unwrap();
         let _ = parser.enter_at(0, Production::Type).unwrap();

@@ -5,7 +5,8 @@
 
 use core::fmt;
 
-use super::node::{ImplKind, Kind, Namespace, Node, NodeData, NodeRef};
+use super::arena::Children;
+use super::node::{ImplKind, Kind, Namespace, NodeData, NodeRef};
 use super::{Ast, printer};
 use crate::SymbolKind;
 use crate::parse::{Escape, write_escaped};
@@ -25,7 +26,7 @@ enum Text<'d> {
     /// A closure, shim or other compiler-made item: `{closure:name#0}`.
     Special(Namespace, &'d [u8], u64),
     /// A `Self` type that is not a path, such as `[u8]`.
-    Type(&'d NodeRef<'d>),
+    Type(NodeRef<'d>),
 }
 
 impl<'d> Name<'d> {
@@ -75,9 +76,9 @@ impl fmt::Display for Name<'_> {
 #[derive(Debug, Clone)]
 pub enum Names<'d> {
     /// A v0 path to continue from; `None` past the crate.
-    Path(Option<&'d NodeRef<'d>>),
+    Path(Option<NodeRef<'d>>),
     /// The legacy path elements left, outermost first.
-    Legacy(&'d [NodeRef<'d>]),
+    Legacy(Children<'d>),
 }
 
 impl<'d> Names<'d> {
@@ -133,7 +134,7 @@ impl<'d> Names<'d> {
 }
 
 /// The `Self` type of an impl.
-fn self_type<'d>(node: &'d Node<'d>) -> Option<&'d NodeRef<'d>> {
+fn self_type(node: NodeRef<'_>) -> Option<NodeRef<'_>> {
     match node.data() {
         NodeData::Impl(ImplKind::TraitDef) => node.children().first(),
         _ => node.children().get(1),
@@ -142,7 +143,7 @@ fn self_type<'d>(node: &'d Node<'d>) -> Option<&'d NodeRef<'d>> {
 
 /// The kind of a parsed symbol, and its names.
 pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
-    let root: &'d NodeRef<'d> = ast.root();
+    let root: NodeRef<'d> = ast.root();
     if root.kind() == Kind::LegacyPath {
         let mut elements = root.children();
         if let Some((last, rest)) = elements.split_last()
@@ -150,7 +151,7 @@ pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
         {
             elements = rest;
         }
-        let kind = match elements.last().and_then(|last| last.text()) {
+        let kind = match elements.last().and_then(NodeRef::text) {
             Some(b"{{closure}}") => SymbolKind::Closure,
             _ => SymbolKind::Unspecified,
         };
