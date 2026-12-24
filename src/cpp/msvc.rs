@@ -1941,7 +1941,7 @@ impl<'a, 's> Parser<'a, 's> {
             },
             _ => return Err(self.error(ParseErrorKind::Invalid)),
         };
-        Ok((quals, matches!(byte, b'Q' | b'R' | b'S' | b'T')))
+        Ok((quals, matches!(byte, b'Q'..=b'T')))
     }
 
     fn read_pointer_ext_qualifiers(&mut self) -> Quals {
@@ -2076,7 +2076,7 @@ impl<'a, 's> Parser<'a, 's> {
         let Some(byte) = self.peek() else {
             return false;
         };
-        if !matches!(byte, b'P' | b'Q' | b'R' | b'S') {
+        if !matches!(byte, b'P'..=b'S') {
             return false;
         }
         let mut index = self.input.pos() + 1;
@@ -2092,10 +2092,7 @@ impl<'a, 's> Parser<'a, 's> {
                 break;
             }
         }
-        matches!(
-            self.bytes.get(index).copied(),
-            Some(b'Q' | b'R' | b'S' | b'T')
-        )
+        matches!(self.bytes.get(index).copied(), Some(b'Q'..=b'T'))
     }
 
     fn parse_pointer_type(&mut self) -> Result<NodeRef<'a>, ParseError> {
