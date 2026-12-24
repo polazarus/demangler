@@ -15,6 +15,58 @@ def write(name, lines):
     print(f"{name}: {len(lines)} lines")
 
 
+DIGITS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def digits(value, base):
+    out = ""
+    while True:
+        out = DIGITS[value % base] + out
+        value //= base
+        if value == 0:
+            return out
+
+
+def rust_backref(offset):
+    """A v0 backref to `offset`, which counts from just past `_R`."""
+    return "B" + ("" if offset == 0 else digits(offset - 1, 62)) + "_"
+
+
+def rust_alternating(count):
+    """Re-enter one offset as a type and as a path in turn."""
+    target = rust_backref(1)
+    return "_RINvC1a1b" + (target + "Nv" + target + "1x") * count + "E"
+
+
+def rust_doubling(levels):
+    """Tuples that each hold the previous one twice."""
+    out = "INvC1a1b"
+    at = len(out)
+    out += "TuuE"
+    for _ in range(levels):
+        target = rust_backref(at)
+        at = len(out)
+        out += "T" + target * 2 + "E"
+    return "_R" + out + "E"
+
+
+def itanium_doubling(levels):
+    """Pairs that each hold the previous one twice."""
+    out = "_Z1fSt4pairIiiE"
+    for level in range(levels):
+        target = "S" + digits(level, 36).upper() + "_"
+        out += "S_I" + target * 2 + "E"
+    return out
+
+
+def msvc_function_pointers(name, fan, levels):
+    """Function pointers that each take the previous parameter `fan` times."""
+    out = "?f@@YAXPAU" + "A" * name + "@@"
+    for level in range(levels):
+        out += "P6AX" + str(level) * fan + "@Z"
+    return out + "@Z"
+
+
 write("cpp-itanium.txt", [
     "_Z1f" + "P" * 2000 + "i",
     "_Z" + "N" * 1200 + "1A" + "E",
@@ -22,18 +74,52 @@ write("cpp-itanium.txt", [
     "_Z1f" + "F" * 1200 + "v" + "E" * 1200,
     "_Z" + "A" * 1200 + "i" + "E" * 1200,
     "_Z1f" + "P" * 600 + "K" * 600 + "i",
+    # Shared graphs: accepted, then over the expansion gate.
+    itanium_doubling(6),
+    itanium_doubling(60),
+    # Wide child lists and long substitution runs.
+    "_Z1f" + "i" * 6000,
+    "_Z1f" + "i" * 30000,
+    "_Z1fI" + "i" * 6000 + "Evv",
+    "_Z1f1A" + "S_" * 6000,
+    "_Z1fDp" + "T_" * 8000,
+    # Deepest accepted nesting, a long scope chain and stacked ABI tags.
+    "_Z1f" + "P" * 250 + "i",
+    "_ZN" + "1a" * 8000 + "E",
+    "_ZN1A" + "B3tag" * 4000 + "Ev",
+    "_Z1fS" + "Z" * 4000 + "_",
 ])
 write("cpp-msvc.txt", [
     "?x@@3" + "PEA" * 2000 + "HA",
     "?f@@YAX" + "PEA" * 2000 + "XZ",
     "?x@@3" + "PEA" * 1000 + "P" * 1000 + "HA",
     "?f@@YA" + "PEA" * 2000 + "XZ",
+    # Every back-reference slot filled, with long keys and past the ten slots.
+    "?f@@YAX" + "".join("PAU" + "A" * 3000 + f"{i}@@" for i in range(12)) + "9@Z",
+    "?f@@YAX" + "".join(f"PAUs{i}@@" for i in range(2000)) + "@Z",
+    "?f@" + "".join(f"n{i}@" for i in range(4000)) + "@YAXXZ",
+    msvc_function_pointers(1, 2, 9),
+    msvc_function_pointers(20000, 8, 9),
+    # Wide parameter lists and nested templates.
+    "?f@@YAX" + "H" * 6000 + "@Z",
+    "?f@@YAX" + "H" * 30000 + "@Z",
+    "?f@@YAXV" + "?$T@V" * 120 + "A@@" + "@@" * 120 + "@Z",
+    "?" + "0" * 20000 + "@YAXXZ",
+    "?" * 20000,
 ])
 write("cpp-legacy.txt", [
     "foo__F" + "P" * 2000 + "i",
     "a__" * 4000 + "b__Fv",
     "foo__F" + "A5_" * 1000 + "i",
     "foo__F" + "T0" * 2000 + "i",
+    # Wide and repeated parameters.
+    "foo__F" + "i" * 3000,
+    "foo__F" + "i" * 30000,
+    "foo__Fi" + "N91" * 200,
+    "foo__FP3Bar" + "T1" * 20000,
+    "foo__t3Bar" + "1Zi" * 4000,
+    "foo__Q" + "9" * 3000,
+    "__" * 20000 + "F",
 ])
 write("rust.txt", [
     "_RIC3foo" + "P" * 600 + "iE",
@@ -41,12 +127,34 @@ write("rust.txt", [
     "_RMC0" + "T" * 600 + "p" + "E",
     "_ZN" + "1a" * 60000 + "E",
     "_ZN" + "9" * 60 + "fooE",
+    # Backrefs: one offset as two productions, and shared graphs.
+    rust_alternating(4000),
+    rust_doubling(12),
+    rust_doubling(60),
+    # Wide generic arguments.
+    "_RINvC1a1b" + "u" * 30000 + "E",
+    # Overflowing base-62 and decimal numbers, and a quadratic punycode name.
+    "_RCs" + "Z" * 400 + "_1a",
+    "_RC" + "9" * 400 + "a",
+    "_RCu20000_" + "9" * 20000,
+    "_RCu4000_" + "a" * 4000,
+    "_RINvC1a1bF" + "G" * 2000 + "uEuE",
+    "_ZN1a" + "$LT$" * 10000 + "17h0123456789abcdefE",
 ])
 write("swift.txt", [
     "$s" + "Sg" * 2000 + "Si",
     "$s" + "G" * 1500 + "Si",
     "$s" + "R" * 1500 + "Si",
     "$s4main3foo" + "y" * 3000,
+    # Word and type substitutions, and wide operand lists.
+    "$s1a1bV" + "AA" * 5000,
+    "$s1a1bVy" + "AC" * 3000 + "G",
+    "$s4main" + "0a1B" * 5000,
+    "$s1a1fyy" + "Si_" * 5000 + "tF",
+    "$sSi_" + "Sit" * 3000,
+    "$s" + "9" * 4000 + "a",
+    "_Tt" + "T" * 2000 + "Si",
+    "_TtGSa" * 2000 + "Si",
 ])
 write("go.txt", [
     "pkg.F" + "[" * 2000 + "]" * 2000,
@@ -72,6 +180,10 @@ write("d.txt", [
     "_D3foo__T3Bar" + "TiZ" * 1200 + "ZQa",
     "_D3foo3barFQ" + "A" * 2000 + "Zi",
     "_D3foo3barF" + "N" * 1200 + "iZi",
+    # Wide names and parameters, and a long back-reference run.
+    "_D3foo" + "3bar" * 5000 + "FZv",
+    "_D3foo3barF" + "i" * 20000 + "Zv",
+    "_D3foo3barFS3Baz" + "Qe" * 5000 + "Zv",
 ])
 write("jni.txt", [
     "Java_" + "_1" * 20000 + "_x",
@@ -124,4 +236,13 @@ write("ocaml.txt", [
 write("c-plain.txt", [
     "a" * 60000,
     "A_" * 30000,
+    # Near misses for the ThinLTO and symbol-version suffix scans.
+    "a" + ".llvm" * 6000,
+    "a" + ".llvm." * 6000,
+    "a" + ".llvm.A" * 6000 + "@",
+    "a.llvm." + "F" * 30000,
+    "." * 30000,
+    "@" * 30000,
+    "_" * 30000,
+    "$" * 30000,
 ])
