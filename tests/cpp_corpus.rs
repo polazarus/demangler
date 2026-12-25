@@ -45,7 +45,7 @@ fn itanium_corpus_baseline() {
     for (mangled, _expected) in &pairs {
         match cpp::parse(mangled.as_bytes(), demangler::Budget::default()) {
             Ok(ast) => {
-                if has_opaque(&ast.root()) {
+                if has_opaque(ast.root()) {
                     wrong += 1;
                 } else {
                     pass += 1;
@@ -106,12 +106,12 @@ fn core_subset_is_inspectable() {
         let ast = cpp::parse(symbol.as_bytes(), demangler::Budget::default())
             .unwrap_or_else(|error| panic!("{symbol}: {error}"));
         assert_eq!(ast.root().kind(), Kind::Encoding, "{symbol}");
-        assert!(!has_opaque(&ast.root()), "{symbol} contains Opaque");
+        assert!(!has_opaque(ast.root()), "{symbol} contains Opaque");
     }
 }
 
 /// True when the graph contains an opaque (unmodelled) production.
-fn has_opaque(node: &NodeRef<'_>) -> bool {
+fn has_opaque(node: NodeRef<'_>) -> bool {
     node.kind() == Kind::Opaque || node.children().iter().any(has_opaque)
 }
 

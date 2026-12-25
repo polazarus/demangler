@@ -6,7 +6,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use super::node::{Kind, Node};
+use super::node::{Kind, NodeRef};
 use super::{Ast, Dialect};
 use crate::SymbolKind;
 
@@ -31,7 +31,7 @@ enum Text<'d> {
     /// A Microsoft unnamed type.
     Bracketed(&'d str),
     /// A structured binding: a node whose children are the bound names.
-    Binding(&'d Node<'d>),
+    Binding(NodeRef<'d>),
 }
 
 impl<'d> Name<'d> {
@@ -73,7 +73,7 @@ impl fmt::Display for Name<'_> {
 /// A place the walk still has to visit.
 #[derive(Debug, Clone, Copy)]
 enum Place<'d> {
-    Node(&'d Node<'d>),
+    Node(NodeRef<'d>),
     /// The scope part of a well-known substitution's text.
     Scope(&'d str),
 }
@@ -94,7 +94,7 @@ pub struct Names<'d> {
 }
 
 impl<'d> Names<'d> {
-    const fn new(dialect: Dialect, node: Option<&'d Node<'d>>) -> Self {
+    const fn new(dialect: Dialect, node: Option<NodeRef<'d>>) -> Self {
         Self {
             dialect,
             current: match node {
@@ -131,12 +131,12 @@ impl<'d> Names<'d> {
                 Place::Scope(text) => return Some(self.scoped(text, args)),
                 Place::Node(node) => node,
             };
-            let first = node.children().first().map(|child| &**child);
+            let first = node.children().first();
             let text = node.text().unwrap_or_default();
             let text = match node.kind() {
                 Kind::NestedName | Kind::LocalName => {
                     // `[scope, name]`, or one of the two alone.
-                    let mut children = node.children().iter().map(|child| &**child);
+                    let mut children = node.children().iter();
                     self.current = children.next_back().map(Place::Node);
                     for child in children {
                         self.defer(Place::Node(child));
@@ -252,7 +252,7 @@ impl<'d> Names<'d> {
 /// The kind of a parsed symbol, and its names.
 pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
     let dialect = ast.dialect();
-    let mut shape: &'d Node<'d> = ast.root_node();
+    let mut shape: NodeRef<'d> = ast.root();
     // Decorations around the symbol say nothing about what it is.
     while matches!(
         shape.kind(),
@@ -261,7 +261,7 @@ pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
     {
         shape = child;
     }
-    let subject = shape.children().first().map(|child| &**child);
+    let subject = shape.children().first();
     let (kind, node) = match shape.kind() {
         Kind::Function | Kind::MemberFunction => (
             subject.map_or(SymbolKind::Function, |name| {
@@ -291,7 +291,7 @@ pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
 }
 
 /// The kind a function's own name gives away, if it does.
-fn function_kind(name: &Node<'_>) -> Option<SymbolKind> {
+fn function_kind(name: NodeRef<'_>) -> Option<SymbolKind> {
     let mut node = name;
     loop {
         node = match node.kind() {
@@ -318,11 +318,11 @@ fn function_kind(name: &Node<'_>) -> Option<SymbolKind> {
 ///
 /// The Microsoft parser names such a symbol after its class plus a component
 /// like `` `vftable' ``, which is what [`SymbolKind`] already says.
-fn named<'d>(subject: &'d Node<'d>) -> Option<&'d Node<'d>> {
+fn named(subject: NodeRef<'_>) -> Option<NodeRef<'_>> {
     let mut node = subject;
     loop {
         node = match node.kind() {
-            Kind::NestedName if node.children().last().is_some_and(|leaf| is_marker(leaf)) => {
+            Kind::NestedName if node.children().last().is_some_and(is_marker) => {
                 node.children().first()?
             }
             Kind::TaggedType | Kind::ElaboratedType => node.children().first()?,
@@ -346,9 +346,9 @@ fn named<'d>(subject: &'d Node<'d>) -> Option<&'d Node<'d>> {
 }
 
 /// True for a component that says what a Microsoft symbol is.
-fn is_marker(leaf: &Node<'_>) -> bool {
+fn is_marker(leaf: NodeRef<'_>) -> bool {
     leaf.children()
         .first()
-        .and_then(|leaf| leaf.text())
+        .and_then(NodeRef::text)
         .is_some_and(|text| text.starts_with('`') && text != "`anonymous namespace'")
 }

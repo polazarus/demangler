@@ -1,0 +1,185 @@
+use alloc::string::ToString;
+
+use super::*;
+use crate::arena::MAX_KEPT;
+use crate::cpp::{Ast, DEFAULT_BUDGET, parse_bytes_with_budget, parse_pooled};
+
+/// Symbols of every dialect, small and large in turn, so that reused memory
+/// shrinks and grows.
+const SYMBOLS: &[&str] = &[
+    #[cfg(feature = "cpp-itanium")]
+    "_ZNSt6vectorIiSaIiEE9push_backERKi",
+    #[cfg(feature = "cpp-itanium")]
+    "_Z1fv",
+    #[cfg(feature = "cpp-itanium")]
+    "_Z1fI1AEvT_S1_",
+    #[cfg(feature = "cpp-msvc")]
+    "?method@?$klass@H@ns@@QEBAIPEAY02$$CBHAEBV12@@Z",
+    #[cfg(feature = "cpp-msvc")]
+    "?x@@3HA",
+    #[cfg(feature = "cpp-gnu-v2")]
+    "insert__t4list1ZiPiT1",
+    #[cfg(feature = "cpp-gnu-v2")]
+    "foo__XA9bar__3baz_Fv",
+];
+
+fn parse<'a>(symbol: &'a str, pool: &Rc<Pool>) -> Ast<'a> {
+    parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, Some(pool)).unwrap()
+}
+
+fn expected(symbol: &str) -> String {
+    parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+        .unwrap()
+        .to_string()
+}
+
+fn leaf(graph: &mut Graph<'_>, text: &str) -> NodeId {
+    graph.push(Kind::Identifier, Some(Text::Plain(text)), None, [], false)
+}
+
+#[test]
+fn live_trees_never_share_memory() {
+    let pool = Rc::new(Pool::default());
+    let mut live = Vec::new();
+    for round in 0..200 {
+        let symbol = SYMBOLS[round % SYMBOLS.len()];
+        live.push((symbol, parse(symbol, &pool)));
+        if live.len() > 7 {
+            drop(live.remove(round * 5 % live.len()));
+        }
+        for (symbol, ast) in &live {
+            assert_eq!(ast.to_string(), expected(symbol));
+        }
+    }
+}
+
+#[test]
+fn a_failed_parse_returns_its_arena() {
+    let pool = Rc::new(Pool::default());
+    for symbol in ["_ZN3foo3ba", "?x@@3", "foo__", "foo__3ba", "__ct__Zq"] {
+        assert!(parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, Some(&pool)).is_err());
+        assert!(pool.pooled() <= 1);
+    }
+    for symbol in SYMBOLS {
+        assert_eq!(parse(symbol, &pool).to_string(), expected(symbol));
+        assert_eq!(pool.pooled(), 1);
+    }
+}
+
+/// One huge symbol must not leave its memory behind.
+#[test]
+fn oversized_memory_is_not_kept() {
+    let pool = Rc::new(Pool::default());
+    let huge = [
+        #[cfg(feature = "cpp-itanium")]
+        alloc::format!("_Z1f{}", "Pi".repeat(3000)),
+        #[cfg(feature = "cpp-msvc")]
+        alloc::format!("?f@@YAX{}@Z", "PEAH".repeat(3000)),
+        #[cfg(feature = "cpp-gnu-v2")]
+        alloc::format!("{}__Fi", "\\".repeat(5000)),
+    ];
+    for symbol in &huge {
+        drop(parse(symbol, &pool));
+        assert_eq!(pool.pooled(), 0, "{} bytes", symbol.len());
+        assert!(pool.scratch_room() <= MAX_KEPT);
+    }
+}
+
+#[test]
+fn a_tree_outlives_its_pool_and_its_original() {
+    for symbol in SYMBOLS {
+        let pool = Rc::new(Pool::default());
+        let ast = parse(symbol, &pool);
+        let copy = ast.clone();
+        drop(pool);
+        drop(ast);
+        assert_eq!(copy.to_string(), expected(symbol));
+    }
+}
+
+#[test]
+fn the_envelope_counts_shared_references() {
+    let mut graph = Graph::new(b"x", None);
+    let shared = leaf(&mut graph, "x");
+    let root = graph.push(Kind::Encoding, None, None, [shared, shared], false);
+    let (_, envelope) = graph.finish(root);
+    assert_eq!((envelope.visits, envelope.depth), (3, 2));
+    assert_eq!(envelope.bytes, 3 * PRINT_NODE_OVERHEAD + 2 * 4);
+}
+
+#[test]
+fn a_flat_prefix_does_not_deepen() {
+    let mut graph = Graph::new(b"x", None);
+    let mut chain = leaf(&mut graph, "x");
+    for _ in 0..100 {
+        let name = leaf(&mut graph, "x");
+        chain = graph.push(Kind::NestedName, None, None, [chain, name], true);
+    }
+    let (_, envelope) = graph.finish(chain);
+    assert_eq!((envelope.visits, envelope.depth), (201, 2));
+}
+
+#[test]
+fn text_is_borrowed_or_copied() {
+    let symbol = b"3foo\\";
+    let mut graph = Graph::new(symbol, None);
+    for (text, stored, source) in [
+        (Text::Bytes(&symbol[1..4]), "foo", Source::Symbol),
+        (Text::Bytes(&symbol[4..]), "\\\\", Source::Generated),
+        (Text::Plain("static"), "static", Source::Generated),
+        (Text::Join(["a", "", "b", "c"]), "abc", Source::Generated),
+        (Text::Plain(""), "", Source::Generated),
+    ] {
+        let id = graph.push(Kind::Identifier, Some(text), None, [], false);
+        assert_eq!(graph.node(id).text(), Some(stored));
+        assert_eq!(graph.node(id).stored().source, source);
+    }
+    let number = 7;
+    let id = graph.push(
+        Kind::Literal,
+        Some(Text::Format(format_args!("-{number}"))),
+        None,
+        [],
+        false,
+    );
+    assert_eq!(graph.node(id).text(), Some("-7"));
+}
+
+/// A symbol that is not UTF-8 has no `str` to borrow from.
+#[test]
+fn text_of_a_symbol_that_is_not_utf8_is_copied() {
+    let symbol = b"3foo\xff";
+    let mut graph = Graph::new(symbol, None);
+    let id = graph.push(
+        Kind::Identifier,
+        Some(Text::Bytes(&symbol[1..4])),
+        None,
+        [],
+        false,
+    );
+    assert_eq!(graph.node(id).text(), Some("foo"));
+    assert_eq!(graph.node(id).stored().source, Source::Generated);
+}
+
+/// Lists grow independently of each other, and a copy keeps its length.
+#[test]
+fn lists_keep_their_order() {
+    let mut graph = Graph::new(b"", None);
+    let ids = ["a", "b", "c", "d"].map(|text| leaf(&mut graph, text));
+    let (mut left, mut right) = (List::new(), List::new());
+    graph.append(&mut left, ids[0]);
+    graph.append(&mut right, ids[1]);
+    graph.append(&mut left, ids[2]);
+    let shorter = left;
+    graph.append(&mut left, ids[3]);
+    for (list, expected) in [(left, "acd"), (right, "b"), (shorter, "ac")] {
+        let node = graph.push(Kind::Encoding, None, None, list, false);
+        let text: String = graph
+            .node(node)
+            .children()
+            .iter()
+            .filter_map(NodeRef::text)
+            .collect();
+        assert_eq!(text, expected);
+    }
+}

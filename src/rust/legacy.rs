@@ -14,9 +14,10 @@
 
 use alloc::vec::Vec;
 
+use crate::arena::{NodeId, Range};
 use crate::parse::{Cursor, FailMode, PResult, Parser, State, decimal_length, tag};
 
-use super::arena::{Arena, NodeId, Range, Scratch, Text};
+use super::arena::{Arena, Scratch, Text};
 use super::node::{Builder, Kind, NodeData, ParserLimits, Span};
 use crate::ParseError;
 
@@ -68,7 +69,7 @@ pub(super) fn parse(
     for (index, &span) in elements.iter().enumerate() {
         let range = Range::new(span.start as usize, span.len() as usize);
         // Only the last element can be the trailing rustc hash.
-        let is_hash = index + 1 == count && is_rust_hash(range.of(symbol));
+        let is_hash = index + 1 == count && is_rust_hash(&symbol[range.bounds()]);
         let text = unescape(symbol, range, &mut builder);
         let data = NodeData::Hash(is_hash);
         let node = builder.node(Kind::LegacyElement, text, Some(span), data, &[])?;
@@ -118,7 +119,7 @@ fn is_rust_hash(raw: &[u8]) -> bool {
 /// like the reference printer. Bytes that are not part of an escape are copied
 /// unchanged, so a non-UTF-8 element survives decoding.
 fn unescape(symbol: &[u8], range: Range, builder: &mut Builder<'_>) -> Text {
-    let element = range.of(symbol);
+    let element = &symbol[range.bounds()];
     // Fast path: only `..` and `$` are rewritten.
     if !element.contains(&b'$') && !element.windows(2).any(|pair| pair == b"..") {
         return Text::Symbol(range);

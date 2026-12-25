@@ -113,9 +113,10 @@ Focused robustness suites cover the language-specific risks:
 
 ## Parse-time expansion gates
 
-Only the shared-DAG backends need a gate. Rust, Swift and C++ retain reused
-`Rc` nodes, so expanded visits can grow faster than the AST; they compute the
-expansion envelope while building each node: expanded visits (a shared child
+Only the shared-DAG backends need a gate. Rust, Swift and C++ share reused
+nodes, so expanded visits can grow faster than the AST; they compute the
+expansion envelope (Swift while building each node, C++ and Rust in one pass
+over the finished tree): expanded visits (a shared child
 counts once per reference), structural depth and a conservative rendered-byte
 estimate. Rust and Swift reject a tree outside the resolved
 `expansion_visits`/`expansion_bytes` at parse time, and neither printer keeps a

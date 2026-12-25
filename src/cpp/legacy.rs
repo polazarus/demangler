@@ -134,18 +134,17 @@
 //! by depth, visit and output-byte budgets. A symbol that exceeds a budget is
 //! rejected, never truncated.
 
-use alloc::borrow::Cow;
 use alloc::rc::Rc;
-use alloc::string::String;
-use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use super::node::{Children, Kind, Node, NodeRef};
+use super::graph::{ChildIds, Graph, List, Pool, Text};
+use super::node::{Kind, NodeRef};
 use super::print_buffer::PrintBuffer;
 use super::{
     Ast, BudgetKind, Dialect, MIN_WORK, ParseError, ParseErrorKind, ParseLimits, WORK_PER_BYTE,
     decode,
 };
+use crate::arena::NodeId;
 use crate::budget::EffectiveBudget;
 
 /// Maximum nesting depth for recursive productions.
@@ -179,18 +178,22 @@ const CFRONT_TEMPLATE_MARKERS: [&str; 3] = ["__pt__", "__tm__", "__ps__"];
 /// This predicate is the test-facing form of the same bounded parse.
 #[cfg(test)]
 pub fn is_legacy_name_bytes(symbol: &[u8]) -> bool {
-    parse_if_legacy_with(symbol, super::DEFAULT_BUDGET).is_some()
+    parse_if_legacy_with(symbol, super::DEFAULT_BUDGET, None).is_some()
 }
 
 /// Parse `symbol` as a complete legacy C++ name with one resolved budget.
 ///
 /// Detection uses the AST's dialect to report the precise scheme and keeps the
 /// AST for dispatch, avoiding a second parse.
-pub fn parse_if_legacy_with(symbol: &[u8], budget: EffectiveBudget) -> Option<Ast<'_>> {
+pub fn parse_if_legacy_with<'a>(
+    symbol: &'a [u8],
+    budget: EffectiveBudget,
+    pool: Option<&Rc<Pool>>,
+) -> Option<Ast<'a>> {
     if !looks_like_legacy_bytes(symbol) {
         return None;
     }
-    parse_bytes_with_budget(symbol, budget).ok()
+    parse_pooled(symbol, budget, pool).ok()
 }
 
 /// Cheap byte pre-filter for a legacy C++ name.
@@ -215,7 +218,8 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window == needle)
 }
 
-/// Parse a legacy C++ mangled name with one resolved budget.
+/// Parse a legacy C++ mangled name with one resolved budget, in memory from
+/// `pool` when there is one.
 ///
 /// [`parse_bytes`] wraps this with [`DEFAULT_BUDGET`]; a [`crate::Demangler`]
 /// passes the budget it resolved for the legacy scheme. Every dimension is
@@ -227,10 +231,11 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 /// ARM, EDG and HP first and falls back to GNU v2. The first dialect whose
 /// parser consumes the whole symbol wins; a partial parse never selects a
 /// dialect.
-pub fn parse_bytes_with_budget(
-    symbol: &[u8],
+pub fn parse_pooled<'a>(
+    symbol: &'a [u8],
     budget: EffectiveBudget,
-) -> Result<Ast<'_>, ParseError> {
+    pool: Option<&Rc<Pool>>,
+) -> Result<Ast<'a>, ParseError> {
     let limits = ParseLimits::legacy(budget);
     if symbol.len() > limits.input() {
         return Err(ParseError::budget(BudgetKind::Input));
@@ -242,7 +247,7 @@ pub fn parse_bytes_with_budget(
     };
     let mut first_error = None;
     for dialect in candidates {
-        match parse_with(symbol, dialect, limits) {
+        match Parser::new(symbol, dialect, limits, pool).parse_ast() {
             Ok(ast) => return Ok(ast),
             Err(error) => {
                 if is_fatal(error.kind()) {
@@ -274,11 +279,6 @@ fn has_edg_marker(symbol: &[u8]) -> bool {
         .any(|marker| contains_bytes(symbol, marker.as_bytes()))
 }
 
-/// Parse `symbol` with one legacy dialect.
-fn parse_with(symbol: &[u8], dialect: Dialect, limits: ParseLimits) -> Result<Ast<'_>, ParseError> {
-    Parser::new(symbol, dialect, limits).parse_ast()
-}
-
 /// Recursive-descent parser over one legacy symbol.
 struct Parser<'a> {
     bytes: &'a [u8],
@@ -289,9 +289,10 @@ struct Parser<'a> {
     nodes: u32,
     work: usize,
     work_limit: usize,
-    /// Types remembered for `T<n>`/`N<count><n>` back-references, in the
-    /// order the demangler records them.
-    types: Vec<NodeRef<'a>>,
+    /// The graph under construction. Its back-reference table holds the types
+    /// remembered for `T<n>`/`N<count><n>`, in the order the demangler records
+    /// them.
+    graph: Graph<'a>,
     /// Non-zero inside a nested parameter list, where types are not
     /// remembered.
     forgetting: u32,
@@ -302,7 +303,12 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(bytes: &'a [u8], dialect: Dialect, limits: ParseLimits) -> Self {
+    fn new(
+        bytes: &'a [u8],
+        dialect: Dialect,
+        limits: ParseLimits,
+        pool: Option<&Rc<Pool>>,
+    ) -> Self {
         // The allowance is derived from the symbol length and capped by the
         // resolved work budget, so raising the input budget alone does not
         // raise the work allowance.
@@ -320,7 +326,7 @@ impl<'a> Parser<'a> {
             nodes: 0,
             work: 0,
             work_limit,
-            types: Vec::new(),
+            graph: Graph::new(bytes, pool),
             forgetting: 0,
             expanded_visits: 0,
             expanded_bytes: 0,
@@ -410,20 +416,10 @@ impl<'a> Parser<'a> {
     fn make(
         &mut self,
         kind: Kind,
-        text: Option<Cow<'a, str>>,
+        text: Option<Text<'_>>,
         start: usize,
-        children: impl Into<Children<'a>>,
-    ) -> Result<NodeRef<'a>, ParseError> {
-        self.make_node(kind, text, start, children.into())
-    }
-
-    fn make_node(
-        &mut self,
-        kind: Kind,
-        text: Option<Cow<'a, str>>,
-        start: usize,
-        children: Children<'a>,
-    ) -> Result<NodeRef<'a>, ParseError> {
+        children: impl ChildIds,
+    ) -> Result<NodeId, ParseError> {
         self.nodes = self
             .nodes
             .checked_add(1)
@@ -440,19 +436,28 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        Ok(Node::new(kind, text, span, children))
+        Ok(self.graph.push(kind, text, span, children, false))
     }
 
-    fn make_parameter(&mut self, ty: NodeRef<'a>) -> Result<NodeRef<'a>, ParseError> {
-        let start = ty.span().map_or(self.pos, |range| range.start as usize);
+    fn make_parameter(&mut self, ty: NodeId) -> Result<NodeId, ParseError> {
+        let span = self.graph.node(ty).span();
+        let start = span.map_or(self.pos, |range| range.start as usize);
         self.make(Kind::Parameter, None, start, [ty])
+    }
+
+    /// Consume the run of bytes that are all in `codes`.
+    fn eat_codes(&mut self, codes: &[u8]) -> &'a [u8] {
+        let rest = self.bytes.get(self.pos..).unwrap_or_default();
+        let length = rest.iter().take_while(|byte| codes.contains(byte)).count();
+        self.pos += length;
+        &rest[..length]
     }
 
     /// Remember a type for back-references, unless a nested parameter list
     /// turned remembering off.
-    fn remember(&mut self, node: &NodeRef<'a>) {
+    fn remember(&mut self, node: NodeId) {
         if self.forgetting == 0 {
-            self.types.push(Rc::clone(node));
+            self.graph.backrefs().push(node);
         }
     }
 
@@ -460,11 +465,11 @@ impl<'a> Parser<'a> {
 
     fn parse_ast(mut self) -> Result<Ast<'a>, ParseError> {
         let root = self.parse_root()?;
-        Ok(Ast::from_root_legacy(root, self.dialect))
+        Ok(Ast::from_graph(self.dialect, self.graph, root))
     }
 
     /// Parse the whole input into its root [`Kind::Encoding`] node.
-    fn parse_root(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_root(&mut self) -> Result<NodeId, ParseError> {
         let shape = self.parse_symbol(0)?;
         if self.pos != self.bytes.len() {
             return Err(self.error(ParseErrorKind::Invalid));
@@ -473,14 +478,14 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse one legacy entity starting at `start` and return its shape node.
-    fn parse_symbol(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_symbol(&mut self, start: usize) -> Result<NodeId, ParseError> {
         self.enter()?;
         let result = self.parse_symbol_inner(start);
         self.leave();
         result
     }
 
-    fn parse_symbol_inner(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_symbol_inner(&mut self, start: usize) -> Result<NodeId, ParseError> {
         self.tick()?;
         self.pos = start;
         if self.is_cfront() {
@@ -523,19 +528,13 @@ impl<'a> Parser<'a> {
     /// such guarantee (`a__b__c`), so it tries them all. Every attempt charges
     /// the one work counter of this parse, so the work budget bounds the
     /// total, however many split points the symbol has.
-    fn parse_split(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
-        let splits = split_positions(&self.bytes[start..], start);
-        let mut count = splits.len();
-        if count == 0 {
-            return Err(ParseError::at(ParseErrorKind::NotThisScheme, start));
-        }
-        if self.is_cfront() {
-            count = 1;
-        }
+    fn parse_split(&mut self, start: usize) -> Result<NodeId, ParseError> {
+        let bytes = self.bytes;
+        let limit = if self.is_cfront() { 1 } else { usize::MAX };
         let mut first_error = None;
-        for &split in &splits[..count] {
+        for split in split_positions(&bytes[start..], start).take(limit) {
             self.pos = start;
-            self.types.clear();
+            self.graph.backrefs().clear();
             self.forgetting = 0;
             let attempt = (|| {
                 let mut name = self.parse_name_part(start, split)?;
@@ -568,7 +567,7 @@ impl<'a> Parser<'a> {
 
     /// Parse a GNU v2 special name, or return `None` when `start` does not
     /// begin one.
-    fn parse_special(&mut self, start: usize) -> Result<Option<NodeRef<'a>>, ParseError> {
+    fn parse_special(&mut self, start: usize) -> Result<Option<NodeId>, ParseError> {
         if self.starts_at(start, b"__vt_")
             || self.starts_at(start, b"_vt$")
             || self.starts_at(start, b"_vt.")
@@ -586,7 +585,7 @@ impl<'a> Parser<'a> {
             let function = self.at(start + 3) == Some(b'f');
             self.pos = start + 4;
             let target = self.parse_type()?;
-            let text = function.then_some(Cow::Borrowed("function"));
+            let text = function.then_some(Text::Plain("function"));
             return Ok(Some(self.make(Kind::TypeInfo, text, start, [target])?));
         }
         if self.starts_at(start, b"__thunk_") {
@@ -594,8 +593,12 @@ impl<'a> Parser<'a> {
             let delta = self.parse_count()?;
             self.expect(b'_')?;
             let shape = self.parse_symbol(self.pos)?;
-            let text = Cow::Owned(alloc::format!("-{delta}"));
-            return Ok(Some(self.make(Kind::Thunk, Some(text), start, [shape])?));
+            return Ok(Some(self.make(
+                Kind::Thunk,
+                Some(Text::Format(format_args!("-{delta}"))),
+                start,
+                [shape],
+            )?));
         }
         let global_marker = self.at(start + 8);
         let global_kind = self.at(start + 9);
@@ -607,9 +610,9 @@ impl<'a> Parser<'a> {
             // Linker bookkeeping for file-scope constructors and destructors.
             // The payload is a complete legacy symbol, so it is parsed as one.
             let text = if global_kind == Some(b'I') {
-                Cow::Borrowed("constructors")
+                Text::Plain("constructors")
             } else {
-                Cow::Borrowed("destructors")
+                Text::Plain("destructors")
             };
             self.pos = start + 11;
             let shape = self.parse_symbol(self.pos)?;
@@ -630,7 +633,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `_<marker>_<name>`: a destructor.
-    fn parse_destructor(&mut self, start: usize) -> Result<Option<NodeRef<'a>>, ParseError> {
+    fn parse_destructor(&mut self, start: usize) -> Result<Option<NodeId>, ParseError> {
         let Some(marker) = self.at(start + 1) else {
             return Ok(None);
         };
@@ -645,10 +648,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `_<name><marker><variable>`: a static data member.
-    fn parse_static_data_member(
-        &mut self,
-        start: usize,
-    ) -> Result<Option<NodeRef<'a>>, ParseError> {
+    fn parse_static_data_member(&mut self, start: usize) -> Result<Option<NodeId>, ParseError> {
         if self.at(start) != Some(b'_') {
             return Ok(None);
         }
@@ -681,17 +681,17 @@ impl<'a> Parser<'a> {
         self.pos = self.bytes.len();
         let leaf = self.make(
             Kind::Identifier,
-            Some(decode(variable)),
+            Some(Text::Bytes(variable)),
             variable_start,
-            Vec::new(),
+            [],
         )?;
         let name = self.make(Kind::NestedName, None, start + 1, [class, leaf])?;
         Ok(Some(self.make(Kind::Data, None, start, [name])?))
     }
 
     /// Parse a `<marker>`-separated name, as used by the virtual table form.
-    fn parse_dotted_name(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
-        let mut components: Vec<NodeRef<'a>> = Vec::new();
+    fn parse_dotted_name(&mut self, start: usize) -> Result<NodeId, ParseError> {
+        let mut components = List::new();
         loop {
             if self.peek() == Some(b'_') {
                 self.pos += 1;
@@ -702,7 +702,7 @@ impl<'a> Parser<'a> {
                 Some(byte) if byte.is_ascii_digit() => self.parse_class_name()?,
                 _ => self.parse_raw_name()?,
             };
-            components.push(component);
+            self.graph.append(&mut components, component);
             if self.pos == self.bytes.len() {
                 break;
             }
@@ -714,7 +714,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse a run of literal name bytes.
-    fn parse_raw_name(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_raw_name(&mut self) -> Result<NodeId, ParseError> {
         let start = self.pos;
         while let Some(byte) = self.peek() {
             if MARKERS.contains(&byte) || byte == b'_' && self.at(self.pos + 1) == Some(b'_') {
@@ -726,7 +726,7 @@ impl<'a> Parser<'a> {
             return Err(self.error(ParseErrorKind::Invalid));
         }
         let text = &self.bytes[start..self.pos];
-        let ident = self.make(Kind::Identifier, Some(decode(text)), start, Vec::new())?;
+        let ident = self.make(Kind::Identifier, Some(Text::Bytes(text)), start, [])?;
         self.make(Kind::UnqualifiedName, None, start, [ident])
     }
 
@@ -734,7 +734,7 @@ impl<'a> Parser<'a> {
 
     /// Parse an ARM or EDG special name, or return `None` when `start` does
     /// not begin one.
-    fn parse_cfront_special(&mut self, start: usize) -> Result<Option<NodeRef<'a>>, ParseError> {
+    fn parse_cfront_special(&mut self, start: usize) -> Result<Option<NodeId>, ParseError> {
         if self.starts_at(start, b"__ct__") || self.starts_at(start, b"__dt__") {
             let destructor = self.at(start + 2) == Some(b'd');
             self.pos = start + 6;
@@ -765,11 +765,12 @@ impl<'a> Parser<'a> {
     ///
     /// Components are length-prefixed class names in innermost-first order, so
     /// `__vtbl__3foo__3bar` is the table of `bar::foo`.
-    fn parse_cfront_vtable(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_cfront_vtable(&mut self, start: usize) -> Result<NodeId, ParseError> {
         self.pos = start + 8;
-        let mut components = Vec::new();
+        let mut components = List::new();
         loop {
-            components.push(self.parse_class_name()?);
+            let component = self.parse_class_name()?;
+            self.graph.prepend(&mut components, component);
             if self.pos == self.bytes.len() {
                 break;
             }
@@ -778,7 +779,6 @@ impl<'a> Parser<'a> {
             }
             self.pos += 2;
         }
-        components.reverse();
         let name = self.nest(start, components)?;
         self.make(Kind::VTable, None, start, [name])
     }
@@ -794,7 +794,7 @@ impl<'a> Parser<'a> {
         &mut self,
         start: usize,
         wrapper: &'static str,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    ) -> Result<NodeId, ParseError> {
         let payload = start + 7;
         if payload >= self.bytes.len() {
             return Err(self.error(ParseErrorKind::UnexpectedEnd));
@@ -808,7 +808,7 @@ impl<'a> Parser<'a> {
         };
         self.make(
             Kind::LegacySpecial,
-            Some(Cow::Borrowed(wrapper)),
+            Some(Text::Plain(wrapper)),
             start,
             [shape],
         )
@@ -820,10 +820,7 @@ impl<'a> Parser<'a> {
     /// arguments always run to the end of the symbol. `name` is the template
     /// base: a qualified name, a template-id, a length-prefixed class name or
     /// a plain name.
-    fn parse_parameterized_type(
-        &mut self,
-        start: usize,
-    ) -> Result<Option<NodeRef<'a>>, ParseError> {
+    fn parse_parameterized_type(&mut self, start: usize) -> Result<Option<NodeId>, ParseError> {
         let markers: &[&str] = match self.dialect {
             Dialect::Arm => &CFRONT_TEMPLATE_MARKERS[..1],
             // HP aCC reads the `X` template spec instead, and the reference
@@ -854,10 +851,11 @@ impl<'a> Parser<'a> {
             return Err(self.error(ParseErrorKind::Invalid));
         }
         self.expect(b'_')?;
-        let mut arguments = Vec::new();
+        let mut arguments = List::new();
         while self.pos < self.bytes.len() {
             let before = self.pos;
-            arguments.push(self.parse_type()?);
+            let item = self.parse_type()?;
+            self.graph.append(&mut arguments, item);
             if self.pos == before {
                 return Err(self.error(ParseErrorKind::Invalid));
             }
@@ -873,11 +871,7 @@ impl<'a> Parser<'a> {
     ///
     /// The spec belongs to the name, so the name part is decoded as one name
     /// production (`3baz__XSP5` is `baz<5>`) before the arguments are attached.
-    fn parse_hp_template_name(
-        &mut self,
-        start: usize,
-        split: usize,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_hp_template_name(&mut self, start: usize, split: usize) -> Result<NodeId, ParseError> {
         let base = self.parse_encoded_name(start, split)?;
         self.pos = split + 2;
         let arguments = self.parse_hp_template_args()?;
@@ -890,19 +884,26 @@ impl<'a> Parser<'a> {
     /// argument, so it runs to the end of the symbol, to the `_` that
     /// separates it from a following `F`-marked argument list, or to a byte
     /// the caller continues with. A terminating `_` is consumed.
-    fn parse_hp_template_args(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_hp_template_args(&mut self) -> Result<NodeId, ParseError> {
         self.expect(b'X')?;
         let args_start = self.pos;
-        let mut arguments = Vec::new();
+        let mut arguments = List::new();
         loop {
             self.tick()?;
             match self.peek() {
                 Some(b'T') => {
                     self.pos += 1;
-                    arguments.push(self.parse_type()?);
+                    let item = self.parse_type()?;
+                    self.graph.append(&mut arguments, item);
                 }
-                Some(b'S' | b'U') => arguments.push(self.parse_hp_integral_value()?),
-                Some(b'A') => arguments.push(self.parse_hp_literal()?),
+                Some(b'S' | b'U') => {
+                    let item = self.parse_hp_integral_value()?;
+                    self.graph.append(&mut arguments, item);
+                }
+                Some(b'A') => {
+                    let item = self.parse_hp_literal()?;
+                    self.graph.append(&mut arguments, item);
+                }
                 _ => break,
             }
         }
@@ -919,23 +920,17 @@ impl<'a> Parser<'a> {
     /// `U`. `P` prefixes a non-negative value, `N` a negated one and `M` is the
     /// special spelling of `-2147483648`, which prints without the `U` suffix.
     /// The digits are copied verbatim, as the reference demangler copies them.
-    fn parse_hp_integral_value(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_hp_integral_value(&mut self) -> Result<NodeId, ParseError> {
         let start = self.pos;
         let unsigned = self.peek() == Some(b'U');
         self.pos += 1;
-        let mut text = String::new();
-        let mut suffix_unsigned = unsigned;
-        match self.peek() {
+        let (sign, digits, suffix) = match self.peek() {
             Some(b'M') => {
                 self.pos += 1;
-                text.push_str("-2147483648");
-                suffix_unsigned = false;
+                ("-", &b"2147483648"[..], "")
             }
             Some(sign @ (b'P' | b'N')) => {
                 self.pos += 1;
-                if sign == b'N' {
-                    text.push('-');
-                }
                 let digits_start = self.pos;
                 while self.peek().is_some_and(|byte| byte.is_ascii_digit()) {
                     self.pos += 1;
@@ -943,14 +938,17 @@ impl<'a> Parser<'a> {
                 if self.pos == digits_start {
                     return Err(self.error(ParseErrorKind::Invalid));
                 }
-                text.push_str(&decode(&self.bytes[digits_start..self.pos]));
+                (
+                    if sign == b'N' { "-" } else { "" },
+                    &self.bytes[digits_start..self.pos],
+                    if unsigned { "U" } else { "" },
+                )
             }
             _ => return Err(self.error(ParseErrorKind::Invalid)),
-        }
-        if suffix_unsigned {
-            text.push('U');
-        }
-        self.make(Kind::Literal, Some(Cow::Owned(text)), start, Vec::new())
+        };
+        let digits = decode(digits);
+        let text = Text::Join([sign, &digits, suffix, ""]);
+        self.make(Kind::Literal, Some(text), start, [])
     }
 
     /// `A<count><payload>`: an HP aCC named-literal template argument.
@@ -959,7 +957,7 @@ impl<'a> Parser<'a> {
     /// followed by the payload demangled as a legacy symbol when it is one, and
     /// by the payload verbatim when it is not. The reference demangler makes the
     /// same choice.
-    fn parse_hp_literal(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_hp_literal(&mut self) -> Result<NodeId, ParseError> {
         let start = self.pos;
         self.expect(b'A')?;
         let length = self.parse_count()?;
@@ -974,11 +972,10 @@ impl<'a> Parser<'a> {
             return Err(self.error(ParseErrorKind::Invalid));
         };
         self.pos = payload_end;
-        let text = self.hp_literal_text(payload)?;
-        self.make(Kind::Literal, Some(text), start, Vec::new())
+        self.make_hp_literal(payload, start)
     }
 
-    /// The text of an `A` literal argument: `&` and the payload.
+    /// The node of an `A` literal argument, whose text is `&` and the payload.
     ///
     /// A payload that parses as a legacy symbol is rendered at parse time. The
     /// nested parse is one more nesting level of this parse and shares its
@@ -986,9 +983,9 @@ impl<'a> Parser<'a> {
     /// expansion visit and byte budgets, so nested literals cannot escape the
     /// limits the caller configured. A budget failure rejects the whole
     /// symbol; a payload that is not a symbol prints verbatim.
-    fn hp_literal_text(&mut self, payload: &'a [u8]) -> Result<Cow<'a, str>, ParseError> {
+    fn make_hp_literal(&mut self, payload: &'a [u8], start: usize) -> Result<NodeId, ParseError> {
         self.enter()?;
-        let mut nested = Parser::new(payload, self.dialect, self.limits);
+        let mut nested = Parser::new(payload, self.dialect, self.limits, None);
         nested.depth = self.depth;
         nested.work = self.work;
         nested.work_limit = self.work_limit;
@@ -1003,12 +1000,21 @@ impl<'a> Parser<'a> {
         self.leave();
         match parsed {
             Ok(root) => {
-                let ast = Ast::from_root_legacy(root, self.dialect);
+                let ast = Ast::from_graph(self.dialect, nested.graph, root);
                 self.charge_expansion(&ast)?;
-                Ok(Cow::Owned(alloc::format!("&{ast}")))
+                self.make(
+                    Kind::Literal,
+                    Some(Text::Format(format_args!("&{ast}"))),
+                    start,
+                    [],
+                )
             }
             Err(error) if is_fatal(error.kind()) => Err(self.error(error.kind())),
-            Err(_) => Ok(Cow::Owned(alloc::format!("&{}", decode(payload)))),
+            Err(_) => {
+                let payload = decode(payload);
+                let text = Text::Join(["&", &payload, "", ""]);
+                self.make(Kind::Literal, Some(text), start, [])
+            }
         }
     }
 
@@ -1048,7 +1054,7 @@ impl<'a> Parser<'a> {
     /// Used for the template base before a parameterized-type marker, for the
     /// template base of an HP aCC template spec and for a `__sti__`/`__std__`
     /// payload that carries no `__` separator.
-    fn parse_encoded_name(&mut self, start: usize, end: usize) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_encoded_name(&mut self, start: usize, end: usize) -> Result<NodeId, ParseError> {
         self.pos = start;
         let base = match self.peek() {
             Some(b'Q') => self.parse_qualified_name()?,
@@ -1067,11 +1073,7 @@ impl<'a> Parser<'a> {
     // -- names -------------------------------------------------------------
 
     /// Parse the name part of a `__`-separated legacy name.
-    fn parse_name_part(
-        &mut self,
-        start: usize,
-        end: usize,
-    ) -> Result<Option<NodeRef<'a>>, ParseError> {
+    fn parse_name_part(&mut self, start: usize, end: usize) -> Result<Option<NodeId>, ParseError> {
         if end <= start {
             return Ok(None);
         }
@@ -1081,12 +1083,7 @@ impl<'a> Parser<'a> {
         }
         if let Some(spelling) = operator_spelling_from_name(text) {
             self.pos = end;
-            let operator = self.make(
-                Kind::OperatorName,
-                Some(Cow::Borrowed(spelling)),
-                start,
-                Vec::new(),
-            )?;
+            let operator = self.make(Kind::OperatorName, Some(Text::Plain(spelling)), start, [])?;
             return Ok(Some(self.make(
                 Kind::UnqualifiedName,
                 None,
@@ -1102,7 +1099,7 @@ impl<'a> Parser<'a> {
             }
             let operator = self.make(
                 Kind::OperatorName,
-                Some(Cow::Borrowed("operator")),
+                Some(Text::Plain("operator")),
                 start,
                 [target],
             )?;
@@ -1114,7 +1111,7 @@ impl<'a> Parser<'a> {
             )?));
         }
         self.pos = end;
-        let ident = self.make(Kind::Identifier, Some(decode(text)), start, Vec::new())?;
+        let ident = self.make(Kind::Identifier, Some(Text::Bytes(text)), start, [])?;
         Ok(Some(self.make(
             Kind::UnqualifiedName,
             None,
@@ -1127,10 +1124,10 @@ impl<'a> Parser<'a> {
     fn parse_entity(
         &mut self,
         start: usize,
-        name_part: Option<NodeRef<'a>>,
+        name_part: Option<NodeId>,
         constructor: bool,
         destructor: bool,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    ) -> Result<NodeId, ParseError> {
         self.enter()?;
         let result = self.parse_entity_inner(start, name_part, constructor, destructor);
         self.leave();
@@ -1140,49 +1137,21 @@ impl<'a> Parser<'a> {
     fn parse_entity_inner(
         &mut self,
         start: usize,
-        name_part: Option<NodeRef<'a>>,
+        name_part: Option<NodeId>,
         constructor: bool,
         destructor: bool,
-    ) -> Result<NodeRef<'a>, ParseError> {
-        let mut static_function = false;
-        let mut qualifiers: Vec<&'static str> = Vec::new();
-        let mut component = None;
-        let mut component_start = None;
-        loop {
-            match self.peek() {
-                Some(b'S') => {
-                    self.pos += 1;
-                    static_function = true;
-                }
-                Some(b'C') => {
-                    self.pos += 1;
-                    qualifiers.push("const");
-                }
-                Some(b'V') => {
-                    self.pos += 1;
-                    qualifiers.push("volatile");
-                }
-                Some(b'u') => {
-                    self.pos += 1;
-                    qualifiers.push("__restrict");
-                }
-                Some(b'K' | b'H' | b'B') => {
-                    return Err(self.error(ParseErrorKind::Unsupported));
-                }
-                Some(byte @ (b'Q' | b't' | b'0'..=b'9')) => {
-                    component_start = Some(byte);
-                    component = Some(match byte {
-                        b'Q' => self.parse_qualified_name()?,
-                        b't' => self.parse_template()?,
-                        _ => self.parse_class_name()?,
-                    });
-                    break;
-                }
-                Some(b'_') => return Err(self.error(ParseErrorKind::Invalid)),
-                _ => break,
-            }
-        }
-        if let Some(component) = &component {
+    ) -> Result<NodeId, ParseError> {
+        let modifiers = Modifiers(self.eat_codes(b"SCVu"));
+        let component_start = self.peek();
+        let component = match component_start {
+            Some(b'K' | b'H' | b'B') => return Err(self.error(ParseErrorKind::Unsupported)),
+            Some(b'_') => return Err(self.error(ParseErrorKind::Invalid)),
+            Some(b'Q') => Some(self.parse_qualified_name()?),
+            Some(b't') => Some(self.parse_template()?),
+            Some(b'0'..=b'9') => Some(self.parse_class_name()?),
+            _ => None,
+        };
+        if let Some(component) = component {
             self.remember(component);
         }
         // ARM and EDG encode the argument list with `F`, but a template
@@ -1200,7 +1169,7 @@ impl<'a> Parser<'a> {
             if self.is_cfront() {
                 // ARM and EDG number argument back-references from one and
                 // only count the types encoded after the `F` marker.
-                self.types.clear();
+                self.graph.backrefs().clear();
             }
         } else if self.is_cfront() && !implicit_args {
             // Without an argument list the symbol names a data object.
@@ -1208,8 +1177,7 @@ impl<'a> Parser<'a> {
                 self.skip_hp_alternate_entry();
             }
             let name = self.combine_name(start, component, name_part, constructor, destructor)?;
-            let text = modifier_text(static_function, &qualifiers);
-            return self.make(Kind::Data, text, start, [name]);
+            return self.make(Kind::Data, modifiers.text(), start, [name]);
         }
         let parameters = self.parse_args()?;
         if has_args && self.dialect == Dialect::Edg && self.peek() == Some(b'_') {
@@ -1225,8 +1193,7 @@ impl<'a> Parser<'a> {
             self.skip_hp_alternate_entry();
         }
         let name = self.combine_name(start, component, name_part, constructor, destructor)?;
-        let text = modifier_text(static_function, &qualifiers);
-        self.make(Kind::Function, text, start, [name, parameters])
+        self.make(Kind::Function, modifiers.text(), start, [name, parameters])
     }
 
     /// Combine the qualified prefix, the spelled name and a constructor or
@@ -1234,22 +1201,17 @@ impl<'a> Parser<'a> {
     fn combine_name(
         &mut self,
         start: usize,
-        component: Option<NodeRef<'a>>,
-        name_part: Option<NodeRef<'a>>,
+        component: Option<NodeId>,
+        name_part: Option<NodeId>,
         constructor: bool,
         destructor: bool,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    ) -> Result<NodeId, ParseError> {
         if constructor || destructor {
             let Some(class) = component else {
                 return Err(self.error(ParseErrorKind::Unsupported));
             };
             let code = if destructor { "D1" } else { "C1" };
-            let leaf = self.make(
-                Kind::CtorDtorName,
-                Some(Cow::Borrowed(code)),
-                start,
-                Vec::new(),
-            )?;
+            let leaf = self.make(Kind::CtorDtorName, Some(Text::Plain(code)), start, [])?;
             let leaf = self.make(Kind::UnqualifiedName, None, start, [leaf])?;
             return self.make(Kind::NestedName, None, start, [class, leaf]);
         }
@@ -1261,23 +1223,18 @@ impl<'a> Parser<'a> {
     }
 
     /// Fold name components into a left-nested qualified name.
-    fn nest(
-        &mut self,
-        start: usize,
-        components: Vec<NodeRef<'a>>,
-    ) -> Result<NodeRef<'a>, ParseError> {
-        let mut components = components.into_iter();
-        let Some(mut name) = components.next() else {
+    fn nest(&mut self, start: usize, mut components: List) -> Result<NodeId, ParseError> {
+        let Some(mut name) = self.graph.pop_first(&mut components) else {
             return Err(self.error(ParseErrorKind::UnexpectedEnd));
         };
-        for component in components {
+        while let Some(component) = self.graph.pop_first(&mut components) {
             name = self.make(Kind::NestedName, None, start, [name, component])?;
         }
         Ok(name)
     }
 
     /// Parse a `<length><characters>` source name.
-    fn parse_class_name(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_class_name(&mut self) -> Result<NodeId, ParseError> {
         let start = self.pos;
         let length = self.parse_count()?;
         if length == 0 {
@@ -1291,7 +1248,7 @@ impl<'a> Parser<'a> {
             return Err(self.error(ParseErrorKind::Invalid));
         };
         self.pos = text_end;
-        let ident = self.make(Kind::Identifier, Some(decode(text)), text_start, Vec::new())?;
+        let ident = self.make(Kind::Identifier, Some(Text::Bytes(text)), text_start, [])?;
         let name = self.make(Kind::UnqualifiedName, None, start, [ident])?;
         if self.is_hp() && self.peek() == Some(b'X') {
             // An HP aCC template spec may follow any length-prefixed class
@@ -1303,7 +1260,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse a `Q<n>_` qualified name.
-    fn parse_qualified_name(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_qualified_name(&mut self) -> Result<NodeId, ParseError> {
         let start = self.pos;
         self.expect(b'Q')?;
         let count = match self.peek() {
@@ -1322,7 +1279,7 @@ impl<'a> Parser<'a> {
             }
             _ => return Err(self.error(ParseErrorKind::Invalid)),
         };
-        let mut components = Vec::new();
+        let mut components = List::new();
         for _ in 0..count {
             if self.peek() == Some(b'_') {
                 self.pos += 1;
@@ -1331,13 +1288,13 @@ impl<'a> Parser<'a> {
                 Some(b't') => self.parse_template()?,
                 _ => self.parse_type()?,
             };
-            components.push(component);
+            self.graph.append(&mut components, component);
         }
         self.nest(start, components)
     }
 
     /// Parse a `t<length><name><count><argument>*` template-id.
-    fn parse_template(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_template(&mut self) -> Result<NodeId, ParseError> {
         let start = self.pos;
         self.expect(b't')?;
         if self.peek() == Some(b'z') {
@@ -1356,16 +1313,17 @@ impl<'a> Parser<'a> {
             return Err(self.error(ParseErrorKind::Invalid));
         };
         self.pos = text_end;
-        let ident = self.make(Kind::Identifier, Some(decode(text)), text_start, Vec::new())?;
+        let ident = self.make(Kind::Identifier, Some(Text::Bytes(text)), text_start, [])?;
         let base = self.make(Kind::UnqualifiedName, None, start, [ident])?;
         let arguments_start = self.pos;
         let count = self.parse_get_count()?;
-        let mut arguments = Vec::new();
+        let mut arguments = List::new();
         for _ in 0..count {
             match self.peek() {
                 Some(b'Z') => {
                     self.pos += 1;
-                    arguments.push(self.parse_type()?);
+                    let item = self.parse_type()?;
+                    self.graph.append(&mut arguments, item);
                 }
                 Some(b'z') => return Err(self.error(ParseErrorKind::Unsupported)),
                 _ => {
@@ -1373,8 +1331,8 @@ impl<'a> Parser<'a> {
                     let ty = self.parse_type()?;
                     let value = self.parse_integral_value()?;
                     let literal =
-                        self.make(Kind::Literal, Some(Cow::Owned(value)), element_start, [ty])?;
-                    arguments.push(literal);
+                        self.make(Kind::Literal, Some(Text::Bytes(value)), element_start, [ty])?;
+                    self.graph.append(&mut arguments, literal);
                 }
             }
         }
@@ -1383,7 +1341,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse the value of an integral template argument.
-    fn parse_integral_value(&mut self) -> Result<String, ParseError> {
+    fn parse_integral_value(&mut self) -> Result<&'a [u8], ParseError> {
         let start = self.pos;
         if self.peek() == Some(b'-') {
             self.pos += 1;
@@ -1395,12 +1353,12 @@ impl<'a> Parser<'a> {
         if self.pos == digits_start {
             return Err(self.error(ParseErrorKind::Invalid));
         }
-        Ok(decode(&self.bytes[start..self.pos]).into_owned())
+        Ok(&self.bytes[start..self.pos])
     }
 
     // -- types -------------------------------------------------------------
 
-    fn parse_type(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_type(&mut self) -> Result<NodeId, ParseError> {
         self.enter()?;
         let result = self.parse_type_inner();
         self.leave();
@@ -1412,7 +1370,7 @@ impl<'a> Parser<'a> {
     /// GNU v2 spells a function type as `F<arguments>[_<return type>]`. The
     /// historical demangler accepts a missing suffix and prints `void`; when
     /// the suffix is present but empty (a trailing `_`) it also prints `void`.
-    fn parse_function_return_type(&mut self) -> Result<Option<NodeRef<'a>>, ParseError> {
+    fn parse_function_return_type(&mut self) -> Result<Option<NodeId>, ParseError> {
         if self.eat(b'_') {
             self.parse_return_type()
         } else {
@@ -1421,7 +1379,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse a return type after the `_` separator has been consumed.
-    fn parse_return_type(&mut self) -> Result<Option<NodeRef<'a>>, ParseError> {
+    fn parse_return_type(&mut self) -> Result<Option<NodeId>, ParseError> {
         self.tick()?;
         if self.pos == self.bytes.len() || self.peek() == Some(b'_') {
             return Ok(None);
@@ -1429,11 +1387,7 @@ impl<'a> Parser<'a> {
         self.parse_type().map(Some)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one match arm per grammar production"
-    )]
-    fn parse_type_inner(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_type_inner(&mut self) -> Result<NodeId, ParseError> {
         let start = self.pos;
         match self.peek() {
             None => Err(self.error(ParseErrorKind::UnexpectedEnd)),
@@ -1457,7 +1411,7 @@ impl<'a> Parser<'a> {
                 let dimension = if self.peek() == Some(b'_') {
                     None
                 } else {
-                    Some(Cow::Owned(self.parse_integral_value()?))
+                    Some(Text::Bytes(self.parse_integral_value()?))
                 };
                 self.expect(b'_')?;
                 let inner = self.parse_type()?;
@@ -1470,9 +1424,9 @@ impl<'a> Parser<'a> {
                 self.forgetting -= 1;
                 let parameters = parameters?;
                 let return_type = self.parse_function_return_type()?;
-                let mut children = alloc::vec![parameters];
+                let mut children = self.graph.list([parameters]);
                 if let Some(return_type) = return_type {
-                    children.push(return_type);
+                    self.graph.append(&mut children, return_type);
                 }
                 self.make(Kind::FunctionType, None, start, children)
             }
@@ -1484,16 +1438,7 @@ impl<'a> Parser<'a> {
                     Some(byte) if byte.is_ascii_digit() => self.parse_class_name()?,
                     _ => return Err(self.error(ParseErrorKind::Unsupported)),
                 };
-                let mut qualifiers: Vec<&'static str> = Vec::new();
-                loop {
-                    match self.peek() {
-                        Some(b'C') => qualifiers.push("const"),
-                        Some(b'V') => qualifiers.push("volatile"),
-                        Some(b'u') => qualifiers.push("__restrict"),
-                        _ => break,
-                    }
-                    self.pos += 1;
-                }
+                let qualifiers = Qualifiers(self.eat_codes(b"CVu"));
                 let function_start = self.pos;
                 self.expect(b'F')?;
                 self.forgetting += 1;
@@ -1502,11 +1447,11 @@ impl<'a> Parser<'a> {
                 let parameters = parameters?;
                 self.expect(b'_')?;
                 let return_type = self.parse_return_type()?;
-                let mut children = alloc::vec![parameters];
+                let mut children = self.graph.list([parameters]);
                 if let Some(return_type) = return_type {
-                    children.push(return_type);
+                    self.graph.append(&mut children, return_type);
                 }
-                let text = qualifier_text(&qualifiers);
+                let text = qualifiers.text();
                 let function = self.make(Kind::FunctionType, text, function_start, children)?;
                 self.make(Kind::MemberPointerType, None, start, [class, function])
             }
@@ -1522,7 +1467,7 @@ impl<'a> Parser<'a> {
                 let inner = self.parse_type()?;
                 self.make(
                     Kind::QualifiedType,
-                    Some(Cow::Borrowed(qualifier)),
+                    Some(Text::Plain(qualifier)),
                     start,
                     [inner],
                 )
@@ -1533,7 +1478,7 @@ impl<'a> Parser<'a> {
                 // valid use of the production.
                 self.pos += 1;
                 let inner = self.parse_type()?;
-                if !is_class_like(&inner) {
+                if !is_class_like(self.graph.node(inner)) {
                     return Err(self.error(ParseErrorKind::Unsupported));
                 }
                 Ok(inner)
@@ -1564,40 +1509,15 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse a builtin type with its qualifiers and sign.
-    fn parse_fund_type(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_fund_type(&mut self) -> Result<NodeId, ParseError> {
         let start = self.pos;
-        let mut qualifiers: Vec<&'static str> = Vec::new();
-        let mut signed = None;
-        let mut complex = false;
-        loop {
-            match self.peek() {
-                Some(b'C') => {
-                    self.pos += 1;
-                    qualifiers.push("const");
-                }
-                Some(b'V') => {
-                    self.pos += 1;
-                    qualifiers.push("volatile");
-                }
-                Some(b'u') => {
-                    self.pos += 1;
-                    qualifiers.push("__restrict");
-                }
-                Some(b'U') => {
-                    self.pos += 1;
-                    signed = Some("unsigned");
-                }
-                Some(b'S') => {
-                    self.pos += 1;
-                    signed = Some("signed");
-                }
-                Some(b'J') => {
-                    self.pos += 1;
-                    complex = true;
-                }
-                _ => break,
-            }
-        }
+        let codes = self.eat_codes(b"CVuUSJ");
+        let qualifiers = Qualifiers(codes);
+        let sign = match codes.iter().rev().find(|code| matches!(code, b'U' | b'S')) {
+            Some(b'U') => "unsigned ",
+            Some(_) => "signed ",
+            None => "",
+        };
         let base = match self.peek() {
             Some(b'v') => "void",
             Some(b'x') => "long long",
@@ -1610,21 +1530,18 @@ impl<'a> Parser<'a> {
             Some(b'r') => "long double",
             Some(b'd') => "double",
             Some(b'f') => "float",
-            Some(b'I') => return self.parse_fixed_width_int(start, &qualifiers),
+            Some(b'I') => return self.parse_fixed_width_int(start, qualifiers),
             _ => return Err(self.error(ParseErrorKind::Unsupported)),
         };
         self.pos += 1;
-        let mut text = String::new();
-        if let Some(signed) = signed {
-            text.push_str(signed);
-            text.push(' ');
-        }
-        if complex {
-            text.push_str("__complex ");
-        }
-        text.push_str(base);
-        let builtin = self.make(Kind::BuiltinType, Some(Cow::Owned(text)), start, Vec::new())?;
-        let Some(text) = qualifier_text(&qualifiers) else {
+        let complex = if codes.contains(&b'J') {
+            "__complex "
+        } else {
+            ""
+        };
+        let text = Text::Join([sign, complex, base, ""]);
+        let builtin = self.make(Kind::BuiltinType, Some(text), start, [])?;
+        let Some(text) = qualifiers.text() else {
             return Ok(builtin);
         };
         self.make(Kind::QualifiedType, Some(text), start, [builtin])
@@ -1634,8 +1551,8 @@ impl<'a> Parser<'a> {
     fn parse_fixed_width_int(
         &mut self,
         start: usize,
-        qualifiers: &[&'static str],
-    ) -> Result<NodeRef<'a>, ParseError> {
+        qualifiers: Qualifiers<'_>,
+    ) -> Result<NodeId, ParseError> {
         self.expect(b'I')?;
         let digits_start = self.pos;
         while self.peek().is_some_and(|byte| byte.is_ascii_hexdigit()) {
@@ -1648,9 +1565,13 @@ impl<'a> Parser<'a> {
         let bits = u32::from_str_radix(digits.as_ref(), 16)
             .map_err(|_| self.error(ParseErrorKind::Invalid))?;
         self.expect(b'_')?;
-        let text = alloc::format!("int{bits}_t");
-        let builtin = self.make(Kind::BuiltinType, Some(Cow::Owned(text)), start, Vec::new())?;
-        let Some(text) = qualifier_text(qualifiers) else {
+        let builtin = self.make(
+            Kind::BuiltinType,
+            Some(Text::Format(format_args!("int{bits}_t"))),
+            start,
+            [],
+        )?;
+        let Some(text) = qualifiers.text() else {
             return Ok(builtin);
         };
         self.make(Kind::QualifiedType, Some(text), start, [builtin])
@@ -1661,23 +1582,25 @@ impl<'a> Parser<'a> {
     /// This is the type-position form. ARM and EDG keep it zero-based even
     /// though their argument-position references are one-based, which is what
     /// the reference demangler does.
-    fn parse_backref(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_backref(&mut self) -> Result<NodeId, ParseError> {
         self.expect(b'T')?;
         let index = self.parse_get_count()?;
-        self.types
+        self.graph
+            .backrefs()
             .get(index)
-            .cloned()
+            .copied()
             .ok_or_else(|| self.error(ParseErrorKind::Invalid))
     }
 
     /// Parse a `T<n>` back-reference in argument position.
-    fn parse_arg_backref(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_arg_backref(&mut self) -> Result<NodeId, ParseError> {
         self.expect(b'T')?;
         let count = self.parse_get_count()?;
         let index = self.backref_offset(count)?;
-        self.types
+        self.graph
+            .backrefs()
             .get(index)
-            .cloned()
+            .copied()
             .ok_or_else(|| self.error(ParseErrorKind::Invalid))
     }
 
@@ -1696,52 +1619,52 @@ impl<'a> Parser<'a> {
 
     // -- parameter lists ---------------------------------------------------
 
-    fn parse_args(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_args(&mut self) -> Result<NodeId, ParseError> {
         self.enter()?;
         let result = self.parse_args_inner();
         self.leave();
         result
     }
 
-    fn parse_args_inner(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_args_inner(&mut self) -> Result<NodeId, ParseError> {
         let start = self.pos;
-        let mut parameters = Vec::new();
+        let mut parameters = List::new();
         loop {
             match self.peek() {
                 None | Some(b'_') => break,
                 Some(b'e') => {
                     self.pos += 1;
-                    let ellipsis = self.make(
-                        Kind::BuiltinType,
-                        Some(Cow::Borrowed("...")),
-                        start,
-                        Vec::new(),
-                    )?;
-                    parameters.push(self.make_parameter(ellipsis)?);
+                    let ellipsis =
+                        self.make(Kind::BuiltinType, Some(Text::Plain("...")), start, [])?;
+                    let item = self.make_parameter(ellipsis)?;
+                    self.graph.append(&mut parameters, item);
                     break;
                 }
                 Some(b'T') => {
                     let ty = self.parse_arg_backref()?;
-                    self.remember(&ty);
-                    parameters.push(self.make_parameter(ty)?);
+                    self.remember(ty);
+                    let item = self.make_parameter(ty)?;
+                    self.graph.append(&mut parameters, item);
                 }
                 Some(b'N') => {
                     self.pos += 1;
                     let repeats = self.parse_get_count()?;
                     let index = self.parse_get_count()?;
                     let index = self.backref_offset(index)?;
-                    let Some(ty) = self.types.get(index).cloned() else {
+                    let Some(ty) = self.graph.backrefs().get(index).copied() else {
                         return Err(self.error(ParseErrorKind::Invalid));
                     };
                     for _ in 0..repeats {
-                        self.remember(&ty);
-                        parameters.push(self.make_parameter(Rc::clone(&ty))?);
+                        self.remember(ty);
+                        let item = self.make_parameter(ty)?;
+                        self.graph.append(&mut parameters, item);
                     }
                 }
                 Some(_) => {
                     let ty = self.parse_type()?;
-                    self.remember(&ty);
-                    parameters.push(self.make_parameter(ty)?);
+                    self.remember(ty);
+                    let item = self.make_parameter(ty)?;
+                    self.graph.append(&mut parameters, item);
                 }
             }
         }
@@ -1813,26 +1736,23 @@ const fn is_fatal(kind: ParseErrorKind) -> bool {
 ///
 /// A run of `_` bytes contributes its last pair, so `foo___bar` splits at the
 /// second and third underscore. The signature must be non-empty.
-fn split_positions(bytes: &[u8], base: usize) -> Vec<usize> {
-    let mut out = Vec::new();
+fn split_positions(bytes: &[u8], base: usize) -> impl Iterator<Item = usize> {
     let mut index = 0;
-    while index + 1 < bytes.len() {
-        if bytes[index] != b'_' || bytes[index + 1] != b'_' {
-            index += 1;
-            continue;
+    core::iter::from_fn(move || {
+        while index + 1 < bytes.len() {
+            if bytes[index] != b'_' || bytes[index + 1] != b'_' {
+                index += 1;
+                continue;
+            }
+            while index < bytes.len() && bytes[index] == b'_' {
+                index += 1;
+            }
+            if index < bytes.len() {
+                return Some(base + index - 2);
+            }
         }
-        let run_start = index;
-        let mut run_end = index;
-        while run_end < bytes.len() && bytes[run_end] == b'_' {
-            run_end += 1;
-        }
-        let split = run_start + (run_end - run_start - 2);
-        if split + 2 < bytes.len() {
-            out.push(base + split);
-        }
-        index = run_end;
-    }
-    out
+        None
+    })
 }
 
 /// The operator spelling for a legacy operator code, including the
@@ -1950,34 +1870,64 @@ fn has_blank(text: &[u8]) -> bool {
         .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
 }
 
-/// Join cv-qualifier spellings into a `QualifiedType` text.
-fn qualifier_text(qualifiers: &[&'static str]) -> Option<Cow<'static, str>> {
-    let mut text = String::new();
-    for qualifier in qualifiers {
-        if !text.is_empty() {
-            text.push(' ');
-        }
-        text.push_str(qualifier);
+/// The cv-qualifiers in a run of codes, in order.
+#[derive(Clone, Copy)]
+struct Qualifiers<'a>(&'a [u8]);
+
+impl Qualifiers<'_> {
+    /// The text, unless there is no qualifier.
+    fn text(&self) -> Option<Text<'_>> {
+        let any = self
+            .0
+            .iter()
+            .any(|&code| qualifier_spelling(code).is_some());
+        any.then_some(Text::Show(self))
     }
-    (!text.is_empty()).then_some(Cow::Owned(text))
 }
 
-/// The encoded function modifiers, as the `Function` node's text.
-fn modifier_text(static_function: bool, qualifiers: &[&'static str]) -> Option<Cow<'static, str>> {
-    if !static_function && qualifiers.is_empty() {
-        return None;
+impl fmt::Display for Qualifiers<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_qualifiers(f, self.0, "")
     }
-    let mut text = String::new();
-    if static_function {
-        text.push_str("static");
+}
+
+/// The encoded modifiers of a function, `static` before its cv-qualifiers.
+struct Modifiers<'a>(&'a [u8]);
+
+impl Modifiers<'_> {
+    /// The text, unless there is no modifier.
+    fn text(&self) -> Option<Text<'_>> {
+        (!self.0.is_empty()).then_some(Text::Show(self))
     }
-    for qualifier in qualifiers {
-        if !text.is_empty() {
-            text.push(' ');
+}
+
+impl fmt::Display for Modifiers<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.0.contains(&b'S') {
+            return write_qualifiers(f, self.0, "");
         }
-        text.push_str(qualifier);
+        f.write_str("static")?;
+        write_qualifiers(f, self.0, " ")
     }
-    Some(Cow::Owned(text))
+}
+
+/// Write the cv-qualifiers of `codes`, the first one after `separator`.
+fn write_qualifiers(out: &mut impl Write, codes: &[u8], mut separator: &str) -> fmt::Result {
+    for qualifier in codes.iter().filter_map(|&code| qualifier_spelling(code)) {
+        out.write_str(separator)?;
+        out.write_str(qualifier)?;
+        separator = " ";
+    }
+    Ok(())
+}
+
+const fn qualifier_spelling(code: u8) -> Option<&'static str> {
+    match code {
+        b'C' => Some("const"),
+        b'V' => Some("volatile"),
+        b'u' => Some("__restrict"),
+        _ => None,
+    }
 }
 
 // -- printer ---------------------------------------------------------------
@@ -1985,7 +1935,7 @@ fn modifier_text(static_function: bool, qualifiers: &[&'static str]) -> Option<C
 /// Render a parsed GNU v2 symbol into `out`.
 pub fn print<W: Write + ?Sized>(ast: &Ast<'_>, out: &mut W) -> fmt::Result {
     let mut printer = Printer::new();
-    printer.symbol(&ast.root())?;
+    printer.symbol(ast.root())?;
     out.write_str(printer.buf.as_str())
 }
 
@@ -1996,7 +1946,7 @@ pub fn stats<W: Write + ?Sized>(
     out: &mut W,
 ) -> Result<(usize, u32, usize), fmt::Error> {
     let mut printer = Printer::new();
-    printer.symbol(&ast.root())?;
+    printer.symbol(ast.root())?;
     let (visits, depth, bytes) = (
         printer.buf.visits(),
         printer.buf.max_depth(),
@@ -2039,33 +1989,33 @@ impl Printer {
         self.buf.last_char()
     }
 
-    fn text<'n>(node: &'n NodeRef<'_>) -> Result<&'n str, fmt::Error> {
+    fn text(node: NodeRef<'_>) -> Result<&str, fmt::Error> {
         node.text().ok_or(fmt::Error)
     }
 
     // -- shapes ------------------------------------------------------------
 
-    fn symbol(&mut self, root: &NodeRef<'_>) -> fmt::Result {
+    fn symbol(&mut self, root: NodeRef<'_>) -> fmt::Result {
         if root.kind() != Kind::Encoding {
             return Err(fmt::Error);
         }
-        self.shape(&required(root, 0)?)
+        self.shape(required(root, 0)?)
     }
 
-    fn shape(&mut self, node: &NodeRef<'_>) -> fmt::Result {
+    fn shape(&mut self, node: NodeRef<'_>) -> fmt::Result {
         self.enter()?;
         let result = self.shape_inner(node);
         self.leave();
         result
     }
 
-    fn shape_inner(&mut self, node: &NodeRef<'_>) -> fmt::Result {
+    fn shape_inner(&mut self, node: NodeRef<'_>) -> fmt::Result {
         match node.kind() {
-            Kind::Encoding => self.shape(&required(node, 0)?),
+            Kind::Encoding => self.shape(required(node, 0)?),
             Kind::Function => {
-                self.name(&required(node, 0)?)?;
+                self.name(required(node, 0)?)?;
                 self.write_char('(')?;
-                self.parameters(&required(node, 1)?)?;
+                self.parameters(required(node, 1)?)?;
                 self.write_char(')')?;
                 if let Some(modifiers) = node.text() {
                     self.write_char(' ')?;
@@ -2074,7 +2024,7 @@ impl Printer {
                 Ok(())
             }
             Kind::Data => {
-                self.name(&required(node, 0)?)?;
+                self.name(required(node, 0)?)?;
                 if let Some(modifiers) = node.text() {
                     self.write_char(' ')?;
                     self.write(modifiers)?;
@@ -2082,11 +2032,11 @@ impl Printer {
                 Ok(())
             }
             Kind::VTable => {
-                self.print_type(&required(node, 0)?)?;
+                self.print_type(required(node, 0)?)?;
                 self.write(" virtual table")
             }
             Kind::TypeInfo => {
-                self.print_type(&required(node, 0)?)?;
+                self.print_type(required(node, 0)?)?;
                 if node.text() == Some("function") {
                     self.write(" type_info function")
                 } else {
@@ -2098,19 +2048,19 @@ impl Printer {
                 self.write("virtual function thunk (delta:")?;
                 self.write(delta)?;
                 self.write(") for ")?;
-                self.shape(&required(node, 0)?)
+                self.shape(required(node, 0)?)
             }
             Kind::LegacySpecial => {
                 self.write("global ")?;
                 self.write(Self::text(node)?)?;
                 self.write(" keyed to ")?;
-                self.shape(&required(node, 0)?)
+                self.shape(required(node, 0)?)
             }
             _ => Err(fmt::Error),
         }
     }
 
-    fn parameters(&mut self, list: &NodeRef<'_>) -> fmt::Result {
+    fn parameters(&mut self, list: NodeRef<'_>) -> fmt::Result {
         if list.child_count() == 0 {
             return self.write("void");
         }
@@ -2120,30 +2070,30 @@ impl Printer {
             }
             let ty = match parameter.kind() {
                 Kind::Parameter => required(parameter, 0)?,
-                _ => Rc::clone(parameter),
+                _ => parameter,
             };
-            self.print_type(&ty)?;
+            self.print_type(ty)?;
         }
         Ok(())
     }
 
     // -- names -------------------------------------------------------------
 
-    fn name(&mut self, node: &NodeRef<'_>) -> fmt::Result {
+    fn name(&mut self, node: NodeRef<'_>) -> fmt::Result {
         self.enter()?;
         let result = self.name_inner(node);
         self.leave();
         result
     }
 
-    fn name_inner(&mut self, node: &NodeRef<'_>) -> fmt::Result {
+    fn name_inner(&mut self, node: NodeRef<'_>) -> fmt::Result {
         match node.kind() {
             Kind::Identifier => self.write(Self::text(node)?),
-            Kind::UnqualifiedName => self.name(&required(node, 0)?),
+            Kind::UnqualifiedName => self.name(required(node, 0)?),
             Kind::NestedName => self.nested_name(node),
             Kind::Name => {
-                self.name(&required(node, 0)?)?;
-                self.name(&required(node, 1)?)
+                self.name(required(node, 0)?)?;
+                self.name(required(node, 1)?)
             }
             Kind::TemplateArgs => {
                 self.write_char('<')?;
@@ -2156,7 +2106,7 @@ impl Printer {
                             let value = Self::text(argument)?;
                             let is_bool = argument.child(0).is_some_and(|ty| {
                                 ty.kind() == Kind::BuiltinType
-                                    && Self::text(&ty).is_ok_and(|text| text == "bool")
+                                    && Self::text(ty).is_ok_and(|text| text == "bool")
                             });
                             match (is_bool, value) {
                                 (true, "0") => self.write("false")?,
@@ -2174,7 +2124,7 @@ impl Printer {
                 self.write(spelling)?;
                 if node.child_count() == 1 {
                     self.write_char(' ')?;
-                    self.print_type(&required(node, 0)?)?;
+                    self.print_type(required(node, 0)?)?;
                 }
                 Ok(())
             }
@@ -2183,7 +2133,7 @@ impl Printer {
         }
     }
 
-    fn nested_name(&mut self, node: &NodeRef<'_>) -> fmt::Result {
+    fn nested_name(&mut self, node: NodeRef<'_>) -> fmt::Result {
         let prefix = required(node, 0)?;
         let leaf = required(node, 1)?;
         let ctor_dtor = match leaf.kind() {
@@ -2193,21 +2143,21 @@ impl Printer {
             },
             _ => None,
         };
-        self.name(&prefix)?;
+        self.name(prefix)?;
         self.write("::")?;
         if let Some(inner) = ctor_dtor {
-            if Self::text(&inner)?.starts_with('D') {
+            if Self::text(inner)?.starts_with('D') {
                 self.write_char('~')?;
             }
-            self.name(&leaf_name(&prefix)?)
+            self.name(leaf_name(prefix)?)
         } else {
-            self.name(&leaf)
+            self.name(leaf)
         }
     }
 
     // -- types -------------------------------------------------------------
 
-    fn print_type(&mut self, node: &NodeRef<'_>) -> fmt::Result {
+    fn print_type(&mut self, node: NodeRef<'_>) -> fmt::Result {
         self.type_left(node)?;
         if has_right(node) {
             self.type_right(node)?;
@@ -2215,19 +2165,19 @@ impl Printer {
         Ok(())
     }
 
-    fn type_left(&mut self, node: &NodeRef<'_>) -> fmt::Result {
+    fn type_left(&mut self, node: NodeRef<'_>) -> fmt::Result {
         self.enter()?;
         let result = self.type_left_inner(node);
         self.leave();
         result
     }
 
-    fn type_left_inner(&mut self, node: &NodeRef<'_>) -> fmt::Result {
+    fn type_left_inner(&mut self, node: NodeRef<'_>) -> fmt::Result {
         match node.kind() {
             Kind::BuiltinType => self.write(Self::text(node)?),
             Kind::QualifiedType => {
                 let inner = required(node, 0)?;
-                self.type_left(&inner)?;
+                self.type_left(inner)?;
                 if !matches!(self.last_char(), Some('*' | '&')) {
                     self.write_char(' ')?;
                 }
@@ -2235,8 +2185,8 @@ impl Printer {
             }
             Kind::PointerType | Kind::ReferenceType | Kind::RvalueReferenceType => {
                 let inner = required(node, 0)?;
-                self.type_left(&inner)?;
-                if parenthesised(&inner) {
+                self.type_left(inner)?;
+                if parenthesised(inner) {
                     if !matches!(self.last_char(), Some(' ' | '*' | '&')) {
                         self.write_char(' ')?;
                     }
@@ -2254,10 +2204,10 @@ impl Printer {
                 };
                 self.write(declarator)
             }
-            Kind::ArrayType => self.type_left(&required(node, 0)?),
+            Kind::ArrayType => self.type_left(required(node, 0)?),
             Kind::FunctionType => {
                 match node.child(1) {
-                    Some(return_type) => self.type_left(&return_type)?,
+                    Some(return_type) => self.type_left(return_type)?,
                     // A function type with no encoded return type returns `void`.
                     None => self.write("void ")?,
                 }
@@ -2266,7 +2216,7 @@ impl Printer {
             Kind::MemberPointerType => {
                 let class = required(node, 0)?;
                 let member = required(node, 1)?;
-                self.type_left(&member)?;
+                self.type_left(member)?;
                 if matches!(
                     self.last_char(),
                     Some(ch) if ch.is_alphanumeric() || matches!(ch, '>' | '_' | '$')
@@ -2274,7 +2224,7 @@ impl Printer {
                     self.write_char(' ')?;
                 }
                 self.write_char('(')?;
-                self.name(&class)?;
+                self.name(class)?;
                 self.write("::*")
             }
             Kind::Name | Kind::NestedName | Kind::UnqualifiedName | Kind::Identifier => {
@@ -2284,22 +2234,22 @@ impl Printer {
         }
     }
 
-    fn type_right(&mut self, node: &NodeRef<'_>) -> fmt::Result {
+    fn type_right(&mut self, node: NodeRef<'_>) -> fmt::Result {
         self.enter()?;
         let result = self.type_right_inner(node);
         self.leave();
         result
     }
 
-    fn type_right_inner(&mut self, node: &NodeRef<'_>) -> fmt::Result {
+    fn type_right_inner(&mut self, node: NodeRef<'_>) -> fmt::Result {
         match node.kind() {
-            Kind::QualifiedType => self.type_right(&required(node, 0)?),
+            Kind::QualifiedType => self.type_right(required(node, 0)?),
             Kind::PointerType | Kind::ReferenceType | Kind::RvalueReferenceType => {
                 let inner = required(node, 0)?;
-                if parenthesised(&inner) {
+                if parenthesised(inner) {
                     self.write_char(')')?;
                 }
-                self.type_right(&inner)
+                self.type_right(inner)
             }
             Kind::ArrayType => {
                 let inner = required(node, 0)?;
@@ -2311,14 +2261,14 @@ impl Printer {
                     self.write(dimension)?;
                 }
                 self.write_char(']')?;
-                self.type_right(&inner)
+                self.type_right(inner)
             }
             Kind::FunctionType => {
                 self.write_char('(')?;
-                self.parameters(&required(node, 0)?)?;
+                self.parameters(required(node, 0)?)?;
                 self.write_char(')')?;
                 if let Some(return_type) = node.child(1) {
-                    self.type_right(&return_type)?;
+                    self.type_right(return_type)?;
                 }
                 if let Some(qualifiers) = node.text() {
                     self.write_char(' ')?;
@@ -2329,7 +2279,7 @@ impl Printer {
             Kind::MemberPointerType => {
                 let member = required(node, 1)?;
                 self.write_char(')')?;
-                self.type_right(&member)
+                self.type_right(member)
             }
             _ => Ok(()),
         }
@@ -2337,12 +2287,12 @@ impl Printer {
 }
 
 /// The child at `index`, or a print error when the node contract is broken.
-fn required<'a>(node: &NodeRef<'a>, index: usize) -> Result<NodeRef<'a>, fmt::Error> {
+fn required(node: NodeRef<'_>, index: usize) -> Result<NodeRef<'_>, fmt::Error> {
     node.child(index).ok_or(fmt::Error)
 }
 
 /// True when a type names a class, struct, union or template-id.
-fn is_class_like(node: &NodeRef<'_>) -> bool {
+fn is_class_like(node: NodeRef<'_>) -> bool {
     matches!(
         node.kind(),
         Kind::Name | Kind::NestedName | Kind::UnqualifiedName | Kind::Identifier
@@ -2350,7 +2300,7 @@ fn is_class_like(node: &NodeRef<'_>) -> bool {
 }
 
 /// True when a type needs declarator parentheses before a `*` or `&`.
-fn parenthesised(node: &NodeRef<'_>) -> bool {
+fn parenthesised(node: NodeRef<'_>) -> bool {
     matches!(
         node.kind(),
         Kind::ArrayType | Kind::FunctionType | Kind::MemberPointerType
@@ -2358,25 +2308,25 @@ fn parenthesised(node: &NodeRef<'_>) -> bool {
 }
 
 /// True when a type writes anything after its declarator name.
-fn has_right(node: &NodeRef<'_>) -> bool {
+fn has_right(node: NodeRef<'_>) -> bool {
     match node.kind() {
         Kind::ArrayType | Kind::FunctionType | Kind::MemberPointerType => true,
         Kind::QualifiedType
         | Kind::PointerType
         | Kind::ReferenceType
-        | Kind::RvalueReferenceType => node.child(0).is_some_and(|inner| has_right(&inner)),
+        | Kind::RvalueReferenceType => node.child(0).is_some_and(|inner| has_right(inner)),
         _ => false,
     }
 }
 
 /// The innermost name component, used as a constructor or destructor name.
-fn leaf_name<'a>(node: &NodeRef<'a>) -> Result<NodeRef<'a>, fmt::Error> {
+fn leaf_name(node: NodeRef<'_>) -> Result<NodeRef<'_>, fmt::Error> {
     match node.kind() {
-        Kind::Identifier | Kind::BuiltinType | Kind::OperatorName => Ok(Rc::clone(node)),
+        Kind::Identifier | Kind::BuiltinType | Kind::OperatorName => Ok(node),
         Kind::UnqualifiedName | Kind::NestedName => {
-            leaf_name(&node.child(node.child_count() - 1).ok_or(fmt::Error)?)
+            leaf_name(node.child(node.child_count() - 1).ok_or(fmt::Error)?)
         }
-        Kind::Name => leaf_name(&node.child(0).ok_or(fmt::Error)?),
+        Kind::Name => leaf_name(node.child(0).ok_or(fmt::Error)?),
         _ => Err(fmt::Error),
     }
 }

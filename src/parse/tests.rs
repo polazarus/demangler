@@ -240,12 +240,7 @@ fn text_borrows_only_when_the_policy_rewrites_nothing() {
     assert_eq!(owned(b"a\\b", Escape::Verbatim), "a\\b");
 }
 
-#[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
-    feature = "swift"
-))]
+#[cfg(feature = "swift")]
 #[test]
 fn children_keep_their_order_at_every_storage_size() {
     use std::vec::Vec;

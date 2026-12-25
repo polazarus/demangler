@@ -1,55 +1,29 @@
-//! Storage of the Rust node graph, and its reuse between symbols.
-//!
-//! An [`Arena`] holds one graph in three vectors, whose nodes refer to each
-//! other by [`NodeId`]. A child is always built before its parent, so the graph
-//! has no cycle and one pass in order can sum over it.
-//!
-//! A [`Tree`] owns its arena, so any number of trees may live at once and be
-//! dropped in any order. One that came from a [`Pool`] goes back to it when the
-//! tree is dropped, and the next symbol reuses its memory.
+//! What the Rust backend stores in an [`Arena`], and how nodes are read back.
 
-use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::RefCell;
 use core::fmt;
 
 use super::node::{
     ConstValueKind, Envelope, ImplKind, Kind, Namespace, NodeData, NodeRef, PatternKind, Span,
 };
 use super::v0::{Production, basic_type};
+use crate::arena::{self, NodeId, Range, Room, child_list};
 
-/// Arenas a [`Pool`] keeps. A caller seldom has more results alive at once, and
-/// one that kept thousands must not leave all their memory behind.
-const MAX_POOLED: usize = 4;
+/// The Rust backend's [`Storage`](arena::Storage).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Rust;
 
-/// The most elements a vector may have room for and still be kept. Ordinary
-/// symbols stay far below it; the memory of a huge one is freed with its tree.
-const MAX_KEPT: usize = 4096;
-
-/// Symbol bytes that usually make at least one node.
-const BYTES_PER_NODE: usize = 16;
-
-/// The most nodes to make room for before any is parsed: a long symbol may
-/// still be malformed at its start.
-const MAX_ROOM: usize = 64;
-
-/// The position of a node in its [`Arena`].
-///
-/// It is private to the backend. Where debug assertions are on, it also names
-/// the graph it belongs to, and using it on another one panics.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct NodeId {
-    index: u32,
-    #[cfg(all(debug_assertions, target_has_atomic = "32"))]
-    graph: u32,
+impl arena::Storage for Rust {
+    type Node = Node;
+    type Text = Vec<u8>;
+    type Symbol = [u8];
+    type Scratch = Scratch;
 }
 
-/// Bytes of the symbol or of the arena's generated text.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Range {
-    start: u32,
-    len: u32,
-}
+pub(super) type Arena = arena::Arena<Rust>;
+pub(super) type Tree<'a> = arena::Tree<'a, Rust>;
+
+child_list!(Rust);
 
 /// Where a node's text is.
 #[derive(Debug, Clone, Copy)]
@@ -86,14 +60,12 @@ enum Data {
 
 /// One stored node.
 #[derive(Debug, Clone, Copy)]
-struct Node {
+pub struct Node {
     value: u64,
     text: Text,
     /// [`NO_SPAN`] for a node that has none.
     span: Span,
-    /// The children, as a range of the arena's edges.
-    first_child: u32,
-    children: u32,
+    children: Range,
     kind: Kind,
     data: Data,
 }
@@ -104,43 +76,9 @@ const NO_SPAN: Span = Span {
     end: u32::MAX,
 };
 
-/// One graph.
-#[derive(Debug, Clone, Default)]
-pub(super) struct Arena {
-    nodes: Vec<Node>,
-    /// The child lists, each a run of its own.
-    edges: Vec<NodeId>,
-    text: Vec<u8>,
-    #[cfg(all(debug_assertions, target_has_atomic = "32"))]
-    graph: u32,
-}
-
 impl Arena {
-    /// New memory with some room for the nodes of `symbol`.
-    fn for_symbol(symbol: &[u8]) -> Self {
-        let room = (symbol.len() / BYTES_PER_NODE).min(MAX_ROOM);
-        Self {
-            nodes: Vec::with_capacity(room),
-            edges: Vec::with_capacity(room),
-            ..Self::default()
-        }
-    }
-
-    /// Start an empty graph, keeping the memory.
-    pub(super) fn clear(&mut self) {
-        self.nodes.clear();
-        self.edges.clear();
-        self.text.clear();
-        #[cfg(all(debug_assertions, target_has_atomic = "32"))]
-        {
-            use core::sync::atomic::{AtomicU32, Ordering};
-            static GRAPHS: AtomicU32 = AtomicU32::new(0);
-            self.graph = GRAPHS.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
     /// Store a node. `children` are nodes of this graph.
-    pub(super) fn push(
+    pub(super) fn push_node(
         &mut self,
         kind: Kind,
         text: Text,
@@ -149,23 +87,15 @@ impl Arena {
         children: &[NodeId],
     ) -> NodeId {
         let (data, value) = pack(data);
-        let first_child = position(self.edges.len());
-        self.edges.extend_from_slice(children);
-        let id = NodeId {
-            index: position(self.nodes.len()),
-            #[cfg(all(debug_assertions, target_has_atomic = "32"))]
-            graph: self.graph,
-        };
-        self.nodes.push(Node {
+        let children = self.link(children.iter().copied());
+        self.push(Node {
             value,
             text,
             span: span.unwrap_or(NO_SPAN),
-            first_child,
-            children: position(children.len()),
+            children,
             kind,
             data,
-        });
-        id
+        })
     }
 
     /// Append to the generated text, and return where it is.
@@ -173,55 +103,23 @@ impl Arena {
         &mut self,
         write: impl FnOnce(&mut Vec<u8>) -> Result<(), E>,
     ) -> Result<Text, E> {
-        let start = self.text.len();
-        write(&mut self.text)?;
-        Ok(Text::Generated(Range {
-            start: position(start),
-            len: position(self.text.len() - start),
-        }))
+        let text = self.text_mut();
+        let start = text.len();
+        write(text)?;
+        Ok(Text::Generated(Range::new(start, text.len() - start)))
     }
 
-    fn node(&self, id: NodeId) -> &Node {
-        #[cfg(all(debug_assertions, target_has_atomic = "32"))]
-        assert_eq!(id.graph, self.graph, "a node of another graph");
-        &self.nodes[id.index as usize]
-    }
-
-    fn children(&self, node: &Node) -> &[NodeId] {
-        let first = node.first_child as usize;
-        &self.edges[first..first + node.children as usize]
-    }
-
-    fn text<'t>(&'t self, symbol: &'t [u8], node: &Node) -> Option<&'t [u8]> {
+    fn text_of<'t>(&'t self, symbol: &'t [u8], node: &Node) -> Option<&'t [u8]> {
         match node.text {
             Text::None => None,
-            Text::Symbol(range) => Some(range.of(symbol)),
-            Text::Generated(range) => Some(range.of(&self.text)),
+            Text::Symbol(range) => Some(&symbol[range.bounds()]),
+            Text::Generated(range) => Some(&self.text()[range.bounds()]),
             Text::BasicType => {
                 let tag = *symbol.get(node.span.start as usize)?;
                 Some(basic_type(tag)?.as_bytes())
             }
         }
     }
-}
-
-impl Range {
-    pub(super) fn new(start: usize, len: usize) -> Self {
-        Self {
-            start: position(start),
-            len: position(len),
-        }
-    }
-
-    pub(super) fn of(self, bytes: &[u8]) -> &[u8] {
-        let start = self.start as usize;
-        &bytes[start..start + self.len as usize]
-    }
-}
-
-/// `value` as a stored position; budgets keep every one far below the limit.
-fn position(value: usize) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
 }
 
 /// Split a payload into its shape and its number. An ABI is stored as text.
@@ -255,7 +153,7 @@ const fn pack(data: NodeData<'_>) -> (Data, u64) {
 
 /// Working memory of a parse, which no result needs.
 #[derive(Debug, Default)]
-pub(super) struct Scratch {
+pub struct Scratch {
     /// Children of the productions being parsed, innermost last.
     pub(super) stack: Vec<NodeId>,
     /// One past the `cache` entry of each offset in a v0 symbol; zero when
@@ -271,99 +169,17 @@ pub(super) struct Scratch {
     envelopes: Vec<Envelope>,
 }
 
-/// Memory a [`crate::Demangler`] keeps from one symbol to the next.
-#[derive(Debug, Default)]
-pub struct Pool {
-    arenas: RefCell<[Option<Arena>; MAX_POOLED]>,
-    scratch: RefCell<Scratch>,
-}
-
-impl Pool {
-    fn take_arena(&self) -> Option<Arena> {
-        let mut arenas = self.arenas.borrow_mut();
-        arenas.iter_mut().find_map(Option::take)
-    }
-
-    /// Keep `arena`, unless it is oversized or the pool is full.
-    fn give_arena(&self, arena: Arena) {
-        if arena.nodes.capacity().max(arena.edges.capacity()) > MAX_KEPT
-            || arena.text.capacity() > MAX_KEPT
-        {
-            return;
-        }
-        let mut arenas = self.arenas.borrow_mut();
-        if let Some(slot) = arenas.iter_mut().find(|slot| slot.is_none()) {
-            *slot = Some(arena);
-        }
-    }
-
-    pub(super) fn take_scratch(&self) -> Scratch {
-        self.scratch.take()
-    }
-
-    pub(super) fn give_scratch(&self, scratch: Scratch) {
+impl Room for Scratch {
+    fn room(&self) -> usize {
         // Every table is bounded by the symbol's bytes or by its nodes.
-        let largest = scratch.cached.capacity().max(scratch.envelopes.capacity());
-        if largest.max(scratch.elements.capacity()) > MAX_KEPT {
-            return;
-        }
-        *self.scratch.borrow_mut() = scratch;
+        self.cached
+            .capacity()
+            .max(self.envelopes.capacity())
+            .max(self.elements.capacity())
     }
 }
 
-/// An arena, and the pool to return it to.
-#[derive(Debug, Default)]
-struct Lease {
-    arena: Arena,
-    pool: Option<Rc<Pool>>,
-}
-
-impl Clone for Lease {
-    fn clone(&self) -> Self {
-        Self {
-            arena: self.arena.clone(),
-            pool: self.pool.clone(),
-        }
-    }
-}
-
-impl Drop for Lease {
-    fn drop(&mut self) {
-        // The last holder of the pool has nobody to keep the memory for.
-        if let Some(pool) = &self.pool
-            && Rc::strong_count(pool) > 1
-        {
-            pool.give_arena(core::mem::take(&mut self.arena));
-        }
-    }
-}
-
-/// One symbol's graph.
-#[derive(Debug, Clone)]
-pub(super) struct Tree<'a> {
-    lease: Lease,
-    symbol: &'a [u8],
-}
-
-impl<'a> Tree<'a> {
-    /// An empty graph, in memory from `pool` when there is one.
-    pub(super) fn new(symbol: &'a [u8], pool: Option<&Rc<Pool>>) -> Self {
-        let arena = pool
-            .and_then(|pool| pool.take_arena())
-            .unwrap_or_else(|| Arena::for_symbol(symbol));
-        Self {
-            lease: Lease {
-                arena,
-                pool: pool.cloned(),
-            },
-            symbol,
-        }
-    }
-
-    pub(super) const fn arena_mut(&mut self) -> &mut Arena {
-        &mut self.lease.arena
-    }
-
+impl Tree<'_> {
     pub(super) const fn node(&self, id: NodeId) -> NodeRef<'_> {
         NodeRef { tree: self, id }
     }
@@ -373,20 +189,20 @@ impl<'a> Tree<'a> {
     /// Children come before their parents, so one pass up to `root` has every
     /// child's cost before it is needed.
     pub(super) fn envelope(&self, root: NodeId, scratch: &mut Scratch) -> Envelope {
-        let arena = &self.lease.arena;
+        let arena = self.arena();
         let done = &mut scratch.envelopes;
         done.clear();
-        done.reserve(root.index as usize + 1);
-        for node in &arena.nodes[..=root.index as usize] {
-            let children = arena.children(node).iter();
+        done.reserve(root.index() + 1);
+        for node in arena.nodes_to(root) {
+            let children = arena.edges(node.children).iter();
             let envelope = Envelope::new(
                 node.kind,
-                arena.text(self.symbol, node).map_or(0, <[u8]>::len),
+                arena.text_of(self.symbol(), node).map_or(0, <[u8]>::len),
                 match node.data {
                     Data::Function { .. } | Data::Binder => node.value,
                     _ => 0,
                 },
-                children.map(|child| done[child.index as usize]),
+                children.map(|child| done[child.index()]),
             );
             done.push(envelope);
         }
@@ -396,7 +212,7 @@ impl<'a> Tree<'a> {
 
 impl<'t> NodeRef<'t> {
     const fn arena(self) -> &'t Arena {
-        &self.tree.lease.arena
+        self.tree.arena()
     }
 
     fn stored(self) -> &'t Node {
@@ -420,7 +236,7 @@ impl<'t> NodeRef<'t> {
         if node.kind == Kind::Fn {
             return None;
         }
-        self.arena().text(self.tree.symbol, node)
+        self.arena().text_of(self.tree.symbol(), node)
     }
 
     /// The byte range this node was parsed from, if it has one.
@@ -436,7 +252,7 @@ impl<'t> NodeRef<'t> {
     pub fn children(self) -> Children<'t> {
         Children {
             tree: self.tree,
-            ids: self.arena().children(self.stored()),
+            ids: self.arena().edges(self.stored().children),
         }
     }
 
@@ -460,7 +276,7 @@ impl<'t> NodeRef<'t> {
             } => NodeData::Function {
                 binder: node.value,
                 is_unsafe,
-                abi: self.arena().text(self.tree.symbol, node),
+                abi: self.arena().text_of(self.tree.symbol(), node),
                 ret_elided,
             },
             Data::Pattern(kind) => NodeData::Pattern(kind),
@@ -489,112 +305,17 @@ impl fmt::Debug for NodeRef<'_> {
     }
 }
 
-/// The children of a node, in order.
-#[derive(Clone, Copy)]
-pub struct Children<'t> {
-    tree: &'t Tree<'t>,
-    ids: &'t [NodeId],
-}
-
 impl<'t> Children<'t> {
-    /// The number of children.
-    #[must_use]
-    pub const fn len(self) -> usize {
-        self.ids.len()
-    }
-
-    /// True when there are none.
-    #[must_use]
-    pub const fn is_empty(self) -> bool {
-        self.ids.is_empty()
-    }
-
-    /// The child at `index`.
-    #[must_use]
-    pub fn get(self, index: usize) -> Option<NodeRef<'t>> {
-        self.ids.get(index).map(|&id| self.tree.node(id))
-    }
-
-    /// The first child.
-    #[must_use]
-    pub fn first(self) -> Option<NodeRef<'t>> {
-        self.get(0)
-    }
-
-    /// The last child.
-    #[must_use]
-    pub fn last(self) -> Option<NodeRef<'t>> {
-        self.ids.last().map(|&id| self.tree.node(id))
-    }
-
-    /// The children, one by one.
-    #[must_use]
-    pub fn iter(self) -> ChildIter<'t> {
-        ChildIter {
-            tree: self.tree,
-            ids: self.ids.iter(),
-        }
-    }
-
     pub(super) fn split_first(self) -> Option<(NodeRef<'t>, Self)> {
-        let (&first, ids) = self.ids.split_first()?;
-        Some((self.tree.node(first), Self { ids, ..self }))
+        let (_, ids) = self.ids.split_first()?;
+        Some((self.first()?, Self { ids, ..self }))
     }
 
     pub(super) fn split_last(self) -> Option<(NodeRef<'t>, Self)> {
-        let (&last, ids) = self.ids.split_last()?;
-        Some((self.tree.node(last), Self { ids, ..self }))
+        let (_, ids) = self.ids.split_last()?;
+        Some((self.last()?, Self { ids, ..self }))
     }
 }
-
-impl fmt::Debug for Children<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.iter()).finish()
-    }
-}
-
-impl<'t> IntoIterator for Children<'t> {
-    type Item = NodeRef<'t>;
-    type IntoIter = ChildIter<'t>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
-
-/// Iterator over [`Children`].
-#[derive(Clone)]
-pub struct ChildIter<'t> {
-    tree: &'t Tree<'t>,
-    ids: core::slice::Iter<'t, NodeId>,
-}
-
-impl fmt::Debug for ChildIter<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.clone()).finish()
-    }
-}
-
-impl<'t> Iterator for ChildIter<'t> {
-    type Item = NodeRef<'t>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.ids.next().map(|&id| self.tree.node(id))
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.ids.size_hint()
-    }
-}
-
-impl DoubleEndedIterator for ChildIter<'_> {
-    fn next_back(&mut self) -> Option<Self::Item> {
-        self.ids.next_back().map(|&id| self.tree.node(id))
-    }
-}
-
-impl ExactSizeIterator for ChildIter<'_> {}
-impl core::iter::FusedIterator for ChildIter<'_> {}
 
 /// Small nodes are the point of the arena.
 const _: () = assert!(size_of::<Node>() <= 40);

@@ -6,7 +6,12 @@ use crate::cpp::DEFAULT_BUDGET;
 use crate::cpp::{self, Dialect};
 
 fn parse(symbol: &str) -> Result<Ast<'_>, ParseError> {
-    parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+    parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, None)
+}
+
+/// Parse `symbol` with one dialect.
+fn parse_with(symbol: &[u8], dialect: Dialect, limits: ParseLimits) -> Result<Ast<'_>, ParseError> {
+    Parser::new(symbol, dialect, limits, None).parse_ast()
 }
 
 /// The compiled-in legacy limits, for tests that pick a dialect directly.

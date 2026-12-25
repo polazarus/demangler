@@ -2,7 +2,7 @@
 //!
 //! Microsoft does not publish a grammar for its decorated names, so this
 //! parser follows LLVM's `MicrosoftDemangle.cpp` productions. It builds the
-//! same immutable [`Node`] graph as the Itanium parser; the Microsoft-only
+//! same node graph as the Itanium parser; the Microsoft-only
 //! shapes are the [`Kind::Variable`], [`Kind::MemberFunction`],
 //! [`Kind::Vftable`], [`Kind::Vbtable`], [`Kind::Rtti`],
 //! [`Kind::DynamicInitializer`], [`Kind::DynamicAtexitDestructor`],
@@ -13,15 +13,19 @@
 //! DAG. The parser rejects productions it cannot model instead of emitting
 //! [`Kind::Opaque`] nodes.
 
-use alloc::{borrow::Cow, rc::Rc, string::String, vec::Vec};
+use alloc::rc::Rc;
+use alloc::string::String;
+use core::fmt;
 
 use crate::parse::{Cursor, State};
 
-use super::node::{Children, Kind, Node, NodeRef};
+use super::graph::{ChildIds, Graph, List, Pool, Text};
+use super::node::{Kind, NodeRef};
 use super::{
-    Ast, BudgetKind, MIN_WORK, ParseError, ParseErrorKind, ParseLimits, WORK_PER_BYTE, decode,
-    owned_text,
+    Ast, BudgetKind, Dialect, MIN_WORK, ParseError, ParseErrorKind, ParseLimits, WORK_PER_BYTE,
+    decode, decode_payload,
 };
+use crate::arena::NodeId;
 use crate::budget::EffectiveBudget;
 
 /// Maximum nesting depth for recursive productions.
@@ -47,10 +51,11 @@ const MAX_BACKREFS: usize = 10;
 /// for [`crate::Scheme::CppMsvc`]. Every dimension is clamped to the scheme's hard
 /// ceiling, so raising one never unbound a recursive descent, a work charge or
 /// an allocation.
-pub fn parse_msvc_bytes_with_budget(
-    symbol: &[u8],
+pub fn parse_msvc_bytes_with_budget<'a>(
+    symbol: &'a [u8],
     budget: EffectiveBudget,
-) -> Result<Ast<'_>, ParseError> {
+    pool: Option<&Rc<Pool>>,
+) -> Result<Ast<'a>, ParseError> {
     // `cpp::parse_bytes_with_budget` dispatches only `?` and `.?` names here;
     // anything else is rejected at its first byte.
     if !(symbol.starts_with(b"?") || symbol.starts_with(b".?")) {
@@ -58,7 +63,7 @@ pub fn parse_msvc_bytes_with_budget(
     }
     let limits = ParseLimits::msvc(budget);
     let mut state = msvc_state(limits.input());
-    Parser::new(symbol, &mut state, limits)?.parse()
+    Parser::new(symbol, &mut state, limits, pool)?.parse()
 }
 
 /// Parser budget for the Microsoft parser.
@@ -92,38 +97,6 @@ impl Quals {
         !(self.const_ || self.volatile || self.restrict || self.unaligned) && self.ptrauth.is_none()
     }
 
-    fn text(self) -> Option<String> {
-        let mut out = String::new();
-        if self.const_ {
-            out.push_str("const");
-        }
-        if self.volatile {
-            if !out.is_empty() {
-                out.push(' ');
-            }
-            out.push_str("volatile");
-        }
-        if self.restrict {
-            if !out.is_empty() {
-                out.push(' ');
-            }
-            out.push_str("__restrict");
-        }
-        if self.unaligned {
-            if !out.is_empty() {
-                out.push(' ');
-            }
-            out.push_str("__unaligned");
-        }
-        if let Some((a, b, c)) = self.ptrauth {
-            if !out.is_empty() {
-                out.push(' ');
-            }
-            let _ = core::fmt::write(&mut out, format_args!("__ptrauth({a}, {b}, {c})"));
-        }
-        if out.is_empty() { None } else { Some(out) }
-    }
-
     fn union(self, other: Self) -> Self {
         Self {
             const_: self.const_ || other.const_,
@@ -132,6 +105,12 @@ impl Quals {
             unaligned: self.unaligned || other.unaligned,
             ptrauth: self.ptrauth.or(other.ptrauth),
         }
+    }
+}
+
+impl fmt::Display for Quals {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Words::new(f).quals(*self)
     }
 }
 
@@ -145,16 +124,18 @@ enum NameBackref {
 }
 
 /// A parsed qualified name, before the scope components are folded together.
-struct ParsedName<'a> {
-    base: NodeRef<'a>,
-    /// Scope components in mangling order: nearest scope first.
-    scope: Vec<NodeRef<'a>>,
+#[derive(Clone, Copy)]
+struct ParsedName {
+    base: NodeId,
+    /// Scope components from the outermost to the nearest.
+    scope: List,
 }
 
 /// A parsed function signature.
-struct Signature<'a> {
-    ret: Option<NodeRef<'a>>,
-    params: NodeRef<'a>,
+#[derive(Clone, Copy)]
+struct Signature {
+    ret: Option<NodeId>,
+    params: NodeId,
     calling_conv: &'static str,
     quals: Quals,
     ref_qual: Option<&'static str>,
@@ -177,12 +158,151 @@ struct FuncClass {
     virtual_this_adjust_ex: bool,
 }
 
+impl FuncClass {
+    /// The modifiers of a function of this class.
+    const fn modifiers(self, signature: &Signature, extern_c: bool) -> Modifiers {
+        Modifiers {
+            extern_c,
+            class: self,
+            calling_conv: signature.calling_conv,
+            quals: signature.quals,
+            ref_qual: signature.ref_qual,
+        }
+    }
+}
+
+/// The modifiers of a function, spelled in one node text.
+struct Modifiers {
+    extern_c: bool,
+    class: FuncClass,
+    calling_conv: &'static str,
+    quals: Quals,
+    ref_qual: Option<&'static str>,
+}
+
+impl Modifiers {
+    /// The text, unless there is no modifier.
+    fn text(&self) -> Option<Text<'_>> {
+        let any = self.extern_c
+            || self.class.access.is_some()
+            || self.class.static_
+            || self.class.virtual_
+            || !self.calling_conv.is_empty()
+            || !self.quals.is_empty()
+            || self.ref_qual.is_some();
+        any.then_some(Text::Show(self))
+    }
+}
+
+impl fmt::Display for Modifiers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut words = Words::new(f);
+        words.word_if(self.extern_c, "extern \"C\"")?;
+        words.word(self.class.access.unwrap_or_default())?;
+        if self.class.static_ {
+            words.word("static")?;
+        } else {
+            words.word_if(self.class.virtual_, "virtual")?;
+        }
+        words.word(self.calling_conv)?;
+        words.quals(self.quals)?;
+        words.word(self.ref_qual.unwrap_or_default())
+    }
+}
+
+/// Writer of words separated by one space.
+struct Words<'w, 'f> {
+    out: &'w mut fmt::Formatter<'f>,
+    any: bool,
+}
+
+impl<'w, 'f> Words<'w, 'f> {
+    const fn new(out: &'w mut fmt::Formatter<'f>) -> Self {
+        Self { out, any: false }
+    }
+
+    /// Write `word`, or nothing if it is empty.
+    fn word(&mut self, word: &str) -> fmt::Result {
+        if word.is_empty() {
+            return Ok(());
+        }
+        self.separate()?;
+        self.out.write_str(word)
+    }
+
+    fn word_if(&mut self, condition: bool, word: &str) -> fmt::Result {
+        self.word(if condition { word } else { "" })
+    }
+
+    fn quals(&mut self, quals: Quals) -> fmt::Result {
+        self.word_if(quals.const_, "const")?;
+        self.word_if(quals.volatile, "volatile")?;
+        self.word_if(quals.restrict, "__restrict")?;
+        self.word_if(quals.unaligned, "__unaligned")?;
+        if let Some((a, b, c)) = quals.ptrauth {
+            self.separate()?;
+            write!(self.out, "__ptrauth({a}, {b}, {c})")?;
+        }
+        Ok(())
+    }
+
+    fn separate(&mut self) -> fmt::Result {
+        if core::mem::replace(&mut self.any, true) {
+            self.out.write_str(" ")?;
+        }
+        Ok(())
+    }
+}
+
+/// The `this` adjustment of a thunk.
+enum Adjustor {
+    /// A fixed adjustment.
+    Static(i64),
+    /// `vtordisp` and static offset.
+    Vtordisp(i64, i64),
+    /// `vbptr` and `vboffset`, then those of [`Self::Vtordisp`].
+    VtordispEx(i64, i64, i64, i64),
+}
+
+impl fmt::Display for Adjustor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Static(offset) => write!(f, "adjustor{{{offset}}}"),
+            Self::Vtordisp(vtordisp, offset) => write!(f, "vtordisp{{{vtordisp}, {offset}}}"),
+            Self::VtordispEx(vbptr, vboffset, vtordisp, offset) => {
+                write!(f, "vtordispex{{{vbptr}, {vboffset}, {vtordisp}, {offset}}}")
+            }
+        }
+    }
+}
+
+/// One table of back-referenced nodes.
+#[derive(Clone, Copy, Default)]
+struct Slots {
+    nodes: [Option<NodeId>; MAX_BACKREFS],
+    len: usize,
+}
+
+impl Slots {
+    fn get(&self, index: usize) -> Option<NodeId> {
+        self.nodes.get(index).copied().flatten()
+    }
+
+    fn push(&mut self, node: NodeId) {
+        if let Some(slot) = self.nodes.get_mut(self.len) {
+            *slot = Some(node);
+            self.len += 1;
+        }
+    }
+}
+
 /// Recursive-descent parser over one Microsoft mangled symbol.
 struct Parser<'a, 's> {
     input: Cursor<'a, 's>,
     bytes: &'a [u8],
-    names: Vec<NodeRef<'a>>,
-    types: Vec<NodeRef<'a>>,
+    graph: Graph<'a>,
+    names: Slots,
+    types: Slots,
     limits: ParseLimits,
     depth: u32,
     nodes: u32,
@@ -191,7 +311,12 @@ struct Parser<'a, 's> {
 }
 
 impl<'a, 's> Parser<'a, 's> {
-    fn new(bytes: &'a [u8], state: &'s mut State, limits: ParseLimits) -> Result<Self, ParseError> {
+    fn new(
+        bytes: &'a [u8],
+        state: &'s mut State,
+        limits: ParseLimits,
+        pool: Option<&Rc<Pool>>,
+    ) -> Result<Self, ParseError> {
         if bytes.len() > limits.input() {
             return Err(ParseError::budget(BudgetKind::Input));
         }
@@ -206,8 +331,9 @@ impl<'a, 's> Parser<'a, 's> {
         Ok(Self {
             input: Cursor::new(bytes, 0, state)?,
             bytes,
-            names: Vec::new(),
-            types: Vec::new(),
+            graph: Graph::new(bytes, pool),
+            names: Slots::default(),
+            types: Slots::default(),
             limits,
             depth: 0,
             nodes: 0,
@@ -223,7 +349,7 @@ impl<'a, 's> Parser<'a, 's> {
         // encoding. The RTTI type descriptor and typeinfo name parsers keep
         // their own exact end-of-input check, which rejects trailing text.
         let root = self.make(Kind::Encoding, None, start, [shape])?;
-        Ok(Ast::from_root_msvc(root))
+        Ok(Ast::from_graph(Dialect::Msvc, self.graph, root))
     }
 
     // -- primitives --------------------------------------------------------
@@ -327,20 +453,10 @@ impl<'a, 's> Parser<'a, 's> {
     fn make(
         &mut self,
         kind: Kind,
-        text: Option<Cow<'a, str>>,
+        text: Option<Text<'_>>,
         start: usize,
-        children: impl Into<Children<'a>>,
-    ) -> Result<NodeRef<'a>, ParseError> {
-        self.make_node(kind, text, start, children.into())
-    }
-
-    fn make_node(
-        &mut self,
-        kind: Kind,
-        text: Option<Cow<'a, str>>,
-        start: usize,
-        children: Children<'a>,
-    ) -> Result<NodeRef<'a>, ParseError> {
+        children: impl ChildIds,
+    ) -> Result<NodeId, ParseError> {
         self.nodes = self
             .nodes
             .checked_add(1)
@@ -359,18 +475,15 @@ impl<'a, 's> Parser<'a, 's> {
         };
         // The printer walks a scope chain's prefix in a loop, so only the
         // innermost component deepens its stack.
-        if kind == Kind::NestedName {
-            return Ok(Node::new_flat_prefix(kind, text, span, children));
-        }
-        Ok(Node::new(kind, text, span, children))
+        let flat_prefix = kind == Kind::NestedName;
+        Ok(self.graph.push(kind, text, span, children, flat_prefix))
     }
 
-    fn span_start(node: &NodeRef<'a>) -> Option<usize> {
-        node.span().map(|range| range.start as usize)
-    }
-
-    fn node_start(&self, node: &NodeRef<'a>) -> usize {
-        Self::span_start(node).unwrap_or_else(|| self.input.pos())
+    fn node_start(&self, node: NodeId) -> usize {
+        self.graph
+            .node(node)
+            .span()
+            .map_or_else(|| self.input.pos(), |range| range.start as usize)
     }
 
     // -- budgets and back-references --------------------------------------
@@ -387,23 +500,21 @@ impl<'a, 's> Parser<'a, 's> {
         Ok(index)
     }
 
-    fn backref_name(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn backref_name(&mut self) -> Result<NodeId, ParseError> {
         let index = self.backref_index()?;
         self.names
             .get(index)
-            .cloned()
             .ok_or_else(|| self.error(ParseErrorKind::Invalid))
     }
 
-    fn backref_type(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn backref_type(&mut self) -> Result<NodeId, ParseError> {
         let index = self.backref_index()?;
         self.types
             .get(index)
-            .cloned()
             .ok_or_else(|| self.error(ParseErrorKind::Invalid))
     }
 
-    fn backref_parameter(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn backref_parameter(&mut self) -> Result<NodeId, ParseError> {
         self.backref_type()
     }
 
@@ -415,18 +526,18 @@ impl<'a, 's> Parser<'a, 's> {
     /// is tested before the dedup scan, whose comparisons are charged to the
     /// work budget. The depth check bounds their recursion: every node in a
     /// table passed it.
-    fn memorize(&mut self, types: bool, node: NodeRef<'a>) -> Result<(), ParseError> {
+    fn memorize(&mut self, types: bool, node: NodeId) -> Result<(), ParseError> {
         let table = if types { &self.types } else { &self.names };
-        if table.len() >= MAX_BACKREFS {
+        if table.len >= MAX_BACKREFS {
             return Ok(());
         }
-        let limit = super::printer_depth_limit(super::Dialect::Msvc);
-        if usize::try_from(node.print_depth()).map_or(true, |depth| depth > limit) {
+        let limit = super::printer_depth_limit(Dialect::Msvc);
+        if self.graph.node(node).print_depth() > limit {
             return Err(self.error(ParseErrorKind::Budget(BudgetKind::ParseDepth)));
         }
         let mut fuel = self.work_limit.saturating_sub(self.work);
-        for existing in table {
-            match same_node(existing, &node, &mut fuel) {
+        for existing in table.nodes.into_iter().flatten() {
+            match same_node(self.graph.node(existing), self.graph.node(node), &mut fuel) {
                 Some(false) => {}
                 Some(true) => {
                     self.work = self.work_limit.saturating_sub(fuel);
@@ -444,7 +555,7 @@ impl<'a, 's> Parser<'a, 's> {
         Ok(())
     }
 
-    fn memorize_name(&mut self, node: NodeRef<'a>) -> Result<(), ParseError> {
+    fn memorize_name(&mut self, node: NodeId) -> Result<(), ParseError> {
         self.memorize(false, node)
     }
 
@@ -452,7 +563,7 @@ impl<'a, 's> Parser<'a, 's> {
     ///
     /// Microsoft numbers parameter back-references from the same table as
     /// type back-references, and deduplicates equal types.
-    fn memorize_type(&mut self, node: NodeRef<'a>) -> Result<(), ParseError> {
+    fn memorize_type(&mut self, node: NodeId) -> Result<(), ParseError> {
         self.memorize(true, node)
     }
 
@@ -532,14 +643,14 @@ impl<'a, 's> Parser<'a, 's> {
 
     // -- names -------------------------------------------------------------
 
-    fn parse_symbol_shape(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_symbol_shape(&mut self) -> Result<NodeId, ParseError> {
         self.enter()?;
         let result = self.parse_symbol_inner();
         self.leave();
         result
     }
 
-    fn parse_symbol_inner(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_symbol_inner(&mut self) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
         if self.starts_with(b".?") {
             return self.parse_typeinfo_name(start);
@@ -557,25 +668,25 @@ impl<'a, 's> Parser<'a, 's> {
         self.parse_declarator(start)
     }
 
-    fn parse_declarator(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_declarator(&mut self, start: usize) -> Result<NodeId, ParseError> {
         let name = self.parse_fully_qualified_symbol_name()?;
         self.parse_encoded_symbol(name, start)
     }
 
-    fn parse_fully_qualified_symbol_name(&mut self) -> Result<ParsedName<'a>, ParseError> {
+    fn parse_fully_qualified_symbol_name(&mut self) -> Result<ParsedName, ParseError> {
         let base = self.parse_unqualified_name(NameBackref::Simple)?;
         let scope = self.parse_scope_chain()?;
         Ok(ParsedName { base, scope })
     }
 
-    fn parse_fully_qualified_type_name(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_fully_qualified_type_name(&mut self) -> Result<NodeId, ParseError> {
         let base = self.parse_unqualified_type_name(NameBackref::Template)?;
         let scope = self.parse_scope_chain()?;
-        let start = self.node_start(&base);
-        self.fold_name(base, &scope, start)
+        let start = self.node_start(base);
+        self.fold_name(base, scope, start)
     }
 
-    fn parse_unqualified_name(&mut self, backref: NameBackref) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_unqualified_name(&mut self, backref: NameBackref) -> Result<NodeId, ParseError> {
         if matches!(self.peek(), Some(b'0'..=b'9')) {
             return self.backref_name();
         }
@@ -588,10 +699,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.parse_simple_name(backref)
     }
 
-    fn parse_unqualified_type_name(
-        &mut self,
-        backref: NameBackref,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_unqualified_type_name(&mut self, backref: NameBackref) -> Result<NodeId, ParseError> {
         if matches!(self.peek(), Some(b'0'..=b'9')) {
             return self.backref_name();
         }
@@ -602,23 +710,24 @@ impl<'a, 's> Parser<'a, 's> {
         self.parse_simple_name(NameBackref::Simple)
     }
 
-    fn parse_simple_name(&mut self, backref: NameBackref) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_simple_name(&mut self, backref: NameBackref) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
         let text = self.read_simple_string()?;
         let leaf = if let Some(inner) = unnamed_type_text(text) {
-            self.make(Kind::UnnamedType, Some(decode(inner)), start, Vec::new())?
+            self.make(Kind::UnnamedType, Some(Text::Bytes(inner)), start, [])?
         } else {
-            self.make(Kind::Identifier, Some(decode(text)), start, Vec::new())?
+            self.make(Kind::Identifier, Some(Text::Bytes(text)), start, [])?
         };
         let name = self.make(Kind::UnqualifiedName, None, start, [leaf])?;
         if backref == NameBackref::Simple {
-            self.memorize_name(Rc::clone(&name))?;
+            self.memorize_name(name)?;
         }
         Ok(name)
     }
 
-    fn parse_scope_chain(&mut self) -> Result<Vec<NodeRef<'a>>, ParseError> {
-        let mut scope = Vec::new();
+    /// Parse the scopes of a name, which the mangling spells nearest first.
+    fn parse_scope_chain(&mut self) -> Result<List, ParseError> {
+        let mut scope = List::new();
         loop {
             if self.eat(b'@') {
                 break;
@@ -626,12 +735,13 @@ impl<'a, 's> Parser<'a, 's> {
             if self.peek().is_none() {
                 return Err(self.error(ParseErrorKind::UnexpectedEnd));
             }
-            scope.push(self.parse_scope_piece()?);
+            let piece = self.parse_scope_piece()?;
+            self.graph.prepend(&mut scope, piece);
         }
         Ok(scope)
     }
 
-    fn parse_scope_piece(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_scope_piece(&mut self) -> Result<NodeId, ParseError> {
         if matches!(self.peek(), Some(b'0'..=b'9')) {
             return self.backref_name();
         }
@@ -647,7 +757,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.parse_simple_name(NameBackref::Simple)
     }
 
-    fn parse_anonymous_namespace(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_anonymous_namespace(&mut self) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
         self.expect_text(b"?A")?;
         let key_start = self.input.pos();
@@ -664,14 +774,14 @@ impl<'a, 's> Parser<'a, 's> {
         self.tick_n(length + 1);
         let leaf = self.make(
             Kind::Identifier,
-            Some(Cow::Borrowed("`anonymous namespace'")),
+            Some(Text::Plain("`anonymous namespace'")),
             start,
-            Vec::new(),
+            [],
         )?;
         let name = self.make(Kind::UnqualifiedName, None, start, [leaf])?;
         if !key.is_empty() {
             // The namespace key is the value later back-references address.
-            self.memorize_name(Rc::clone(&name))?;
+            self.memorize_name(name)?;
         }
         Ok(name)
     }
@@ -701,7 +811,7 @@ impl<'a, 's> Parser<'a, 's> {
             && number[1..].iter().all(|byte| (b'A'..=b'P').contains(byte))
     }
 
-    fn parse_local_scope_piece(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_local_scope_piece(&mut self) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
         self.expect(b'?')?;
         let (discriminator, negative) = self.read_number()?;
@@ -713,22 +823,19 @@ impl<'a, 's> Parser<'a, 's> {
         let encoding = self.make(Kind::Encoding, None, start, [shape])?;
         self.make(
             Kind::LocalName,
-            Some(Cow::Owned(alloc::format!("{discriminator}"))),
+            Some(Text::Format(format_args!("{discriminator}"))),
             start,
             [encoding],
         )
     }
 
-    fn parse_template_instantiation(
-        &mut self,
-        backref: NameBackref,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_template_instantiation(&mut self, backref: NameBackref) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
         self.expect_text(b"?$")?;
         let saved_names = core::mem::take(&mut self.names);
         let saved_types = core::mem::take(&mut self.types);
         let base = self.parse_unqualified_name(NameBackref::Simple)?;
-        if backref == NameBackref::Template && is_structor_or_conversion(&base) {
+        if backref == NameBackref::Template && is_structor_or_conversion(self.graph.node(base)) {
             return Err(self.error(ParseErrorKind::Unsupported));
         }
         let args = self.parse_template_args()?;
@@ -736,12 +843,12 @@ impl<'a, 's> Parser<'a, 's> {
         self.types = saved_types;
         let name = self.make(Kind::Name, None, start, [base, args])?;
         if backref == NameBackref::Template {
-            self.memorize_name(Rc::clone(&name))?;
+            self.memorize_name(name)?;
         }
         Ok(name)
     }
 
-    fn parse_special_name(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_special_name(&mut self) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
         self.expect(b'?')?;
         let leaf = if self.eat(b'_') {
@@ -756,7 +863,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.make(Kind::UnqualifiedName, None, start, [leaf])
     }
 
-    fn parse_basic_operator(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_basic_operator(&mut self, start: usize) -> Result<NodeId, ParseError> {
         let Some(code) = self.peek() else {
             return Err(self.error(ParseErrorKind::UnexpectedEnd));
         };
@@ -764,35 +871,20 @@ impl<'a, 's> Parser<'a, 's> {
         self.tick()?;
         if code == b'0' || code == b'1' {
             let text = if code == b'0' { "C1" } else { "D1" };
-            let leaf = self.make(
-                Kind::CtorDtorName,
-                Some(Cow::Borrowed(text)),
-                start,
-                Vec::new(),
-            )?;
+            let leaf = self.make(Kind::CtorDtorName, Some(Text::Plain(text)), start, [])?;
             return Ok(leaf);
         }
         if code == b'B' {
-            let leaf = self.make(
-                Kind::OperatorName,
-                Some(Cow::Borrowed("operator")),
-                start,
-                Vec::new(),
-            )?;
+            let leaf = self.make(Kind::OperatorName, Some(Text::Plain("operator")), start, [])?;
             return Ok(leaf);
         }
         let spelling =
             basic_operator_spelling(code).ok_or_else(|| self.error(ParseErrorKind::Unsupported))?;
-        let leaf = self.make(
-            Kind::OperatorName,
-            Some(Cow::Borrowed(spelling)),
-            start,
-            Vec::new(),
-        )?;
+        let leaf = self.make(Kind::OperatorName, Some(Text::Plain(spelling)), start, [])?;
         Ok(leaf)
     }
 
-    fn parse_under_operator(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_under_operator(&mut self, start: usize) -> Result<NodeId, ParseError> {
         let Some(code) = self.peek() else {
             return Err(self.error(ParseErrorKind::UnexpectedEnd));
         };
@@ -800,16 +892,11 @@ impl<'a, 's> Parser<'a, 's> {
         self.tick()?;
         let spelling =
             under_operator_spelling(code).ok_or_else(|| self.error(ParseErrorKind::Unsupported))?;
-        let leaf = self.make(
-            Kind::OperatorName,
-            Some(Cow::Borrowed(spelling)),
-            start,
-            Vec::new(),
-        )?;
+        let leaf = self.make(Kind::OperatorName, Some(Text::Plain(spelling)), start, [])?;
         Ok(leaf)
     }
 
-    fn parse_double_under_operator(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_double_under_operator(&mut self, start: usize) -> Result<NodeId, ParseError> {
         let Some(code) = self.peek() else {
             return Err(self.error(ParseErrorKind::UnexpectedEnd));
         };
@@ -818,59 +905,35 @@ impl<'a, 's> Parser<'a, 's> {
         if code == b'K' {
             let suffix_start = self.input.pos();
             let suffix = self.read_simple_string()?;
-            let text = alloc::format!("operator \"\"{}", decode(suffix));
-            let leaf = self.make(
-                Kind::OperatorName,
-                Some(Cow::Owned(text)),
-                suffix_start,
-                Vec::new(),
-            )?;
+            let suffix = decode(suffix);
+            let text = Text::Join(["operator \"\"", &suffix, "", ""]);
+            let leaf = self.make(Kind::OperatorName, Some(text), suffix_start, [])?;
             return Ok(leaf);
         }
         let spelling = double_under_operator_spelling(code)
             .ok_or_else(|| self.error(ParseErrorKind::Unsupported))?;
-        let leaf = self.make(
-            Kind::OperatorName,
-            Some(Cow::Borrowed(spelling)),
-            start,
-            Vec::new(),
-        )?;
+        let leaf = self.make(Kind::OperatorName, Some(Text::Plain(spelling)), start, [])?;
         Ok(leaf)
     }
 
-    fn fold_name(
-        &mut self,
-        base: NodeRef<'a>,
-        scope: &[NodeRef<'a>],
-        start: usize,
-    ) -> Result<NodeRef<'a>, ParseError> {
-        let mut prefix: Option<NodeRef<'a>> = None;
-        for entry in scope.iter().rev() {
-            prefix = Some(match prefix {
-                None => Rc::clone(entry),
-                Some(current) => {
-                    self.make(Kind::NestedName, None, start, [current, Rc::clone(entry)])?
-                }
-            });
-        }
-        match prefix {
-            None => Ok(base),
-            Some(prefix) => self.make(Kind::NestedName, None, start, [prefix, base]),
-        }
+    /// The name of `base` in `scope`.
+    fn fold_name(&mut self, base: NodeId, scope: List, start: usize) -> Result<NodeId, ParseError> {
+        let Some(prefix) = self.fold_scope_entries(scope, start)? else {
+            return Ok(base);
+        };
+        self.make(Kind::NestedName, None, start, [prefix, base])
     }
 
     fn fold_scope_entries(
         &mut self,
-        scope: &[NodeRef<'a>],
+        mut scope: List,
         start: usize,
-    ) -> Result<Option<NodeRef<'a>>, ParseError> {
-        let mut prefix: Option<NodeRef<'a>> = None;
-        for entry in scope.iter().rev() {
+    ) -> Result<Option<NodeId>, ParseError> {
+        let mut prefix = None;
+        while let Some(entry) = self.graph.pop_first(&mut scope) {
             prefix = Some(match prefix {
-                None => Rc::clone(entry),
-                Some(current) => {
-                    self.make(Kind::NestedName, None, start, [current, Rc::clone(entry)])?
-                }
+                None => entry,
+                Some(current) => self.make(Kind::NestedName, None, start, [current, entry])?,
             });
         }
         Ok(prefix)
@@ -878,9 +941,9 @@ impl<'a, 's> Parser<'a, 's> {
 
     // -- template arguments -----------------------------------------------
 
-    fn parse_template_args(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_template_args(&mut self) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
-        let mut args = Vec::new();
+        let mut args = List::new();
         loop {
             if self.eat(b'@') {
                 break;
@@ -911,10 +974,10 @@ impl<'a, 's> Parser<'a, 's> {
                 self.parse_member_pointer_arg(auto_nttp)?
             } else if self.consume(b"$E") {
                 let symbol = self.parse_symbol_shape()?;
-                self.memorize_symbol_identifier(&symbol)?;
+                self.memorize_symbol_identifier(symbol)?;
                 self.make(
                     Kind::TemplateParam,
-                    Some(Cow::Borrowed("&symbol")),
+                    Some(Text::Plain("&symbol")),
                     start,
                     [symbol],
                 )?
@@ -928,10 +991,10 @@ impl<'a, 's> Parser<'a, 's> {
             // Template arguments are type back-reference candidates in the
             // enclosing template context. A later digit can therefore refer
             // to an earlier argument, even one nested in a function type.
-            if is_template_type_arg(&arg) && self.input.pos() - arg_start > 1 {
-                self.memorize_type(Rc::clone(&arg))?;
+            if is_template_type_arg(self.graph.node(arg)) && self.input.pos() - arg_start > 1 {
+                self.memorize_type(arg)?;
             }
-            args.push(arg);
+            self.graph.append(&mut args, arg);
         }
         self.make(Kind::TemplateArgs, None, start, args)
     }
@@ -947,7 +1010,7 @@ impl<'a, 's> Parser<'a, 's> {
         }
     }
 
-    fn parse_member_pointer_arg(&mut self, auto_nttp: bool) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_member_pointer_arg(&mut self, auto_nttp: bool) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
         if !auto_nttp {
             self.expect(b'$')?;
@@ -957,11 +1020,11 @@ impl<'a, 's> Parser<'a, 's> {
             .ok_or_else(|| self.error(ParseErrorKind::UnexpectedEnd))?;
         self.bump(1)?;
         self.tick()?;
-        let mut children = Vec::new();
+        let mut children = List::new();
         if self.starts_with(b"?") {
             let symbol = self.parse_symbol_shape()?;
-            self.memorize_symbol_identifier(&symbol)?;
-            children.push(symbol);
+            self.memorize_symbol_identifier(symbol)?;
+            self.graph.append(&mut children, symbol);
         } else if specifier == b'1' {
             // `$1` names a symbol; only the `$H`/`$I`/`$J` data-member forms
             // may omit it.
@@ -974,10 +1037,10 @@ impl<'a, 's> Parser<'a, 's> {
             b'J' => 3,
             _ => return Err(self.error(ParseErrorKind::Unsupported)),
         };
-        children.extend(self.read_member_pointer_offsets(offsets)?);
+        self.read_member_pointer_offsets(offsets, &mut children)?;
         self.make(
             Kind::TemplateParam,
-            Some(Cow::Owned(alloc::format!("${}", char::from(specifier)))),
+            Some(Text::Format(format_args!("${}", char::from(specifier)))),
             start,
             children,
         )
@@ -991,19 +1054,20 @@ impl<'a, 's> Parser<'a, 's> {
     fn read_member_pointer_offsets(
         &mut self,
         count: usize,
-    ) -> Result<Vec<NodeRef<'a>>, ParseError> {
-        let mut offsets = Vec::with_capacity(count);
+        offsets: &mut List,
+    ) -> Result<(), ParseError> {
         for _ in 0..count {
             let start = self.input.pos();
             let offset = self.read_signed()?;
-            offsets.push(self.make(
+            let item = self.make(
                 Kind::Literal,
-                Some(Cow::Owned(alloc::format!("{offset}"))),
+                Some(Text::Format(format_args!("{offset}"))),
                 start,
-                Vec::new(),
-            )?);
+                [],
+            )?;
+            self.graph.append(offsets, item);
         }
-        Ok(offsets)
+        Ok(())
     }
 
     fn starts_data_member_pointer_arg(&self, auto_nttp: bool) -> bool {
@@ -1014,10 +1078,7 @@ impl<'a, 's> Parser<'a, 's> {
         }
     }
 
-    fn parse_data_member_pointer_arg(
-        &mut self,
-        auto_nttp: bool,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_data_member_pointer_arg(&mut self, auto_nttp: bool) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
         if !auto_nttp {
             self.expect(b'$')?;
@@ -1032,10 +1093,11 @@ impl<'a, 's> Parser<'a, 's> {
             b'G' => 3,
             _ => return Err(self.error(ParseErrorKind::Unsupported)),
         };
-        let children = self.read_member_pointer_offsets(offsets)?;
+        let mut children = List::new();
+        self.read_member_pointer_offsets(offsets, &mut children)?;
         self.make(
             Kind::TemplateParam,
-            Some(Cow::Owned(alloc::format!("${}", char::from(specifier)))),
+            Some(Text::Format(format_args!("${}", char::from(specifier)))),
             start,
             children,
         )
@@ -1049,7 +1111,7 @@ impl<'a, 's> Parser<'a, 's> {
         }
     }
 
-    fn parse_integral_arg(&mut self, auto_nttp: bool) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_integral_arg(&mut self, auto_nttp: bool) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
         if auto_nttp {
             self.expect(b'0')?;
@@ -1057,17 +1119,18 @@ impl<'a, 's> Parser<'a, 's> {
             self.expect_text(b"$0")?;
         }
         let (value, negative) = self.read_number()?;
-        let text = if negative {
-            alloc::format!("-{value}")
-        } else {
-            alloc::format!("{value}")
-        };
-        self.make(Kind::Literal, Some(Cow::Owned(text)), start, Vec::new())
+        let sign = if negative { "-" } else { "" };
+        self.make(
+            Kind::Literal,
+            Some(Text::Format(format_args!("{sign}{value}"))),
+            start,
+            [],
+        )
     }
 
     // -- special intrinsics -----------------------------------------------
 
-    fn parse_special_intrinsic(&mut self, start: usize) -> Result<Option<NodeRef<'a>>, ParseError> {
+    fn parse_special_intrinsic(&mut self, start: usize) -> Result<Option<NodeId>, ParseError> {
         if self.consume(b"?_7") {
             return self.parse_table(start, TableKind::Vftable, false).map(Some);
         }
@@ -1126,7 +1189,7 @@ impl<'a, 's> Parser<'a, 's> {
         Ok(None)
     }
 
-    fn parse_thread_safe_guard(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_thread_safe_guard(&mut self, start: usize) -> Result<NodeId, ParseError> {
         let mut index = 0_u64;
         let mut any = false;
         while let Some(byte @ b'0'..=b'9') = self.peek() {
@@ -1142,15 +1205,16 @@ impl<'a, 's> Parser<'a, 's> {
             return Err(self.error(ParseErrorKind::Invalid));
         }
         self.expect(b'@')?;
-        let mut scope = alloc::vec![self.parse_scope_piece()?];
-        scope.extend(self.parse_scope_chain()?);
+        let nearest = self.parse_scope_piece()?;
+        let mut scope = self.parse_scope_chain()?;
+        self.graph.append(&mut scope, nearest);
         let name = self
-            .fold_scope_entries(&scope, start)?
+            .fold_scope_entries(scope, start)?
             .ok_or_else(|| self.error(ParseErrorKind::UnexpectedEnd))?;
         self.expect_text(b"4HA")?;
         self.make(
             Kind::GuardVariable,
-            Some(Cow::Owned(alloc::format!("{index}"))),
+            Some(Text::Format(format_args!("{index}"))),
             start,
             [name],
         )
@@ -1161,7 +1225,7 @@ impl<'a, 's> Parser<'a, 's> {
         start: usize,
         table: TableKind,
         local: bool,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    ) -> Result<NodeId, ParseError> {
         let (name_text, kind) = match table {
             TableKind::Vftable => ("`vftable'", Kind::Vftable),
             TableKind::Vbtable => ("`vbtable'", Kind::Vbtable),
@@ -1169,7 +1233,7 @@ impl<'a, 's> Parser<'a, 's> {
         };
         let base = self.make_identifier(name_text, start)?;
         let scope = self.parse_scope_chain()?;
-        let name = self.fold_name(base, &scope, start)?;
+        let name = self.fold_name(base, scope, start)?;
         let marker = self
             .peek()
             .ok_or_else(|| self.error(ParseErrorKind::UnexpectedEnd))?;
@@ -1179,7 +1243,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.bump(1)?;
         self.tick()?;
         let (quals, _member) = self.read_qualifiers()?;
-        let mut targets = Vec::new();
+        let mut targets = List::new();
         loop {
             if self.eat(b'@') {
                 break;
@@ -1187,49 +1251,52 @@ impl<'a, 's> Parser<'a, 's> {
             if self.peek().is_none() {
                 break;
             }
-            targets.push(self.parse_fully_qualified_type_name()?);
+            let item = self.parse_fully_qualified_type_name()?;
+            self.graph.append(&mut targets, item);
         }
-        let mut text_parts = Vec::new();
-        if local {
-            text_parts.push("local");
-        }
-        if quals.const_ {
-            text_parts.push("const");
-        }
-        let text = if text_parts.is_empty() {
-            None
-        } else {
-            Some(Cow::Owned(text_parts.join(" ")))
+        let text = match (local, quals.const_) {
+            (false, false) => "",
+            (true, false) => "local",
+            (false, true) => "const",
+            (true, true) => "local const",
         };
-        let mut children = Vec::with_capacity(targets.len() + 1);
-        children.push(name);
-        children.extend(targets);
+        self.graph.prepend(&mut targets, name);
         if matches!(table, TableKind::RttiCompleteObjectLocator) {
-            let text = text.map_or(Cow::Borrowed("complete-object-locator"), |text| {
-                Cow::Owned(alloc::format!("complete-object-locator ({text})"))
-            });
-            return self.make(Kind::Rtti, Some(text), start, children);
+            let locator = "complete-object-locator";
+            let text = if text.is_empty() {
+                Text::Plain(locator)
+            } else {
+                Text::Join([locator, " (", text, ")"])
+            };
+            return self.make(Kind::Rtti, Some(text), start, targets);
         }
-        self.make(kind, text, start, children)
+        let text = (!text.is_empty()).then_some(Text::Plain(text));
+        self.make(kind, text, start, targets)
     }
 
-    fn parse_vcall_thunk(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_vcall_thunk(&mut self, start: usize) -> Result<NodeId, ParseError> {
         let base = self.make_identifier("`vcall'", start)?;
         let scope = self.parse_scope_chain()?;
-        let name = self.fold_name(base, &scope, start)?;
+        let name = self.fold_name(base, scope, start)?;
         self.expect_text(b"$B")?;
         let offset = self.read_unsigned()?;
         self.expect(b'A')?;
         let calling_conv = self.read_calling_conv()?;
-        let text = Cow::Owned(alloc::format!("vcall{{{offset}, {calling_conv}}}"));
-        self.make(Kind::VCallThunk, Some(text), start, [name])
+        self.make(
+            Kind::VCallThunk,
+            Some(Text::Format(format_args!(
+                "vcall{{{offset}, {calling_conv}}}"
+            ))),
+            start,
+            [name],
+        )
     }
 
     fn parse_local_static_guard(
         &mut self,
         start: usize,
         thread: bool,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    ) -> Result<NodeId, ParseError> {
         let name_text = if thread {
             "`local static thread guard'"
         } else {
@@ -1237,7 +1304,7 @@ impl<'a, 's> Parser<'a, 's> {
         };
         let base = self.make_identifier(name_text, start)?;
         let scope = self.parse_scope_chain()?;
-        let qualified = self.fold_name(base, &scope, start)?;
+        let qualified = self.fold_name(base, scope, start)?;
         if !self.consume(b"4IA") && !self.consume(b"5") {
             return Err(self.error(ParseErrorKind::Invalid));
         }
@@ -1246,11 +1313,15 @@ impl<'a, 's> Parser<'a, 's> {
         } else {
             0
         };
-        let text = Cow::Owned(alloc::format!("{index}"));
-        self.make(Kind::GuardVariable, Some(text), start, [qualified])
+        self.make(
+            Kind::GuardVariable,
+            Some(Text::Format(format_args!("{index}"))),
+            start,
+            [qualified],
+        )
     }
 
-    fn parse_string_literal(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_string_literal(&mut self, start: usize) -> Result<NodeId, ParseError> {
         self.expect_text(b"@_")?;
         let wide = match self.peek() {
             Some(b'0') => {
@@ -1290,7 +1361,8 @@ impl<'a, 's> Parser<'a, 's> {
         if self.peek().is_none() {
             return Err(self.error(ParseErrorKind::UnexpectedEnd));
         }
-        let mut decoded: Vec<u8> = Vec::new();
+        let mut decoded = core::mem::take(&mut self.graph.scratch().literal);
+        decoded.clear();
         let mut units_read = 0_u64;
         loop {
             if self.eat(b'@') {
@@ -1320,13 +1392,14 @@ impl<'a, 's> Parser<'a, 's> {
         while decoded.last() == Some(&0) {
             let _ = decoded.pop();
         }
-        let text = owned_text(&decoded);
-        self.make(
+        let node = self.make(
             Kind::StringLiteral,
-            Some(Cow::Owned(text)),
+            Some(Text::Plain(&decode_payload(&decoded))),
             start,
-            Vec::new(),
-        )
+            [],
+        );
+        self.graph.scratch().literal = decoded;
+        node
     }
 
     fn read_char_literal(&mut self) -> Result<u8, ParseError> {
@@ -1376,7 +1449,7 @@ impl<'a, 's> Parser<'a, 's> {
         }
     }
 
-    fn parse_rtti_type_descriptor(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_rtti_type_descriptor(&mut self, start: usize) -> Result<NodeId, ParseError> {
         let ty = self.parse_type(TypeMode::Result)?;
         self.expect_text(b"@8")?;
         if self.input.pos() != self.bytes.len() {
@@ -1384,28 +1457,29 @@ impl<'a, 's> Parser<'a, 's> {
         }
         self.make(
             Kind::Rtti,
-            Some(Cow::Borrowed("type-descriptor")),
+            Some(Text::Plain("type-descriptor")),
             start,
             [ty],
         )
     }
 
-    fn parse_rtti_base_class_descriptor(
-        &mut self,
-        start: usize,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_rtti_base_class_descriptor(&mut self, start: usize) -> Result<NodeId, ParseError> {
         let nv_offset = self.read_unsigned()?;
         let vbptr_offset = self.read_signed()?;
         let vbtable_offset = self.read_unsigned()?;
         let flags = self.read_unsigned()?;
         let base = self.make_identifier("`RTTI Base Class Descriptor'", start)?;
         let scope = self.parse_scope_chain()?;
-        let name = self.fold_name(base, &scope, start)?;
+        let name = self.fold_name(base, scope, start)?;
         let _ = self.eat(b'8');
-        let text = Cow::Owned(alloc::format!(
-            "base-class-descriptor ({nv_offset}, {vbptr_offset}, {vbtable_offset}, {flags})"
-        ));
-        self.make(Kind::Rtti, Some(text), start, [name])
+        self.make(
+            Kind::Rtti,
+            Some(Text::Format(format_args!(
+                "base-class-descriptor ({nv_offset}, {vbptr_offset}, {vbtable_offset}, {flags})"
+            ))),
+            start,
+            [name],
+        )
     }
 
     fn parse_rtti_untyped(
@@ -1413,19 +1487,19 @@ impl<'a, 's> Parser<'a, 's> {
         start: usize,
         text: &'static str,
         base_text: &'static str,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    ) -> Result<NodeId, ParseError> {
         let base = self.make_identifier(base_text, start)?;
         let scope = self.parse_scope_chain()?;
-        let name = self.fold_name(base, &scope, start)?;
+        let name = self.fold_name(base, scope, start)?;
         self.expect(b'8')?;
-        self.make(Kind::Rtti, Some(Cow::Borrowed(text)), start, [name])
+        self.make(Kind::Rtti, Some(Text::Plain(text)), start, [name])
     }
 
     fn parse_dynamic_structor(
         &mut self,
         start: usize,
         destructor: bool,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    ) -> Result<NodeId, ParseError> {
         let known_static_member = self.eat(b'?');
         let entity = self.parse_declarator(start)?;
         let kind = if destructor {
@@ -1433,7 +1507,7 @@ impl<'a, 's> Parser<'a, 's> {
         } else {
             Kind::DynamicInitializer
         };
-        if entity.kind() == Kind::Variable {
+        if self.graph.node(entity).kind() == Kind::Variable {
             let at_count = if known_static_member { 2 } else { 1 };
             for _ in 0..at_count {
                 self.expect(b'@')?;
@@ -1444,7 +1518,7 @@ impl<'a, 's> Parser<'a, 's> {
             let signature = self.parse_function_encoding(
                 ParsedName {
                     base: name,
-                    scope: Vec::new(),
+                    scope: List::new(),
                 },
                 start,
             )?;
@@ -1456,7 +1530,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.make(kind, None, start, [entity])
     }
 
-    fn parse_md5_name(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_md5_name(&mut self, start: usize) -> Result<NodeId, ParseError> {
         self.expect_text(b"??@")?;
         let digest_start = self.input.pos();
         let mut length = 0_usize;
@@ -1477,10 +1551,10 @@ impl<'a, 's> Parser<'a, 's> {
         let digest = self.consumed(digest_start, digest_start + length);
         self.expect(b'@')?;
         let _ = self.consume(b"??_R4@");
-        self.make(Kind::Md5Name, Some(decode(digest)), start, Vec::new())
+        self.make(Kind::Md5Name, Some(Text::Bytes(digest)), start, [])
     }
 
-    fn parse_typeinfo_name(&mut self, start: usize) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_typeinfo_name(&mut self, start: usize) -> Result<NodeId, ParseError> {
         self.expect(b'.')?;
         let ty = self.parse_type(TypeMode::Result)?;
         if self.input.pos() != self.bytes.len() {
@@ -1488,7 +1562,7 @@ impl<'a, 's> Parser<'a, 's> {
         }
         self.make(
             Kind::Rtti,
-            Some(Cow::Borrowed("type-descriptor-name")),
+            Some(Text::Plain("type-descriptor-name")),
             start,
             [ty],
         )
@@ -1498,34 +1572,30 @@ impl<'a, 's> Parser<'a, 's> {
 
     fn parse_encoded_symbol(
         &mut self,
-        name: ParsedName<'a>,
+        name: ParsedName,
         start: usize,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    ) -> Result<NodeId, ParseError> {
         if matches!(self.peek(), Some(b'0'..=b'4')) {
             return self.parse_variable(name, start);
         }
         self.parse_function_encoding(name, start)
     }
 
-    fn parse_variable(
-        &mut self,
-        name: ParsedName<'a>,
-        start: usize,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_variable(&mut self, name: ParsedName, start: usize) -> Result<NodeId, ParseError> {
         let storage = self.read_variable_storage_class()?;
         let ty = self.parse_type(TypeMode::Drop)?;
         let ty = self.apply_variable_qualifiers(ty)?;
-        let name = self.fold_name(name.base, &name.scope, start)?;
+        let name = self.fold_name(name.base, name.scope, start)?;
         self.make(
             Kind::Variable,
-            Some(Cow::Borrowed(storage)),
+            Some(Text::Plain(storage)),
             start,
             [name, ty],
         )
     }
 
-    fn apply_variable_qualifiers(&mut self, ty: NodeRef<'a>) -> Result<NodeRef<'a>, ParseError> {
-        let pointer_kind = pointer_like_kind(&ty);
+    fn apply_variable_qualifiers(&mut self, ty: NodeId) -> Result<NodeId, ParseError> {
+        let pointer_kind = pointer_like_kind(self.graph.node(ty));
         let ext = if pointer_kind.is_some() {
             self.read_pointer_ext_qualifiers()
         } else {
@@ -1549,31 +1619,27 @@ impl<'a, 's> Parser<'a, 's> {
     ///
     /// The qualifiers belong to the pointed-to type, the array element or the
     /// member, not to the pointer, array or member pointer itself.
-    fn apply_pointee_quals(
-        &mut self,
-        node: NodeRef<'a>,
-        quals: Quals,
-    ) -> Result<NodeRef<'a>, ParseError> {
-        match node.kind() {
+    fn apply_pointee_quals(&mut self, node: NodeId, quals: Quals) -> Result<NodeId, ParseError> {
+        match self.graph.node(node).kind() {
             Kind::QualifiedType => {
-                let inner = self.apply_pointee_quals(child_of(&node, 0)?, quals)?;
-                self.replace_child(&node, 0, inner)
+                let inner = self.apply_pointee_quals(self.child_of(node, 0)?, quals)?;
+                self.replace_child(node, 0, inner)
             }
             Kind::PointerType
             | Kind::ReferenceType
             | Kind::RvalueReferenceType
             | Kind::ArrayType => {
-                let target = self.apply_quals(child_of(&node, 0)?, quals)?;
-                self.replace_child(&node, 0, target)
+                let target = self.apply_quals(self.child_of(node, 0)?, quals)?;
+                self.replace_child(node, 0, target)
             }
             Kind::MemberPointerType => {
-                let member = child_of(&node, 1)?;
-                if member.kind() == Kind::FunctionType {
-                    let member = self.qualify_function_type(&member, quals)?;
-                    return self.replace_child(&node, 1, member);
+                let member = self.child_of(node, 1)?;
+                if self.graph.node(member).kind() == Kind::FunctionType {
+                    let member = self.qualify_function_type(member, quals)?;
+                    return self.replace_child(node, 1, member);
                 }
                 let member = self.apply_quals(member, quals)?;
-                self.replace_child(&node, 1, member)
+                self.replace_child(node, 1, member)
             }
             _ => self.apply_quals(node, quals),
         }
@@ -1583,51 +1649,57 @@ impl<'a, 's> Parser<'a, 's> {
     /// them after the parameter list rather than in the return type.
     fn qualify_function_type(
         &mut self,
-        function: &NodeRef<'a>,
+        function: NodeId,
         quals: Quals,
-    ) -> Result<NodeRef<'a>, ParseError> {
-        let mut text = function.text().map_or_else(String::new, String::from);
-        if let Some(quals) = quals.text() {
-            if !text.is_empty() {
-                text.push(' ');
-            }
-            text.push_str(&quals);
-        }
+    ) -> Result<NodeId, ParseError> {
+        let node = self.graph.node(function);
+        let text = String::from(node.text().unwrap_or_default());
+        let separator = if text.is_empty() { "" } else { " " };
         let start = self.node_start(function);
+        let children = self.graph.child_list(function);
         self.make(
             Kind::FunctionType,
-            Some(Cow::Owned(text)),
+            Some(Text::Format(format_args!("{text}{separator}{quals}"))),
             start,
-            function.children().to_vec(),
+            children,
         )
     }
 
     fn replace_child(
         &mut self,
-        node: &NodeRef<'a>,
+        node: NodeId,
         index: usize,
-        child: NodeRef<'a>,
-    ) -> Result<NodeRef<'a>, ParseError> {
+        child: NodeId,
+    ) -> Result<NodeId, ParseError> {
         let start = self.node_start(node);
-        let text = node.text().map(|text| Cow::Owned(String::from(text)));
-        let mut children = node.children().to_vec();
-        let slot = children
-            .get_mut(index)
-            .ok_or_else(|| self.error(ParseErrorKind::UnexpectedEnd))?;
-        *slot = child;
-        self.make(node.kind(), text, start, children)
+        let mut children = List::new();
+        let mut position = 0;
+        while let Some(old) = self.graph.child(node, position) {
+            let new = if position == index { child } else { old };
+            self.graph.append(&mut children, new);
+            position += 1;
+        }
+        let kind = self.graph.node(node).kind();
+        self.make(kind, Some(Text::Same(node)), start, children)
+    }
+
+    /// A child of a node, reporting a malformed node instead of panicking.
+    fn child_of(&self, node: NodeId, index: usize) -> Result<NodeId, ParseError> {
+        self.graph
+            .child(node, index)
+            .ok_or_else(|| ParseError::at(ParseErrorKind::UnexpectedEnd, self.node_start(node)))
     }
 
     fn parse_function_encoding(
         &mut self,
-        mut name: ParsedName<'a>,
+        mut name: ParsedName,
         start: usize,
-    ) -> Result<NodeRef<'a>, ParseError> {
+    ) -> Result<NodeId, ParseError> {
         let extern_c = self.consume(b"$$J0");
         let func_class = self.read_func_class()?;
         let thunk = if func_class.static_this_adjust {
             let offset = self.read_signed()?;
-            Some(alloc::format!("adjustor{{{offset}}}"))
+            Some(Adjustor::Static(offset))
         } else if func_class.virtual_this_adjust {
             let (vbptr, vboffset) = if func_class.virtual_this_adjust_ex {
                 (self.read_signed()?, self.read_signed()?)
@@ -1645,11 +1717,14 @@ impl<'a, 's> Parser<'a, 's> {
                 i64::from(self.read_signed()? as i32),
             );
             if func_class.virtual_this_adjust_ex {
-                Some(alloc::format!(
-                    "vtordispex{{{vbptr}, {vboffset}, {vtordisp}, {static_offset}}}"
+                Some(Adjustor::VtordispEx(
+                    vbptr,
+                    vboffset,
+                    vtordisp,
+                    static_offset,
                 ))
             } else {
-                Some(alloc::format!("vtordisp{{{vtordisp}, {static_offset}}}"))
+                Some(Adjustor::Vtordisp(vtordisp, static_offset))
             }
         } else {
             None
@@ -1666,37 +1741,38 @@ impl<'a, 's> Parser<'a, 's> {
             let has_this = !(func_class.global || func_class.static_);
             self.parse_function_type(has_this)?
         };
-        if let Some(ret) = &signature.ret
-            && let Some(target) = conversion_target(&name.base)
+        if let Some(ret) = signature.ret
+            && let Some(target) = conversion_target(self.graph.node(name.base))
         {
             name.base = self.make(
                 Kind::OperatorName,
-                Some(Cow::Borrowed("operator")),
+                Some(Text::Plain("operator")),
                 target,
-                [Rc::clone(ret)],
+                [ret],
             )?;
         }
-        let name = self.fold_name(name.base, &name.scope, start)?;
-        let text = modifier_text(&func_class, &signature, extern_c);
-        let mut children = Vec::with_capacity(3);
-        children.push(name);
+        let name = self.fold_name(name.base, name.scope, start)?;
+        let modifiers = func_class.modifiers(&signature, extern_c);
+        let mut children = List::new();
+        self.graph.append(&mut children, name);
         if let Some(ret) = signature.ret {
-            children.push(ret);
+            self.graph.append(&mut children, ret);
         }
-        children.push(signature.params);
+        let item = signature.params;
+        self.graph.append(&mut children, item);
         let kind = if func_class.global || func_class.no_param_list {
             Kind::Function
         } else {
             Kind::MemberFunction
         };
-        let node = self.make(kind, text, start, children)?;
-        match thunk {
-            Some(text) => self.make(Kind::Thunk, Some(Cow::Owned(text)), start, [node]),
-            None => Ok(node),
-        }
+        let node = self.make(kind, modifiers.text(), start, children)?;
+        let Some(adjustor) = thunk else {
+            return Ok(node);
+        };
+        self.make(Kind::Thunk, Some(Text::Show(&adjustor)), start, [node])
     }
 
-    fn parse_function_type(&mut self, has_this: bool) -> Result<Signature<'a>, ParseError> {
+    fn parse_function_type(&mut self, has_this: bool) -> Result<Signature, ParseError> {
         let mut quals = Quals::default();
         let mut ref_qual = None;
         if has_this {
@@ -1722,9 +1798,9 @@ impl<'a, 's> Parser<'a, 's> {
         })
     }
 
-    fn parse_function_params(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_function_params(&mut self) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
-        let mut params = Vec::new();
+        let mut params = List::new();
         if self.eat(b'X') {
             return self.make(Kind::ParameterList, None, start, params);
         }
@@ -1733,13 +1809,15 @@ impl<'a, 's> Parser<'a, 's> {
                 Some(b'@' | b'Z') | None => break,
                 Some(b'0'..=b'9') => {
                     let ty = self.backref_parameter()?;
-                    params.push(self.make_parameter(ty)?);
+                    let item = self.make_parameter(ty)?;
+                    self.graph.append(&mut params, item);
                 }
                 Some(_) => {
                     let before = self.input.pos();
                     let ty = self.parse_type(TypeMode::Drop)?;
                     let consumed = self.input.pos() - before;
-                    params.push(self.make_parameter(Rc::clone(&ty))?);
+                    let item = self.make_parameter(ty)?;
+                    self.graph.append(&mut params, item);
                     if consumed > 1 {
                         self.memorize_type(ty)?;
                     }
@@ -1755,24 +1833,20 @@ impl<'a, 's> Parser<'a, 's> {
         };
         if variadic {
             let start = self.input.pos();
-            let ellipsis = self.make(
-                Kind::BuiltinType,
-                Some(Cow::Borrowed("...")),
-                start,
-                Vec::new(),
-            )?;
-            params.push(self.make_parameter(ellipsis)?);
+            let ellipsis = self.make(Kind::BuiltinType, Some(Text::Plain("...")), start, [])?;
+            let item = self.make_parameter(ellipsis)?;
+            self.graph.append(&mut params, item);
         }
         self.make(Kind::ParameterList, None, start, params)
     }
 
-    fn empty_parameter_list(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn empty_parameter_list(&mut self) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
-        self.make(Kind::ParameterList, None, start, Vec::new())
+        self.make(Kind::ParameterList, None, start, [])
     }
 
-    fn make_parameter(&mut self, ty: NodeRef<'a>) -> Result<NodeRef<'a>, ParseError> {
-        let start = self.node_start(&ty);
+    fn make_parameter(&mut self, ty: NodeId) -> Result<NodeId, ParseError> {
+        let start = self.node_start(ty);
         self.make(Kind::Parameter, None, start, [ty])
     }
 
@@ -1958,11 +2032,11 @@ impl<'a, 's> Parser<'a, 's> {
         quals
     }
 
-    fn memorize_symbol_identifier(&mut self, symbol: &NodeRef<'a>) -> Result<(), ParseError> {
-        let Some(name) = symbol.child(0) else {
+    fn memorize_symbol_identifier(&mut self, symbol: NodeId) -> Result<(), ParseError> {
+        let Some(name) = self.graph.node(symbol).child(0) else {
             return Ok(());
         };
-        let identifier = innermost_name(&name);
+        let identifier = innermost_name(name).id;
         self.memorize_name(identifier)
     }
 
@@ -1994,14 +2068,14 @@ impl<'a, 's> Parser<'a, 's> {
 
     // -- types -------------------------------------------------------------
 
-    fn parse_type(&mut self, mode: TypeMode) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_type(&mut self, mode: TypeMode) -> Result<NodeId, ParseError> {
         self.enter()?;
         let result = self.parse_type_inner(mode);
         self.leave();
         result
     }
 
-    fn parse_type_inner(&mut self, mode: TypeMode) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_type_inner(&mut self, mode: TypeMode) -> Result<NodeId, ParseError> {
         let leading = if mode == TypeMode::Mangle || (mode == TypeMode::Result && self.eat(b'?')) {
             self.read_qualifiers()?.0
         } else {
@@ -2011,7 +2085,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.apply_quals(ty, leading)
     }
 
-    fn parse_type_unqualified(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_type_unqualified(&mut self) -> Result<NodeId, ParseError> {
         if matches!(self.peek(), Some(b'0'..=b'9')) {
             return self.backref_type();
         }
@@ -2043,7 +2117,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.parse_primitive_type()
     }
 
-    fn parse_tagged_type(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_tagged_type(&mut self) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
         let tag = match self.peek() {
             Some(b'T') => "union",
@@ -2062,7 +2136,7 @@ impl<'a, 's> Parser<'a, 's> {
             self.tick()?;
         }
         let name = self.parse_fully_qualified_type_name()?;
-        self.make(Kind::TaggedType, Some(Cow::Borrowed(tag)), start, [name])
+        self.make(Kind::TaggedType, Some(Text::Plain(tag)), start, [name])
     }
 
     fn is_pointer_type(&self) -> bool {
@@ -2095,7 +2169,7 @@ impl<'a, 's> Parser<'a, 's> {
         matches!(self.bytes.get(index).copied(), Some(b'Q'..=b'T'))
     }
 
-    fn parse_pointer_type(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_pointer_type(&mut self) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
         let (pointer_quals, affinity) = self.read_pointer_cv_qualifiers()?;
         if self.eat(b'6') {
@@ -2133,7 +2207,7 @@ impl<'a, 's> Parser<'a, 's> {
         )
     }
 
-    fn parse_member_pointer_type(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_member_pointer_type(&mut self) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
         let (pointer_quals, _affinity) = self.read_pointer_cv_qualifiers()?;
         let ext = self.read_pointer_ext_qualifiers();
@@ -2191,15 +2265,17 @@ impl<'a, 's> Parser<'a, 's> {
         }
     }
 
-    fn parse_array_type(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_array_type(&mut self) -> Result<NodeId, ParseError> {
         self.expect(b'Y')?;
         let rank = self.read_unsigned()?;
         if rank == 0 {
             return Err(self.error(ParseErrorKind::Invalid));
         }
-        let mut dimensions = Vec::new();
+        // An element type may be an array too, so the dimensions are a stack.
+        let outer = self.graph.scratch().dimensions.len();
         for _ in 0..rank {
-            dimensions.push(self.read_unsigned()?);
+            let dimension = self.read_unsigned()?;
+            self.graph.scratch().dimensions.push(dimension);
         }
         let quals = if self.consume(b"$$C") {
             let (element_quals, member) = self.read_qualifiers()?;
@@ -2211,15 +2287,21 @@ impl<'a, 's> Parser<'a, 's> {
             Quals::default()
         };
         let mut node = self.parse_type(TypeMode::Drop)?;
-        for dimension in dimensions.into_iter().rev() {
-            let text = Cow::Owned(alloc::format!("{dimension}"));
-            let node_start = self.node_start(&node);
-            node = self.make(Kind::ArrayType, Some(text), node_start, [node])?;
+        while self.graph.scratch().dimensions.len() > outer
+            && let Some(dimension) = self.graph.scratch().dimensions.pop()
+        {
+            let node_start = self.node_start(node);
+            node = self.make(
+                Kind::ArrayType,
+                Some(Text::Format(format_args!("{dimension}"))),
+                node_start,
+                [node],
+            )?;
         }
         self.apply_quals(node, quals)
     }
 
-    fn parse_function_type_node(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_function_type_node(&mut self) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
         let has_this = if self.consume(b"$$A8@@") {
             true
@@ -2234,32 +2316,33 @@ impl<'a, 's> Parser<'a, 's> {
     fn make_function_type_node(
         &mut self,
         start: usize,
-        signature: Signature<'a>,
-    ) -> Result<NodeRef<'a>, ParseError> {
-        let text = type_modifier_text(&signature);
-        let mut children = Vec::with_capacity(2);
+        signature: Signature,
+    ) -> Result<NodeId, ParseError> {
+        let modifiers = FuncClass::default().modifiers(&signature, false);
+        let mut children = List::new();
         if let Some(ret) = signature.ret {
-            children.push(ret);
+            self.graph.append(&mut children, ret);
         }
-        children.push(signature.params);
-        self.make(Kind::FunctionType, text, start, children)
+        let item = signature.params;
+        self.graph.append(&mut children, item);
+        self.make(Kind::FunctionType, modifiers.text(), start, children)
     }
 
-    fn parse_custom_type(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_custom_type(&mut self) -> Result<NodeId, ParseError> {
         self.expect(b'?')?;
         let name = self.parse_unqualified_type_name(NameBackref::Simple)?;
         self.expect(b'@')?;
         Ok(name)
     }
 
-    fn parse_primitive_type(&mut self) -> Result<NodeRef<'a>, ParseError> {
+    fn parse_primitive_type(&mut self) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
         if self.consume(b"$$T") {
             return self.make(
                 Kind::BuiltinType,
-                Some(Cow::Borrowed("std::nullptr_t")),
+                Some(Text::Plain("std::nullptr_t")),
                 start,
-                Vec::new(),
+                [],
             );
         }
         let Some(byte) = self.peek() else {
@@ -2304,36 +2387,19 @@ impl<'a, 's> Parser<'a, 's> {
             }
             _ => return Err(self.error(ParseErrorKind::Unsupported)),
         };
-        self.make(
-            Kind::BuiltinType,
-            Some(Cow::Borrowed(name)),
-            start,
-            Vec::new(),
-        )
+        self.make(Kind::BuiltinType, Some(Text::Plain(name)), start, [])
     }
 
-    fn apply_quals(&mut self, node: NodeRef<'a>, quals: Quals) -> Result<NodeRef<'a>, ParseError> {
+    fn apply_quals(&mut self, node: NodeId, quals: Quals) -> Result<NodeId, ParseError> {
         if quals.is_empty() {
             return Ok(node);
         }
-        let Some(text) = quals.text() else {
-            return Ok(node);
-        };
-        let start = self.node_start(&node);
-        self.make(Kind::QualifiedType, Some(Cow::Owned(text)), start, [node])
+        let start = self.node_start(node);
+        self.make(Kind::QualifiedType, Some(Text::Show(&quals)), start, [node])
     }
 
-    fn make_identifier(
-        &mut self,
-        text: &'static str,
-        start: usize,
-    ) -> Result<NodeRef<'a>, ParseError> {
-        let leaf = self.make(
-            Kind::Identifier,
-            Some(Cow::Borrowed(text)),
-            start,
-            Vec::new(),
-        )?;
+    fn make_identifier(&mut self, text: &'static str, start: usize) -> Result<NodeId, ParseError> {
+        let leaf = self.make(Kind::Identifier, Some(Text::Plain(text)), start, [])?;
         self.make(Kind::UnqualifiedName, None, start, [leaf])
     }
 }
@@ -2447,7 +2513,7 @@ const fn double_under_operator_spelling(code: u8) -> Option<&'static str> {
     })
 }
 
-fn conversion_target(node: &NodeRef<'_>) -> Option<usize> {
+fn conversion_target(node: NodeRef<'_>) -> Option<usize> {
     if node.kind() == Kind::UnqualifiedName
         && let Some(child) = node.child(0)
         && child.kind() == Kind::OperatorName
@@ -2459,59 +2525,8 @@ fn conversion_target(node: &NodeRef<'_>) -> Option<usize> {
     None
 }
 
-fn modifier_text(
-    func_class: &FuncClass,
-    signature: &Signature<'_>,
-    extern_c: bool,
-) -> Option<Cow<'static, str>> {
-    let mut parts: Vec<String> = Vec::new();
-    if extern_c {
-        parts.push("extern \"C\"".into());
-    }
-    if let Some(access) = func_class.access {
-        parts.push(access.into());
-    }
-    if func_class.static_ {
-        parts.push("static".into());
-    } else if func_class.virtual_ {
-        parts.push("virtual".into());
-    }
-    if !signature.calling_conv.is_empty() {
-        parts.push(signature.calling_conv.into());
-    }
-    if let Some(quals) = signature.quals.text() {
-        parts.push(quals);
-    }
-    if let Some(reference) = signature.ref_qual {
-        parts.push(reference.into());
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(Cow::Owned(parts.join(" ")))
-    }
-}
-
-fn type_modifier_text(signature: &Signature<'_>) -> Option<Cow<'static, str>> {
-    let mut parts: Vec<String> = Vec::new();
-    if !signature.calling_conv.is_empty() {
-        parts.push(signature.calling_conv.into());
-    }
-    if let Some(quals) = signature.quals.text() {
-        parts.push(quals);
-    }
-    if let Some(reference) = signature.ref_qual {
-        parts.push(reference.into());
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(Cow::Owned(parts.join(" ")))
-    }
-}
-
 /// True when a name is a constructor, destructor or conversion operator.
-fn is_structor_or_conversion(node: &NodeRef<'_>) -> bool {
+fn is_structor_or_conversion(node: NodeRef<'_>) -> bool {
     match node.kind() {
         Kind::UnqualifiedName => node.child(0).is_some_and(|child| {
             matches!(child.kind(), Kind::CtorDtorName)
@@ -2521,47 +2536,34 @@ fn is_structor_or_conversion(node: &NodeRef<'_>) -> bool {
         }),
         Kind::Name => node
             .child(0)
-            .is_some_and(|child| is_structor_or_conversion(&child)),
+            .is_some_and(|child| is_structor_or_conversion(child)),
         _ => false,
     }
 }
 
 /// The innermost unqualified component of a qualified name.
-fn innermost_name<'a>(node: &NodeRef<'a>) -> NodeRef<'a> {
+fn innermost_name(node: NodeRef<'_>) -> NodeRef<'_> {
     match node.kind() {
-        Kind::NestedName => node
-            .child(1)
-            .map_or_else(|| Rc::clone(node), |child| innermost_name(&child)),
-        Kind::LocalName => node
-            .child(1)
-            .map_or_else(|| Rc::clone(node), |child| innermost_name(&child)),
-        _ => Rc::clone(node),
+        Kind::NestedName | Kind::LocalName => node.child(1).map_or(node, innermost_name),
+        _ => node,
     }
 }
 
 /// The pointer-like kind under any cv-qualifier wrappers.
-fn pointer_like_kind(node: &NodeRef<'_>) -> Option<Kind> {
+fn pointer_like_kind(node: NodeRef<'_>) -> Option<Kind> {
     match node.kind() {
         Kind::PointerType
         | Kind::ReferenceType
         | Kind::RvalueReferenceType
         | Kind::MemberPointerType => Some(node.kind()),
-        Kind::QualifiedType => node.child(0).and_then(|child| pointer_like_kind(&child)),
+        Kind::QualifiedType => node.child(0).and_then(|child| pointer_like_kind(child)),
         _ => None,
     }
 }
 
-/// A child of a node, reporting a malformed node instead of panicking.
-fn child_of<'a>(node: &NodeRef<'a>, index: usize) -> Result<NodeRef<'a>, ParseError> {
-    node.child(index).ok_or_else(|| {
-        let position = node.span().map_or(0, |range| range.start as usize);
-        ParseError::at(ParseErrorKind::UnexpectedEnd, position)
-    })
-}
-
 /// True for a template argument that denotes a type and can therefore be
 /// addressed by a type back-reference.
-fn is_template_type_arg(node: &NodeRef<'_>) -> bool {
+fn is_template_type_arg(node: NodeRef<'_>) -> bool {
     matches!(
         node.kind(),
         Kind::BuiltinType
@@ -2612,8 +2614,8 @@ const TEXT_BYTES_PER_WORK: usize = 64;
 /// A back-reference shares its node, so a graph reached through one is equal by
 /// identity. Two separately spelled graphs are walked once per reference, which
 /// `fuel` bounds: each visited pair costs one unit, plus its compared text.
-fn same_node(left: &NodeRef<'_>, right: &NodeRef<'_>, fuel: &mut usize) -> Option<bool> {
-    if Rc::ptr_eq(left, right) {
+fn same_node(left: NodeRef<'_>, right: NodeRef<'_>, fuel: &mut usize) -> Option<bool> {
+    if left == right {
         return Some(true);
     }
     let text_len = left.text().map_or(0, str::len);

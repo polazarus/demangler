@@ -1,5 +1,11 @@
-//! A `Demangler` reuses its memory: once warm, Rust symbols allocate nothing.
-#![cfg(feature = "rust")]
+//! A `Demangler` reuses its memory: once warm, C++ and Rust symbols allocate
+//! nothing.
+#![cfg(any(
+    feature = "rust",
+    feature = "cpp-itanium",
+    feature = "cpp-msvc",
+    feature = "cpp-gnu-v2"
+))]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -31,12 +37,29 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-const SYMBOLS: [&str; 5] = [
+const SYMBOLS: &[&str] = &[
+    #[cfg(feature = "rust")]
     "_ZN71_$LT$Test$u20$$u2b$$u20$$u27$static$u20$as$u20$foo..Bar$LT$Test$GT$$GT$3bar17h05af221e174051e9E",
+    #[cfg(feature = "rust")]
     "_RMC0TTTTTTpB8_EB7_EB6_EB5_EB4_EB3_E",
+    #[cfg(feature = "rust")]
     "_RNCNCNgCs6DXkGYLi8lr_2cc5spawn00B5_",
+    #[cfg(feature = "rust")]
     "_RIC0Kanb_E",
+    #[cfg(feature = "rust")]
     "_RNvNtCs1234_4test3foo3bar",
+    #[cfg(feature = "cpp-itanium")]
+    "_ZNSt6vectorIiSaIiEE9push_backERKi",
+    #[cfg(feature = "cpp-itanium")]
+    "_ZTV3foo",
+    #[cfg(feature = "cpp-msvc")]
+    "?method@?$klass@H@ns@@QEBAIPEAY02$$CBHAEBV12@@Z",
+    #[cfg(feature = "cpp-msvc")]
+    "??_C@_05CFPLBAOH@hello?6?$AA@",
+    #[cfg(feature = "cpp-gnu-v2")]
+    "insert__t4list1ZiPiT1",
+    #[cfg(feature = "cpp-gnu-v2")]
+    "bar__3foo",
 ];
 
 fn count(demangler: &Demangler) -> usize {
@@ -62,7 +85,10 @@ fn a_warm_demangler_does_not_allocate() {
 #[test]
 fn a_selection_shares_the_memory() {
     let demangler = Demangler::new();
-    let selection = demangler.selection().allow(Language::Rust);
+    let selection = demangler
+        .selection()
+        .allow(Language::Rust)
+        .allow(Language::Cpp);
     for _ in 0..2 {
         let _ = count(&demangler);
     }
@@ -76,10 +102,10 @@ fn a_selection_shares_the_memory() {
 #[test]
 fn results_do_not_borrow_the_demangler() {
     let kept: Vec<_> = SYMBOLS
-        .into_iter()
+        .iter()
         .map(|symbol| Demangler::new().demangle(symbol).unwrap())
         .collect();
-    for (symbol, result) in SYMBOLS.into_iter().zip(&kept) {
+    for (symbol, result) in SYMBOLS.iter().zip(&kept) {
         let again = Demangler::new().demangle(symbol).unwrap();
         assert_eq!(result.to_string(), again.to_string());
     }

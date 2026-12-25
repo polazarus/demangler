@@ -67,7 +67,7 @@ fn msvc_lit_corpus_baseline() {
             Ok(ast) => {
                 accepted += 1;
                 assert!(
-                    !has_opaque(&ast.root()),
+                    !has_opaque(ast.root()),
                     "{symbol} accepted with an Opaque node"
                 );
                 assert_eq!(ast.root().kind(), Kind::Encoding, "{symbol}");
@@ -156,7 +156,7 @@ fn msvc_real_binary_exports_parse() {
             let ast = match cpp::parse(symbol.as_bytes(), demangler::Budget::default()) {
                 Ok(ast) => {
                     assert_eq!(ast.root().kind(), Kind::Encoding, "{symbol}");
-                    assert!(!has_opaque(&ast.root()), "{symbol} contains Opaque");
+                    assert!(!has_opaque(ast.root()), "{symbol} contains Opaque");
                     ast
                 }
                 Err(error) => {
@@ -204,11 +204,12 @@ fn normalize_msvc_text(text: &str) -> String {
 
 #[test]
 fn msvc_shapes_are_inspectable() {
-    let function = shape("?foo@@YAXXZ");
+    let function = parse("?foo@@YAXXZ");
+    let function = shape(&function);
     assert_eq!(function.kind(), Kind::Function);
     assert_eq!(function.text(), Some("__cdecl"));
     assert_eq!(
-        kinds(&function),
+        kinds(function),
         vec![
             Kind::UnqualifiedName,
             Kind::BuiltinType,
@@ -216,55 +217,68 @@ fn msvc_shapes_are_inspectable() {
         ]
     );
 
-    let method = shape("?method@Struct@@QEAAXXZ");
+    let method = parse("?method@Struct@@QEAAXXZ");
+    let method = shape(&method);
     assert_eq!(method.kind(), Kind::MemberFunction);
     assert_eq!(method.text(), Some("public: __cdecl"));
     assert_eq!(method.child(0).unwrap().kind(), Kind::NestedName);
 
-    let variable = shape("?x@@3HA");
+    let variable = parse("?x@@3HA");
+    let variable = shape(&variable);
     assert_eq!(variable.kind(), Kind::Variable);
     assert_eq!(variable.text(), Some("global"));
     assert_eq!(
-        kinds(&variable),
+        kinds(variable),
         vec![Kind::UnqualifiedName, Kind::BuiltinType]
     );
 
-    let member_variable = shape("?var@Struct@@2HA");
+    let member_variable = parse("?var@Struct@@2HA");
+    let member_variable = shape(&member_variable);
     assert_eq!(member_variable.kind(), Kind::Variable);
     assert_eq!(member_variable.text(), Some("public-static"));
 
-    let pointer = shape("?ptr@@3PEAHA");
+    let pointer = parse("?ptr@@3PEAHA");
+    let pointer = shape(&pointer);
     assert_eq!(pointer.child(1).unwrap().kind(), Kind::PointerType);
 
-    let thunk = shape("?f@C@@WBA@EAAHXZ");
+    let thunk = parse("?f@C@@WBA@EAAHXZ");
+    let thunk = shape(&thunk);
     assert_eq!(thunk.kind(), Kind::Thunk);
     assert_eq!(thunk.text(), Some("adjustor{16}"));
     let inner = thunk.child(0).unwrap();
     assert_eq!(inner.kind(), Kind::MemberFunction);
     assert!(inner.text().unwrap().contains("virtual"));
+}
 
-    let function_table = shape("??_7Base@@6B@");
+#[test]
+fn msvc_special_shapes_are_inspectable() {
+    let function_table = parse("??_7Base@@6B@");
+    let function_table = shape(&function_table);
     assert_eq!(function_table.kind(), Kind::Vftable);
     assert_eq!(function_table.text(), Some("const"));
     assert_eq!(function_table.child(0).unwrap().kind(), Kind::NestedName);
 
-    let base_table = shape("??_8Middle2@@7B@");
+    let base_table = parse("??_8Middle2@@7B@");
+    let base_table = shape(&base_table);
     assert_eq!(base_table.kind(), Kind::Vbtable);
     assert_eq!(base_table.text(), Some("const"));
 
-    let type_descriptor = shape("??_R0?AUBase@@@8");
+    let type_descriptor = parse("??_R0?AUBase@@@8");
+    let type_descriptor = shape(&type_descriptor);
     assert_eq!(type_descriptor.kind(), Kind::Rtti);
     assert_eq!(type_descriptor.text(), Some("type-descriptor"));
     assert_eq!(type_descriptor.child(0).unwrap().kind(), Kind::TaggedType);
 
-    let base_descriptor = shape("??_R1A@?0A@EA@Base@@8");
+    let base_descriptor = parse("??_R1A@?0A@EA@Base@@8");
+    let base_descriptor = shape(&base_descriptor);
     assert_eq!(base_descriptor.kind(), Kind::Rtti);
     assert_eq!(
         base_descriptor.text(),
         Some("base-class-descriptor (0, -1, 0, 64)")
     );
 
-    let object_locator = shape("??_R4Base@@6B@");
+    let object_locator = parse("??_R4Base@@6B@");
+    let object_locator = shape(&object_locator);
     assert_eq!(object_locator.kind(), Kind::Rtti);
     assert!(
         object_locator
@@ -273,28 +287,38 @@ fn msvc_shapes_are_inspectable() {
             .starts_with("complete-object-locator")
     );
 
-    let string = shape("??_C@_02PCEFGMJL@hi?$AA@");
+    let string = parse("??_C@_02PCEFGMJL@hi?$AA@");
+    let string = shape(&string);
     assert_eq!(string.kind(), Kind::StringLiteral);
     assert_eq!(string.text(), Some("hi"));
 
-    let vcall = shape("??_9Base@@$B7AA");
+    // A literal keeps its bytes: a line break and a backslash are not escaped.
+    let string = parse("??_C@_03PCEFGMJL@a?6?2?$AA@");
+    assert_eq!(shape(&string).text(), Some("a\n\\"));
+
+    let vcall = parse("??_9Base@@$B7AA");
+    let vcall = shape(&vcall);
     assert_eq!(vcall.kind(), Kind::VCallThunk);
     assert!(vcall.text().unwrap().starts_with("vcall{8"));
 
-    let guard = shape("??_B?1??getS@@YAAAUS@@XZ@51");
+    let guard = parse("??_B?1??getS@@YAAAUS@@XZ@51");
+    let guard = shape(&guard);
     assert_eq!(guard.kind(), Kind::GuardVariable);
     assert_eq!(guard.text(), Some("2"));
     assert_eq!(guard.child(0).unwrap().kind(), Kind::NestedName);
 
-    let thread_guard = shape("?$TSS0@?1??f@@YAHXZ@4HA");
+    let thread_guard = parse("?$TSS0@?1??f@@YAHXZ@4HA");
+    let thread_guard = shape(&thread_guard);
     assert_eq!(thread_guard.kind(), Kind::GuardVariable);
     assert_eq!(thread_guard.text(), Some("0"));
     assert_eq!(thread_guard.child(0).unwrap().kind(), Kind::LocalName);
 
-    let initializer = shape("??__EFoo@@YAXXZ");
+    let initializer = parse("??__EFoo@@YAXXZ");
+    let initializer = shape(&initializer);
     assert_eq!(initializer.kind(), Kind::DynamicInitializer);
 
-    let static_initializer = shape("??__E?i@C@@0HA@@YAXXZ");
+    let static_initializer = parse("??__E?i@C@@0HA@@YAXXZ");
+    let static_initializer = shape(&static_initializer);
     assert_eq!(static_initializer.kind(), Kind::DynamicInitializer);
     assert_eq!(static_initializer.child(0).unwrap().kind(), Kind::Variable);
     assert_eq!(
@@ -302,19 +326,22 @@ fn msvc_shapes_are_inspectable() {
         Some("private-static")
     );
 
-    let typeinfo_name = shape(".?AUStruct@@");
+    let typeinfo_name = parse(".?AUStruct@@");
+    let typeinfo_name = shape(&typeinfo_name);
     assert_eq!(typeinfo_name.kind(), Kind::Rtti);
     assert_eq!(typeinfo_name.text(), Some("type-descriptor-name"));
 
-    let md5 = shape("??@a6a285da2eea70dba6b578022be61d81@");
+    let md5 = parse("??@a6a285da2eea70dba6b578022be61d81@");
+    let md5 = shape(&md5);
     assert_eq!(md5.kind(), Kind::Md5Name);
     assert_eq!(md5.text(), Some("a6a285da2eea70dba6b578022be61d81"));
 
-    let template = shape("??$taker@HHU?$Single@U?$Pair@DF@@@@@@YAHHHU?$Single@U?$Pair@DF@@@@@Z");
+    let template = parse("??$taker@HHU?$Single@U?$Pair@DF@@@@@@YAHHHU?$Single@U?$Pair@DF@@@@@Z");
+    let template = shape(&template);
     let name = template.child(0).unwrap();
     assert_eq!(name.kind(), Kind::Name);
     assert_eq!(name.child(1).unwrap().kind(), Kind::TemplateArgs);
-    assert!(!has_opaque(&template));
+    assert!(!has_opaque(template));
 }
 
 #[test]
@@ -457,23 +484,24 @@ fn msvc_budgets_are_enforced() {
     );
 }
 
-fn shape(symbol: &str) -> NodeRef<'_> {
-    let ast = cpp::parse(symbol.as_bytes(), demangler::Budget::default())
-        .unwrap_or_else(|error| panic!("{symbol}: {error}"));
+fn parse(symbol: &str) -> cpp::Ast<'_> {
+    cpp::parse(symbol.as_bytes(), demangler::Budget::default())
+        .unwrap_or_else(|error| panic!("{symbol}: {error}"))
+}
+
+fn shape<'t>(ast: &'t cpp::Ast<'_>) -> NodeRef<'t> {
     ast.root().child(0).unwrap()
 }
 
 fn text(symbol: &str) -> String {
-    cpp::parse(symbol.as_bytes(), demangler::Budget::default())
-        .unwrap_or_else(|error| panic!("{symbol}: {error}"))
-        .to_string()
+    parse(symbol).to_string()
 }
 
-fn kinds(node: &NodeRef<'_>) -> Vec<Kind> {
-    node.children().iter().map(|child| child.kind()).collect()
+fn kinds(node: NodeRef<'_>) -> Vec<Kind> {
+    node.children().iter().map(NodeRef::kind).collect()
 }
 
-fn has_opaque(node: &NodeRef<'_>) -> bool {
+fn has_opaque(node: NodeRef<'_>) -> bool {
     node.kind() == Kind::Opaque || node.children().iter().any(has_opaque)
 }
 
@@ -747,7 +775,8 @@ fn msvc_member_pointer_template_arguments() {
 
     // The offsets are retained as decimal `Kind::Literal` children, after the
     // referenced symbol when the production encodes one.
-    let variable = shape("?n@@3U?$J@UN@@$HA@@@A");
+    let variable = parse("?n@@3U?$J@UN@@$HA@@@A");
+    let variable = shape(&variable);
     let value = variable
         .child(1)
         .unwrap()
@@ -759,10 +788,11 @@ fn msvc_member_pointer_template_arguments() {
         .unwrap();
     assert_eq!(value.kind(), Kind::TemplateParam);
     assert_eq!(value.text(), Some("$H"));
-    assert_eq!(kinds(&value), vec![Kind::Literal]);
+    assert_eq!(kinds(value), vec![Kind::Literal]);
     assert_eq!(value.child(0).unwrap().text(), Some("0"));
 
-    let function = shape("??$CallMethod@UM@@$H?f@1@QAEXXZA@@@YAXAAUM@@@Z");
+    let function = parse("??$CallMethod@UM@@$H?f@1@QAEXXZA@@@YAXAAUM@@@Z");
+    let function = shape(&function);
     let value = function
         .child(0)
         .unwrap()
@@ -771,7 +801,7 @@ fn msvc_member_pointer_template_arguments() {
         .child(1)
         .unwrap();
     assert_eq!(value.text(), Some("$H"));
-    assert_eq!(kinds(&value), vec![Kind::MemberFunction, Kind::Literal]);
+    assert_eq!(kinds(value), vec![Kind::MemberFunction, Kind::Literal]);
     assert_eq!(value.child(1).unwrap().text(), Some("0"));
 }
 
@@ -808,10 +838,12 @@ fn msvc_dynamic_initializer_signatures() {
 
     // A static data member keeps `[entity, signature]`; a function entity is
     // the encoding itself and has no signature child.
-    let static_member = shape("??__E?i@C@@0HA@@YAXXZ");
+    let static_member = parse("??__E?i@C@@0HA@@YAXXZ");
+    let static_member = shape(&static_member);
     assert_eq!(static_member.kind(), Kind::DynamicInitializer);
-    assert_eq!(kinds(&static_member), vec![Kind::Variable, Kind::Function]);
-    let function = shape("??__EFoo@@YAXXZ");
+    assert_eq!(kinds(static_member), vec![Kind::Variable, Kind::Function]);
+    let function = parse("??__EFoo@@YAXXZ");
+    let function = shape(&function);
     assert_eq!(function.kind(), Kind::DynamicInitializer);
-    assert_eq!(kinds(&function), vec![Kind::Function]);
+    assert_eq!(kinds(function), vec![Kind::Function]);
 }

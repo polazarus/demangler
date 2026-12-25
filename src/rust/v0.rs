@@ -15,10 +15,11 @@
 
 use alloc::vec::Vec;
 
+use crate::arena::{NodeId, Range};
 use crate::parse::{Checkpoint, Cursor, State};
 use crate::{BudgetKind, ParseError};
 
-use super::arena::{Arena, NodeId, Range, Scratch, Text};
+use super::arena::{Arena, Scratch, Text};
 use super::node::{
     AdtConstKind, Builder, ConstValueKind, ImplKind, Kind, List, Namespace, NodeData, ParserLimits,
     PatternKind, Span,

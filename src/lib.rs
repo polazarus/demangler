@@ -18,7 +18,8 @@
 //!
 //! # Thread safety
 //!
-//! C++, Rust and Swift retain `Rc`-owned node graphs, so [`Demangled`] is
+//! C++ and Rust results share reused memory with their [`Demangler`] and Swift
+//! retains `Rc`-owned nodes, so [`Demangled`] is
 //! `!Send + !Sync`. Demangle again on the target thread instead of moving a
 //! value across threads.
 //!
@@ -190,6 +191,14 @@ extern crate std;
 
 mod budget;
 
+#[cfg(any(
+    feature = "cpp-itanium",
+    feature = "cpp-msvc",
+    feature = "cpp-gnu-v2",
+    feature = "rust"
+))]
+mod arena;
+
 /// C++ ABI parsers and inspectable syntax tree.
 ///
 /// Enable all dialects with `cpp`, or select `cpp-itanium`, `cpp-msvc` and/or
@@ -201,6 +210,8 @@ mod demangler;
 
 mod detection;
 mod parse;
+
+mod pools;
 
 mod error;
 

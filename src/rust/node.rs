@@ -19,7 +19,8 @@ use crate::budget::{EffectiveBudget, clamp};
 use crate::parse::Limits;
 use crate::{BudgetKind, ParseError};
 
-use super::arena::{Arena, NodeId, Text, Tree};
+use super::arena::{Arena, Text, Tree};
+use crate::arena::NodeId;
 
 /// Default maximum nesting depth of the parser.
 ///
@@ -562,7 +563,7 @@ impl<'p> Builder<'p> {
         children: &[NodeId],
     ) -> Result<NodeId, ParseError> {
         self.charge_node()?;
-        Ok(self.arena.push(kind, text, span, data, children))
+        Ok(self.arena.push_node(kind, text, span, data, children))
     }
 
     /// [`Self::node`] with the children pushed since `list` was opened.
@@ -576,7 +577,7 @@ impl<'p> Builder<'p> {
     ) -> Result<NodeId, ParseError> {
         self.charge_node()?;
         let children = &self.stack[list.0..];
-        let id = self.arena.push(kind, text, span, data, children);
+        let id = self.arena.push_node(kind, text, span, data, children);
         self.stack.truncate(list.0);
         Ok(id)
     }

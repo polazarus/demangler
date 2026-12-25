@@ -12,13 +12,16 @@ fn root_kind(symbol: &str) -> Kind {
         .kind()
 }
 
-fn child_kinds(node: &NodeRef<'_>) -> Vec<Kind> {
-    node.children().iter().map(|child| child.kind()).collect()
+fn child_kinds(node: NodeRef<'_>) -> Vec<Kind> {
+    node.children()
+        .iter()
+        .map(super::super::node::NodeRef::kind)
+        .collect()
 }
 
-fn find_text<'a>(node: &NodeRef<'a>, text: &str) -> Option<NodeRef<'a>> {
+fn find_text<'a>(node: NodeRef<'a>, text: &str) -> Option<NodeRef<'a>> {
     if node.text() == Some(text) {
-        return Some(Rc::clone(node));
+        return Some(node);
     }
     node.children()
         .iter()
@@ -26,9 +29,9 @@ fn find_text<'a>(node: &NodeRef<'a>, text: &str) -> Option<NodeRef<'a>> {
 }
 
 /// Find the first node of `kind` in the graph.
-fn find_kind<'a>(node: &NodeRef<'a>, kind: Kind) -> Option<NodeRef<'a>> {
+fn find_kind(node: NodeRef<'_>, kind: Kind) -> Option<NodeRef<'_>> {
     if node.kind() == kind {
-        return Some(Rc::clone(node));
+        return Some(node);
     }
     node.children()
         .iter()
@@ -36,7 +39,7 @@ fn find_kind<'a>(node: &NodeRef<'a>, kind: Kind) -> Option<NodeRef<'a>> {
 }
 
 /// True when the graph holds a nested name qualified by a template-id.
-fn has_nested_template_id(node: &NodeRef<'_>) -> bool {
+fn has_nested_template_id(node: NodeRef<'_>) -> bool {
     (node.kind() == Kind::NestedName
         && node
             .children()
@@ -45,7 +48,7 @@ fn has_nested_template_id(node: &NodeRef<'_>) -> bool {
         || node.children().iter().any(has_nested_template_id)
 }
 
-fn count_nodes(node: &NodeRef<'_>) -> usize {
+fn count_nodes(node: NodeRef<'_>) -> usize {
     1 + node.children().iter().map(count_nodes).sum::<usize>()
 }
 
@@ -68,7 +71,7 @@ fn parses_function_with_parameters() {
     let function = ast.root().child(0).unwrap();
     assert_eq!(function.kind(), Kind::Function);
     assert_eq!(
-        child_kinds(&function),
+        child_kinds(function),
         alloc::vec![Kind::UnqualifiedName, Kind::ParameterList]
     );
     let parameters = function.child(1).unwrap();
@@ -103,7 +106,7 @@ fn parses_nested_names() {
     let name = function.child(0).unwrap();
     assert_eq!(name.kind(), Kind::NestedName);
     assert_eq!(
-        child_kinds(&name),
+        child_kinds(name),
         alloc::vec![Kind::UnqualifiedName, Kind::UnqualifiedName]
     );
     assert_eq!(name.child(0).unwrap().child(0).unwrap().text(), Some("Foo"));
@@ -288,7 +291,14 @@ fn operator_code_table_is_exhaustive() {
 /// A parser over `bytes` positioned at `prefix`, with the compiled-in
 /// Itanium limits.
 fn itanium_parser<'a, 's>(bytes: &'a [u8], prefix: usize, state: &'s mut State) -> Parser<'a, 's> {
-    Parser::new(bytes, prefix, state, ParseLimits::itanium(DEFAULT_BUDGET)).unwrap()
+    Parser::new(
+        bytes,
+        prefix,
+        state,
+        ParseLimits::itanium(DEFAULT_BUDGET),
+        None,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -308,8 +318,8 @@ fn operator_lookup_reads_two_bytes_at_the_cursor() {
         assert_eq!(parser.operator_spelling(), Some(*spelling));
         assert_eq!(parser.input.pos(), 0, "lookup consumed input");
         let name = parser.parse_unqualified_name().unwrap();
-        assert_eq!(name.kind(), Kind::OperatorName);
-        assert_eq!(name.text(), Some(*spelling));
+        assert_eq!(parser.graph.node(name).kind(), Kind::OperatorName);
+        assert_eq!(parser.graph.node(name).text(), Some(*spelling));
         assert_eq!(parser.input.pos(), 2, "{code:?} must consume two bytes");
     }
 }
@@ -357,7 +367,7 @@ fn templated_conversion_operator_has_no_return_type() {
     let function = ast.root().child(0).unwrap();
     assert_eq!(function.kind(), Kind::Function);
     assert_eq!(
-        child_kinds(&function),
+        child_kinds(function),
         alloc::vec![Kind::Name, Kind::ParameterList]
     );
 }
@@ -393,7 +403,7 @@ fn substitutions_share_nodes() {
     let parameters = ast.root().child(0).unwrap().child(1).unwrap();
     let first = parameters.child(0).unwrap().child(0).unwrap();
     let second = parameters.child(1).unwrap().child(0).unwrap();
-    assert!(Rc::ptr_eq(&first, &second));
+    assert_eq!(first, second);
 }
 
 #[test]
@@ -411,7 +421,7 @@ fn nested_prefix_substitution_shares_nodes() {
 fn identifier_text_borrows_the_symbol() {
     let symbol = String::from("_ZN3Foo3barEv");
     let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
-    let foo = find_text(&ast.root(), "Foo").unwrap();
+    let foo = find_text(ast.root(), "Foo").unwrap();
     let text = foo.text().unwrap();
     let symbol_start = symbol.as_ptr() as usize;
     let text_start = text.as_ptr() as usize;
@@ -504,10 +514,10 @@ fn parses_unresolved_names_in_template_arguments() {
         DEFAULT_BUDGET,
     )
     .unwrap();
-    assert!(has_nested_template_id(&ast.root()), "{:?}", ast.root());
+    assert!(has_nested_template_id(ast.root()), "{:?}", ast.root());
     // The base of the unresolved name is a bare identifier.
     assert_eq!(
-        find_text(&ast.root(), "value").unwrap().kind(),
+        find_text(ast.root(), "value").unwrap().kind(),
         Kind::Identifier
     );
 }
@@ -534,9 +544,9 @@ fn parses_module_initializers() {
 #[test]
 fn parses_friend_function_names() {
     let ast = parse_bytes_with_budget(b"_ZN5test21AIiEF1fEzQ4TrueIT_E", DEFAULT_BUDGET).unwrap();
-    let friend = find_kind(&ast.root(), Kind::FriendName).expect("friend name");
+    let friend = find_kind(ast.root(), Kind::FriendName).expect("friend name");
     assert_eq!(friend.child_count(), 1);
-    let identifier = find_kind(&friend, Kind::Identifier).expect("identifier");
+    let identifier = find_kind(friend, Kind::Identifier).expect("identifier");
     assert_eq!(identifier.text(), Some("f"));
 }
 
@@ -553,7 +563,7 @@ fn parses_encoding_requires_clauses() {
     );
     // Constraint parameters print their encoded numbering.
     assert_eq!(
-        find_text(&clause, "TL0_").map(|node| node.kind()),
+        find_text(clause, "TL0_").map(super::super::node::NodeRef::kind),
         Some(Kind::Identifier)
     );
 }
@@ -567,7 +577,7 @@ fn parses_template_head_requires_clauses() {
         DEFAULT_BUDGET,
     )
     .unwrap();
-    let declaration = find_text(&ast.root(), "Tt").expect("template template parameter");
+    let declaration = find_text(ast.root(), "Tt").expect("template template parameter");
     assert_eq!(declaration.kind(), Kind::TemplateParamDecl);
     assert!(
         declaration
@@ -581,9 +591,9 @@ fn parses_template_head_requires_clauses() {
 #[test]
 fn parses_requires_expressions() {
     let ast = parse_bytes_with_budget(b"_Z1gIiEviQrQT__XplfL0p_fp_E", DEFAULT_BUDGET).unwrap();
-    let expression = find_kind(&ast.root(), Kind::RequiresExpression).expect("requires");
+    let expression = find_kind(ast.root(), Kind::RequiresExpression).expect("requires");
     assert_eq!(expression.child(0).unwrap().kind(), Kind::ParameterList);
-    let requirements: Vec<&NodeRef<'_>> = expression
+    let requirements: Vec<NodeRef<'_>> = expression
         .children()
         .iter()
         .filter(|child| child.kind() == Kind::Requirement)
@@ -595,13 +605,13 @@ fn parses_requires_expressions() {
 #[test]
 fn parses_pack_subscripts() {
     let ast = parse_bytes_with_budget(b"_Z1gILi0EJciEEDyT0_T_v", DEFAULT_BUDGET).unwrap();
-    let index = find_kind(&ast.root(), Kind::PackIndexType).expect("pack index type");
+    let index = find_kind(ast.root(), Kind::PackIndexType).expect("pack index type");
     assert_eq!(index.child(0).unwrap().kind(), Kind::TemplateParam);
     assert_eq!(index.child(1).unwrap().kind(), Kind::Expression);
 
     let ast = parse_bytes_with_budget(b"_Z3fooILi0ETpTnDaJLi1ELi2EEEDTsyT0_T_Ev", DEFAULT_BUDGET)
         .unwrap();
-    let expression = find_kind(&ast.root(), Kind::Expression).expect("pack index");
+    let expression = find_kind(ast.root(), Kind::Expression).expect("pack index");
     assert_eq!(expression.text(), Some("pack-index"));
     assert_eq!(expression.child(0).unwrap().kind(), Kind::TemplateParam);
 }
@@ -613,7 +623,7 @@ fn parses_member_pointer_conversions() {
         DEFAULT_BUDGET,
     )
     .unwrap();
-    let cast = find_text(&ast.root(), "member-cast").expect("member cast");
+    let cast = find_text(ast.root(), "member-cast").expect("member cast");
     assert_eq!(cast.kind(), Kind::Expression);
     assert_eq!(cast.child(0).unwrap().kind(), Kind::MemberPointerType);
     // The base-class adjustment is encoded but not part of the AST.
@@ -633,7 +643,7 @@ fn parses_module_qualifier_chains() {
     let target = pointer.child(0).unwrap();
     assert_eq!(target.kind(), Kind::NestedName);
     assert_eq!(
-        find_kind(&target, Kind::Identifier).unwrap().text(),
+        find_kind(target, Kind::Identifier).unwrap().text(),
         Some("A")
     );
 }
@@ -757,5 +767,5 @@ fn root_kind_is_encoding() {
 #[test]
 fn node_count_is_bounded_by_input() {
     let ast = parse_bytes_with_budget(b"_Z1fPKc", DEFAULT_BUDGET).unwrap();
-    assert!(count_nodes(&ast.root()) < 32);
+    assert!(count_nodes(ast.root()) < 32);
 }

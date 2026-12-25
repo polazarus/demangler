@@ -17,7 +17,6 @@
 //! whose encoding the parser discards reports [`PrintErrorKind::Unsupported`]
 //! instead of emitting text that does not match the symbol.
 
-use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
@@ -99,7 +98,7 @@ pub fn print_msvc<W: fmt::Write + ?Sized>(ast: &Ast<'_>, out: &mut W) -> Result<
         written: 0,
         last: None,
     };
-    printer.symbol(&ast.root())
+    printer.symbol(ast.root())
 }
 
 /// Render `ast` and return the printer's visit/depth/byte counts.
@@ -116,23 +115,23 @@ pub fn stats<W: fmt::Write + ?Sized>(
         written: 0,
         last: None,
     };
-    printer.symbol(&ast.root())?;
+    printer.symbol(ast.root())?;
     Ok((printer.visits as usize, printer.max_depth, printer.written))
 }
 
-fn error_at(node: &NodeRef<'_>, kind: PrintErrorKind) -> PrintError {
+fn error_at(node: NodeRef<'_>, kind: PrintErrorKind) -> PrintError {
     PrintError {
         position: node.span().map_or(0, |range| range.start as usize),
         kind,
     }
 }
 
-fn child<'a>(node: &NodeRef<'a>, index: usize) -> Result<NodeRef<'a>, PrintError> {
+fn child(node: NodeRef<'_>, index: usize) -> Result<NodeRef<'_>, PrintError> {
     node.child(index)
         .ok_or_else(|| error_at(node, PrintErrorKind::InvalidNode))
 }
 
-fn text<'s>(node: &'s NodeRef<'_>) -> Result<&'s str, PrintError> {
+fn text(node: NodeRef<'_>) -> Result<&str, PrintError> {
     node.text()
         .ok_or_else(|| error_at(node, PrintErrorKind::InvalidNode))
 }
@@ -154,7 +153,7 @@ struct QualSet {
 
 impl QualSet {
     /// Decode the space-separated qualifier text the parser writes.
-    fn parse(node: &NodeRef<'_>) -> Result<Self, PrintError> {
+    fn parse(node: NodeRef<'_>) -> Result<Self, PrintError> {
         let text = text(node)?;
         let mut set = Self::default();
         let rest = if let Some(index) = text.find("__ptrauth(") {
@@ -341,7 +340,7 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         clippy::unnecessary_wraps,
         reason = "callers propagate `enter` with `?` alongside fallible steps"
     )]
-    const fn enter(&mut self, _node: &NodeRef<'_>) -> Result<(), PrintError> {
+    const fn enter(&mut self, _node: NodeRef<'_>) -> Result<(), PrintError> {
         self.visits = self.visits.saturating_add(1);
         self.depth = self.depth.saturating_add(1);
         Ok(())
@@ -349,15 +348,15 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
 
     // -- symbols -----------------------------------------------------------
 
-    fn symbol(&mut self, root: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn symbol(&mut self, root: NodeRef<'_>) -> Result<(), PrintError> {
         if root.kind() != Kind::Encoding {
             return Err(error_at(root, PrintErrorKind::InvalidNode));
         }
         let shape = child(root, 0)?;
-        self.shape(&shape)
+        self.shape(shape)
     }
 
-    fn shape(&mut self, shape: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn shape(&mut self, shape: NodeRef<'_>) -> Result<(), PrintError> {
         match shape.kind() {
             Kind::Function | Kind::MemberFunction => self.function(shape, &FunctionText::default()),
             Kind::Variable => self.variable(shape),
@@ -375,14 +374,14 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         }
     }
 
-    fn md5_name(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn md5_name(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         let digest = text(node)?;
         self.put("??@")?;
         self.put(digest)?;
         self.put("@")
     }
 
-    fn variable(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn variable(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         self.enter(node)?;
         let storage = match node.text() {
             Some("private-static") => "private: static ",
@@ -394,14 +393,14 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         let name = child(node, 0)?;
         let ty = child(node, 1)?;
         self.put(storage)?;
-        self.pre(&ty)?;
-        self.write_name(&name)?;
-        let result = self.post(&ty);
+        self.pre(ty)?;
+        self.write_name(name)?;
+        let result = self.post(ty);
         self.depth -= 1;
         result
     }
 
-    fn function(&mut self, node: &NodeRef<'_>, opts: &FunctionText<'_>) -> Result<(), PrintError> {
+    fn function(&mut self, node: NodeRef<'_>, opts: &FunctionText<'_>) -> Result<(), PrintError> {
         self.enter(node)?;
         let result = self.function_inner(node, opts);
         self.depth -= 1;
@@ -410,7 +409,7 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
 
     fn function_inner(
         &mut self,
-        node: &NodeRef<'_>,
+        node: NodeRef<'_>,
         opts: &FunctionText<'_>,
     ) -> Result<(), PrintError> {
         let modifiers = split_modifiers(node.text());
@@ -421,7 +420,7 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
             // is `extern "C"`, global and without a parameter list.
             let name = child(node, 0)?;
             self.put("extern \"C\" ")?;
-            return self.write_name(&name);
+            return self.write_name(name);
         }
         for token in modifiers
             .leading
@@ -432,7 +431,7 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
             self.put(" ")?;
         }
         if let Some(ret) = &ret {
-            self.pre(ret)?;
+            self.pre(*ret)?;
         }
         if let Some(conv) = modifiers.calling_conv {
             self.calling_conv(conv)?;
@@ -441,15 +440,15 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
             self.space_ptr()?;
             self.put(prefix)?;
             if let Some(entity) = &opts.entity {
-                self.variable(entity)?;
+                self.variable(*entity)?;
             } else {
                 let name = child(node, 0)?;
-                self.qualified_name(&name, None)?;
+                self.qualified_name(name, None)?;
             }
             self.put(opts.name_suffix.unwrap_or(""))?;
         } else {
             let name = child(node, 0)?;
-            self.write_name(&name)?;
+            self.write_name(name)?;
         }
         if let Some(adjustment) = opts.adjustment {
             self.put("`")?;
@@ -459,16 +458,16 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         if opts.name_prefix.is_none()
             && let Some(ret) = &ret
             && let Some(name) = node.child(0)
-            && is_conversion_operator(&name)
+            && is_conversion_operator(name)
         {
             // A conversion operator whose name is a template-id keeps its
             // target type in the encoded return type.
             self.put(" ")?;
-            self.pre(ret)?;
-            self.post(ret)?;
+            self.pre(*ret)?;
+            self.post(*ret)?;
         }
         self.put("(")?;
-        self.parameters(&params)?;
+        self.parameters(params)?;
         self.put(")")?;
         for token in modifiers
             .trailing
@@ -479,12 +478,12 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
             self.put(token)?;
         }
         if let Some(ret) = &ret {
-            self.post(ret)?;
+            self.post(*ret)?;
         }
         Ok(())
     }
 
-    fn parameters(&mut self, list: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn parameters(&mut self, list: NodeRef<'_>) -> Result<(), PrintError> {
         if list.child_count() == 0 {
             // `X` encodes the single parameter `void`.
             return self.put("void");
@@ -494,21 +493,21 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
                 self.put(", ")?;
             }
             let ty = child(parameter, 0)?;
-            self.pre(&ty)?;
-            self.post(&ty)?;
+            self.pre(ty)?;
+            self.post(ty)?;
         }
         Ok(())
     }
 
-    fn thunk(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn thunk(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         let adjustment = text(node)?;
         let inner = child(node, 0)?;
         if !matches!(inner.kind(), Kind::Function | Kind::MemberFunction) {
-            return Err(error_at(&inner, PrintErrorKind::Unsupported));
+            return Err(error_at(inner, PrintErrorKind::Unsupported));
         }
         self.put("[thunk]: ")?;
         self.function(
-            &inner,
+            inner,
             &FunctionText {
                 adjustment: Some(adjustment),
                 ..FunctionText::default()
@@ -516,7 +515,7 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         )
     }
 
-    fn vcall_thunk(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn vcall_thunk(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         let name = child(node, 0)?;
         let rendered = text(node)?;
         let body = rendered
@@ -528,17 +527,17 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
             .ok_or_else(|| error_at(node, PrintErrorKind::InvalidNode))?;
         self.put("[thunk]: ")?;
         self.calling_conv(conv)?;
-        self.write_name(&name)?;
+        self.write_name(name)?;
         self.put("{")?;
         self.put(offset)?;
         self.put(", {flat}}")
     }
 
-    fn guard_variable(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn guard_variable(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         let name = child(node, 0)?;
         let index = text(node)?;
-        if is_local_guard(&name) {
-            self.write_name(&name)?;
+        if is_local_guard(name) {
+            self.write_name(name)?;
             self.put("{")?;
             self.put(index)?;
             self.put("}")
@@ -546,7 +545,7 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
             // The `?$TSS<n>@` thread-safe guard form carries no guard name.
             self.put("TSS")?;
             self.put(index)?;
-            self.write_name(&name)
+            self.write_name(name)
         }
     }
 
@@ -556,7 +555,7 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
     /// encoded signature as the second child and the initialized entity as the
     /// first; `llvm-undname` quotes the entity with a backtick in that form and
     /// with a quote in the function form.
-    fn dynamic(&mut self, node: &NodeRef<'_>, wrapper: &str) -> Result<(), PrintError> {
+    fn dynamic(&mut self, node: NodeRef<'_>, wrapper: &str) -> Result<(), PrintError> {
         let entity = child(node, 0)?;
         let (signature, quote, entity) = if entity.kind() == Kind::Function {
             (entity, '\'', None)
@@ -565,7 +564,7 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         };
         let prefix = alloc::format!("{wrapper}{quote}");
         self.function(
-            &signature,
+            signature,
             &FunctionText {
                 name_prefix: Some(&prefix),
                 name_suffix: Some("''"),
@@ -575,14 +574,14 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         )
     }
 
-    fn table(&mut self, node: &NodeRef<'_>, table: TableKind) -> Result<(), PrintError> {
+    fn table(&mut self, node: NodeRef<'_>, table: TableKind) -> Result<(), PrintError> {
         self.enter(node)?;
         let result = self.table_inner(node, table);
         self.depth -= 1;
         result
     }
 
-    fn table_inner(&mut self, node: &NodeRef<'_>, table: TableKind) -> Result<(), PrintError> {
+    fn table_inner(&mut self, node: NodeRef<'_>, table: TableKind) -> Result<(), PrintError> {
         let name = child(node, 0)?;
         let mut local = false;
         let mut const_ = false;
@@ -604,7 +603,7 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
             (TableKind::Vbtable, false) => "`vbtable'",
             (TableKind::Vbtable, true) => "`local vbtable'",
         };
-        self.qualified_operator(&name, operator)?;
+        self.qualified_operator(name, operator)?;
         if table == TableKind::Vftable {
             let mut targets = node.children().iter().skip(1);
             if let Some(first) = targets.next() {
@@ -622,29 +621,29 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         Ok(())
     }
 
-    fn rtti(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn rtti(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         self.enter(node)?;
         let result = self.rtti_inner(node);
         self.depth -= 1;
         result
     }
 
-    fn rtti_inner(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn rtti_inner(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         let rendered = text(node)?;
         let target = child(node, 0)?;
         if rendered == "type-descriptor" {
-            self.pre(&target)?;
-            self.post(&target)?;
+            self.pre(target)?;
+            self.post(target)?;
             return self.put(" `RTTI Type Descriptor'");
         }
         if rendered == "type-descriptor-name" {
-            self.pre(&target)?;
-            self.post(&target)?;
+            self.pre(target)?;
+            self.post(target)?;
             return self.put(" `RTTI Type Descriptor Name'");
         }
         if let Some(fields) = rendered.strip_prefix("base-class-descriptor ") {
             let operator = alloc::format!("`RTTI Base Class Descriptor at {fields}'");
-            return self.qualified_operator(&target, &operator);
+            return self.qualified_operator(target, &operator);
         }
         if let Some(qualifiers) = rendered.strip_prefix("complete-object-locator") {
             let qualifiers = qualifiers.trim();
@@ -662,27 +661,27 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
             }
             self.write_quals(&set)?;
             self.space_ptr()?;
-            return self.qualified_operator(&target, "`RTTI Complete Object Locator'");
+            return self.qualified_operator(target, "`RTTI Complete Object Locator'");
         }
         let operator = match rendered {
             "base-class-array" => "`RTTI Base Class Array'",
             "class-hierarchy-descriptor" => "`RTTI Class Hierarchy Descriptor'",
             _ => return Err(error_at(node, PrintErrorKind::Unsupported)),
         };
-        self.qualified_operator(&target, operator)
+        self.qualified_operator(target, operator)
     }
 
     // -- names -------------------------------------------------------------
 
-    fn write_name(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn write_name(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         self.space_ptr()?;
         self.qualified_name(node, None)
     }
 
     fn qualified_name(
         &mut self,
-        node: &NodeRef<'_>,
-        prev: Option<&NodeRef<'_>>,
+        node: NodeRef<'_>,
+        prev: Option<NodeRef<'_>>,
     ) -> Result<(), PrintError> {
         self.enter(node)?;
         let result = self.qualified_name_inner(node, prev);
@@ -692,16 +691,16 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
 
     fn qualified_name_inner(
         &mut self,
-        node: &NodeRef<'_>,
-        prev: Option<&NodeRef<'_>>,
+        node: NodeRef<'_>,
+        prev: Option<NodeRef<'_>>,
     ) -> Result<(), PrintError> {
         // A qualified name is a left-nested chain. Flatten it so a long scope
         // chain neither recurses nor spends the depth budget.
         let mut components: Vec<NodeRef<'_>> = Vec::new();
-        let mut current = Rc::clone(node);
+        let mut current = node;
         while current.kind() == Kind::NestedName {
-            components.push(child(&current, 1)?);
-            current = child(&current, 0)?;
+            components.push(child(current, 1)?);
+            current = child(current, 0)?;
         }
         if components.is_empty() {
             return self.name_component(node, prev);
@@ -713,7 +712,7 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
                 self.put("::")?;
             }
             let previous = index.checked_sub(1).map(|previous| &components[previous]);
-            self.name_component(component, previous)?;
+            self.name_component(*component, previous.copied())?;
         }
         Ok(())
     }
@@ -721,19 +720,19 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
     /// Write one component of a qualified name.
     fn name_component(
         &mut self,
-        node: &NodeRef<'_>,
-        prev: Option<&NodeRef<'_>>,
+        node: NodeRef<'_>,
+        prev: Option<NodeRef<'_>>,
     ) -> Result<(), PrintError> {
         match node.kind() {
             Kind::UnqualifiedName => {
                 let leaf = child(node, 0)?;
-                self.leaf_name(&leaf, prev)
+                self.leaf_name(leaf, prev)
             }
             Kind::Name => {
                 let base = child(node, 0)?;
                 let args = child(node, 1)?;
-                self.name_component(&base, prev)?;
-                self.template_args(&args)
+                self.name_component(base, prev)?;
+                self.template_args(args)
             }
             Kind::LocalName => self.local_name(node),
             Kind::Identifier => self.put(text(node)?),
@@ -750,8 +749,8 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
 
     fn leaf_name(
         &mut self,
-        leaf: &NodeRef<'_>,
-        prev: Option<&NodeRef<'_>>,
+        leaf: NodeRef<'_>,
+        prev: Option<NodeRef<'_>>,
     ) -> Result<(), PrintError> {
         match leaf.kind() {
             Kind::Identifier => self.put(text(leaf)?),
@@ -766,13 +765,13 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         }
     }
 
-    fn operator_name(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn operator_name(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         let rendered = text(node)?;
         if rendered == "operator" && node.child_count() == 1 {
             let target = child(node, 0)?;
             self.put("operator ")?;
-            self.pre(&target)?;
-            return self.post(&target);
+            self.pre(target)?;
+            return self.post(target);
         }
         self.space()?;
         self.put(rendered)
@@ -780,8 +779,8 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
 
     fn ctor_dtor_name(
         &mut self,
-        node: &NodeRef<'_>,
-        prev: Option<&NodeRef<'_>>,
+        node: NodeRef<'_>,
+        prev: Option<NodeRef<'_>>,
     ) -> Result<(), PrintError> {
         let rendered = text(node)?;
         let prev = prev.ok_or_else(|| error_at(node, PrintErrorKind::InvalidNode))?;
@@ -793,7 +792,7 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         self.qualified_name(prev, None)
     }
 
-    fn local_name(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn local_name(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         // `?<discriminator>?<symbol>`: the scope is the enclosing symbol, then
         // the discriminator as its own component.
         if node.child_count() != 1 {
@@ -802,13 +801,13 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         let encoding = child(node, 0)?;
         let index = text(node)?;
         self.put("`")?;
-        self.symbol(&encoding)?;
+        self.symbol(encoding)?;
         self.put("'::`")?;
         self.put(index)?;
         self.put("'")
     }
 
-    fn template_args(&mut self, args: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn template_args(&mut self, args: NodeRef<'_>) -> Result<(), PrintError> {
         if args.kind() != Kind::TemplateArgs {
             return Err(error_at(args, PrintErrorKind::InvalidNode));
         }
@@ -822,7 +821,7 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         self.put(">")
     }
 
-    fn template_arg(&mut self, arg: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn template_arg(&mut self, arg: NodeRef<'_>) -> Result<(), PrintError> {
         match arg.kind() {
             Kind::Literal => self.put(text(arg)?),
             Kind::TemplateParam => self.template_param(arg),
@@ -833,18 +832,18 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         }
     }
 
-    fn template_param(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn template_param(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         let rendered = text(node)?;
         if rendered == "&symbol" {
             // `$E <symbol>`: the referenced symbol, without a leading `&`.
             let symbol = child(node, 0)?;
-            return self.shape(&symbol);
+            return self.shape(symbol);
         }
         if rendered == "$1" {
             // `$1 <symbol>`: the symbol's address as a non-type argument.
             let symbol = child(node, 0)?;
             self.put("&")?;
-            return self.shape(&symbol);
+            return self.shape(symbol);
         }
         if matches!(rendered, "$F" | "$G" | "$H" | "$I" | "$J") {
             return self.member_pointer_value(node);
@@ -857,7 +856,7 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
     /// The parser retains the referenced symbol, when the production encodes
     /// one, followed by each decoded offset as a [`Kind::Literal`] child in
     /// encoded order. `llvm-undname` spells the value as a braced list.
-    fn member_pointer_value(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn member_pointer_value(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         self.put("{")?;
         for (index, part) in node.children().iter().enumerate() {
             if index > 0 {
@@ -874,28 +873,28 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
 
     // -- types -------------------------------------------------------------
 
-    fn pre(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn pre(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         self.enter(node)?;
         let result = self.pre_inner(node);
         self.depth -= 1;
         result
     }
 
-    fn pre_inner(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn pre_inner(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         match node.kind() {
             Kind::BuiltinType | Kind::Literal => self.put(text(node)?),
             Kind::QualifiedType => self.qualified_pre(node),
             Kind::PointerType => self.pointer_pre(node, "*"),
             Kind::ReferenceType => self.pointer_pre(node, "&"),
             Kind::RvalueReferenceType => self.pointer_pre(node, "&&"),
-            Kind::ArrayType => self.pre(&child(node, 0)?),
+            Kind::ArrayType => self.pre(child(node, 0)?),
             Kind::FunctionType => self.function_type_pre(node),
             Kind::MemberPointerType => self.member_pointer_pre(node),
             Kind::TaggedType => {
                 self.put(text(node)?)?;
                 self.put(" ")?;
                 let name = child(node, 0)?;
-                self.qualified_name(&name, None)
+                self.qualified_name(name, None)
             }
             Kind::UnqualifiedName
             | Kind::NestedName
@@ -908,25 +907,22 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         }
     }
 
-    fn post(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn post(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         self.enter(node)?;
         let result = self.post_inner(node);
         self.depth -= 1;
         result
     }
 
-    fn post_inner(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn post_inner(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         match node.kind() {
-            Kind::QualifiedType => self.post(&child(node, 0)?),
+            Kind::QualifiedType => self.post(child(node, 0)?),
             Kind::PointerType | Kind::ReferenceType | Kind::RvalueReferenceType => {
                 let inner = child(node, 0)?;
-                if matches!(
-                    declarator_kind(&inner),
-                    Kind::FunctionType | Kind::ArrayType
-                ) {
+                if matches!(declarator_kind(inner), Kind::FunctionType | Kind::ArrayType) {
                     self.put(")")?;
                 }
-                self.post(&inner)
+                self.post(inner)
             }
             Kind::ArrayType => {
                 self.put("[")?;
@@ -935,7 +931,7 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
                     self.put(bound)?;
                 }
                 self.put("]")?;
-                self.post(&child(node, 0)?)
+                self.post(child(node, 0)?)
             }
             Kind::FunctionType => self.function_type_post(node),
             Kind::MemberPointerType => self.member_pointer_post(node),
@@ -943,16 +939,16 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         }
     }
 
-    fn qualified_pre(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn qualified_pre(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         // Adjacent qualifier wrappers describe the same declarator, so their
         // qualifiers are idempotent: merge them and write each one once.
         let mut quals = QualSet::default();
-        let mut inner = Rc::clone(node);
+        let mut inner = node;
         while inner.kind() == Kind::QualifiedType {
-            quals.merge(&QualSet::parse(&inner)?);
-            inner = child(&inner, 0)?;
+            quals.merge(&QualSet::parse(inner)?);
+            inner = child(inner, 0)?;
         }
-        self.pre(&inner)?;
+        self.pre(inner)?;
         self.write_quals(&quals)
     }
 
@@ -975,18 +971,18 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         Ok(())
     }
 
-    fn pointer_pre(&mut self, node: &NodeRef<'_>, operator: &str) -> Result<(), PrintError> {
+    fn pointer_pre(&mut self, node: NodeRef<'_>, operator: &str) -> Result<(), PrintError> {
         let inner = child(node, 0)?;
-        match declarator_kind(&inner) {
+        match declarator_kind(inner) {
             Kind::FunctionType => {
-                let function = innermost_declarator(&inner);
+                let function = innermost_declarator(inner);
                 if function.kind() != Kind::FunctionType {
                     // A cv-qualified function type under a pointer has no
                     // printable declarator form.
-                    return Err(error_at(&inner, PrintErrorKind::Unsupported));
+                    return Err(error_at(inner, PrintErrorKind::Unsupported));
                 }
-                if let Some(ret) = function_return(&function)? {
-                    self.pre(&ret)?;
+                if let Some(ret) = function_return(function)? {
+                    self.pre(ret)?;
                 }
                 self.space()?;
                 self.put("(")?;
@@ -995,19 +991,19 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
                 }
             }
             Kind::ArrayType => {
-                self.pre(&inner)?;
+                self.pre(inner)?;
                 self.space_ptr()?;
                 self.put("(")?;
             }
-            _ => self.pre(&inner)?,
+            _ => self.pre(inner)?,
         }
         self.space_ptr()?;
         self.put(operator)
     }
 
-    fn function_type_pre(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn function_type_pre(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         if let Some(ret) = function_return(node)? {
-            self.pre(&ret)?;
+            self.pre(ret)?;
         }
         if let Some(conv) = calling_convention(node.text()) {
             self.calling_conv(conv)?;
@@ -1015,10 +1011,10 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
         Ok(())
     }
 
-    fn function_type_post(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn function_type_post(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         let params = function_params(node)?;
         self.put("(")?;
-        self.parameters(&params)?;
+        self.parameters(params)?;
         self.put(")")?;
         let modifiers = split_modifiers(node.text());
         for token in modifiers
@@ -1030,17 +1026,17 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
             self.put(token)?;
         }
         if let Some(ret) = function_return(node)? {
-            self.post(&ret)?;
+            self.post(ret)?;
         }
         Ok(())
     }
 
-    fn member_pointer_pre(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn member_pointer_pre(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         let class = child(node, 0)?;
         let member = child(node, 1)?;
         if member.kind() == Kind::FunctionType {
-            if let Some(ret) = function_return(&member)? {
-                self.pre(&ret)?;
+            if let Some(ret) = function_return(member)? {
+                self.pre(ret)?;
             }
             self.space()?;
             self.put("(")?;
@@ -1049,25 +1045,25 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
             }
             self.space()?;
         } else {
-            self.pre(&member)?;
+            self.pre(member)?;
             self.space_ptr()?;
         }
         self.space_ptr()?;
-        self.qualified_name(&class, None)?;
+        self.qualified_name(class, None)?;
         self.put("::*")
     }
 
-    fn member_pointer_post(&mut self, node: &NodeRef<'_>) -> Result<(), PrintError> {
+    fn member_pointer_post(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
         let member = child(node, 1)?;
         if member.kind() != Kind::FunctionType {
-            return self.post(&member);
+            return self.post(member);
         }
-        let params = function_params(&member)?;
+        let params = function_params(member)?;
         self.put(")(")?;
-        self.parameters(&params)?;
+        self.parameters(params)?;
         self.put(")")?;
-        if let Some(ret) = function_return(&member)? {
-            self.post(&ret)?;
+        if let Some(ret) = function_return(member)? {
+            self.post(ret)?;
         }
         let modifiers = split_modifiers(member.text());
         for token in modifiers
@@ -1082,11 +1078,11 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
     }
 
     /// Write a qualified name whose innermost component is `operator`.
-    fn qualified_operator(&mut self, name: &NodeRef<'_>, operator: &str) -> Result<(), PrintError> {
+    fn qualified_operator(&mut self, name: NodeRef<'_>, operator: &str) -> Result<(), PrintError> {
         match name.kind() {
             Kind::NestedName => {
                 let prefix = child(name, 0)?;
-                self.qualified_name(&prefix, None)?;
+                self.qualified_name(prefix, None)?;
                 self.put("::")?;
                 self.put(operator)
             }
@@ -1099,8 +1095,8 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
 ///
 /// Element qualifiers wrap the array or function type, so the wrapper is
 /// transparent here.
-fn declarator_kind(node: &NodeRef<'_>) -> Kind {
-    let mut current = Rc::clone(node);
+fn declarator_kind(node: NodeRef<'_>) -> Kind {
+    let mut current = node;
     while current.kind() == Kind::QualifiedType {
         let Some(inner) = current.child(0) else {
             return current.kind();
@@ -1111,8 +1107,8 @@ fn declarator_kind(node: &NodeRef<'_>) -> Kind {
 }
 
 /// The node under any qualifier wrappers.
-fn innermost_declarator<'a>(node: &NodeRef<'a>) -> NodeRef<'a> {
-    let mut current = Rc::clone(node);
+fn innermost_declarator(node: NodeRef<'_>) -> NodeRef<'_> {
+    let mut current = node;
     while current.kind() == Kind::QualifiedType {
         let Some(inner) = current.child(0) else {
             return current;
@@ -1126,7 +1122,7 @@ fn innermost_declarator<'a>(node: &NodeRef<'a>) -> NodeRef<'a> {
 ///
 /// Function encodings are `[name, return_type?, ParameterList]`; function types
 /// are `[return_type?, ParameterList]`.
-fn function_return<'a>(node: &NodeRef<'a>) -> Result<Option<NodeRef<'a>>, PrintError> {
+fn function_return(node: NodeRef<'_>) -> Result<Option<NodeRef<'_>>, PrintError> {
     Ok(match (node.kind(), node.child_count()) {
         (Kind::FunctionType, 1) | (Kind::Function | Kind::MemberFunction, 2) => None,
         (Kind::FunctionType, 2) => Some(child(node, 0)?),
@@ -1136,7 +1132,7 @@ fn function_return<'a>(node: &NodeRef<'a>) -> Result<Option<NodeRef<'a>>, PrintE
 }
 
 /// The parameter list of a function encoding or function type.
-fn function_params<'a>(node: &NodeRef<'a>) -> Result<NodeRef<'a>, PrintError> {
+fn function_params(node: NodeRef<'_>) -> Result<NodeRef<'_>, PrintError> {
     let count = node.child_count();
     if count == 0 {
         return Err(error_at(node, PrintErrorKind::InvalidNode));
@@ -1163,14 +1159,14 @@ fn calling_convention(text: Option<&str>) -> Option<&str> {
 /// The parser replaces the operator's name with the conversion target for
 /// plain conversion operators, but a template-id conversion operator keeps an
 /// empty `operator` leaf and encodes the target as the return type.
-fn is_conversion_operator(node: &NodeRef<'_>) -> bool {
+fn is_conversion_operator(node: NodeRef<'_>) -> bool {
     match node.kind() {
         Kind::NestedName => node
             .child(1)
-            .is_some_and(|base| is_conversion_operator(&base)),
+            .is_some_and(|base| is_conversion_operator(base)),
         Kind::Name => node
             .child(0)
-            .is_some_and(|base| is_conversion_operator(&base)),
+            .is_some_and(|base| is_conversion_operator(base)),
         Kind::UnqualifiedName => node.child(0).is_some_and(|leaf| {
             leaf.kind() == Kind::OperatorName
                 && leaf.text() == Some("operator")
@@ -1181,9 +1177,9 @@ fn is_conversion_operator(node: &NodeRef<'_>) -> bool {
 }
 
 /// True when a guard variable name carries a `local static guard` component.
-fn is_local_guard(node: &NodeRef<'_>) -> bool {
+fn is_local_guard(node: NodeRef<'_>) -> bool {
     match node.kind() {
-        Kind::NestedName => node.child(1).is_some_and(|child| is_local_guard(&child)),
+        Kind::NestedName => node.child(1).is_some_and(|child| is_local_guard(child)),
         Kind::UnqualifiedName => node
             .child(0)
             .and_then(|leaf| leaf.text().map(|text| text.starts_with("`local static")))

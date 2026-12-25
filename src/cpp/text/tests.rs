@@ -21,6 +21,6 @@ fn identifier_spelling_is_reversible() {
 #[cfg(feature = "cpp-msvc")]
 #[test]
 fn payload_spelling_keeps_valid_bytes() {
-    assert_eq!(owned_text(b"a\\b"), "a\\b");
-    assert_eq!(owned_text(b"a\xffb"), "a\\xffb");
+    assert_eq!(decode_payload(b"a\\b"), "a\\b");
+    assert_eq!(decode_payload(b"a\xffb"), "a\\xffb");
 }

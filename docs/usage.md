@@ -126,9 +126,10 @@ The byte twins are `demangle_bytes_with_language` and
 
 ## Reuse
 
-Keep one `Demangler` for many symbols. It reuses the memory of dropped Rust
-results, so once warm it demangles Rust symbols without allocating. Results do
-not borrow it: they may be kept, dropped in any order, or outlive it. It is
+Keep one `Demangler` for many symbols. It reuses the memory of dropped C++ and
+Rust results, so once warm it demangles their symbols without allocating; only
+some Itanium templates still allocate, to check that they print. Results do not
+borrow it: they may be kept, dropped in any order, or outlive it. It is
 neither `Copy` nor `Send` nor `Sync`, so give each thread its own.
 
 ## Selection

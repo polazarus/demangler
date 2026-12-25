@@ -1,26 +1,30 @@
-//! Immutable node graph for the Itanium C++ AST.
+//! Nodes of the C++ AST, shared by every C++ dialect.
 //!
-//! Nodes own their children as a sealed slice of [`NodeRef`] handles. A node
-//! reused through a substitution is shared, not copied, so the finished graph
-//! may be a DAG. Literal text borrows the input; reconstructed text is owned by
-//! `Cow`.
+//! A node reused through a substitution is shared, not copied, so the finished
+//! graph may be a DAG. The nodes themselves are stored in [`super::graph`].
 
-use alloc::{borrow::Cow, rc::Rc};
 use core::fmt;
 use core::ops::Range;
 
-/// Shared, reference-counted node handle.
+use super::graph::{Children, Tree};
+use crate::arena::NodeId;
+
+/// A handle to one immutable AST node, borrowed from its [`Ast`](super::Ast).
 ///
-/// Cloning a handle only bumps a reference count. Because the graph is
-/// `Rc`-owned, [`Node`] (and therefore [`super::Ast`]) is `!Send + !Sync`.
-pub type NodeRef<'a> = Rc<Node<'a>>;
+/// It is two words and [`Copy`]. Two handles are equal when they are the same
+/// node of the same tree, as are two references to one substitution.
+#[derive(Clone, Copy)]
+pub struct NodeRef<'t> {
+    pub(super) tree: &'t Tree<'t>,
+    pub(super) id: NodeId,
+}
 
 /// Node kinds produced by the C++ parsers.
 ///
 /// The core vocabulary is Itanium-shaped and deliberately separate from the
 /// Swift and Rust vocabularies. The MSVC parser reuses it where the shape is
 /// the same and adds documented MSVC-specific kinds where it is not. Child
-/// order is part of the API; see [`Node`] for the per-kind child contract.
+/// order is part of the API and documented on each kind.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[non_exhaustive]
 pub enum Kind {
@@ -488,102 +492,20 @@ pub enum Kind {
     Opaque,
 }
 
-/// The children of one C++ node.
-pub type Children<'a> = crate::parse::Children<NodeRef<'a>>;
-
-/// One immutable AST node.
-///
-/// Nodes are constructed by the parser and are never mutated. Public accessors
-/// expose the kind, text, input span and sealed children without exposing any
-/// interior mutability.
-pub struct Node<'a> {
-    kind: Kind,
-    text: Option<Cow<'a, str>>,
-    span: Option<Range<u32>>,
-    children: Children<'a>,
-    /// Expanded printer visits for this node, counting a shared child once per
-    /// reference (saturating).
-    print_visits: usize,
-    /// Structural printer depth for this node (saturating).
-    print_depth: u32,
-    /// Conservative expanded output bytes for this node (saturating).
-    print_bytes: usize,
-}
-
-/// Conservative fixed output bytes charged for every node, covering printer
-/// labels, separators and escaping. C++ printers have many short literals.
-const PRINT_NODE_OVERHEAD: usize = 256;
-
-impl<'a> Node<'a> {
-    /// Build a node from parsed parts.
-    pub(crate) fn new(
-        kind: Kind,
-        text: Option<Cow<'a, str>>,
-        span: Option<Range<u32>>,
-        children: impl Into<Children<'a>>,
-    ) -> NodeRef<'a> {
-        Self::build(kind, text, span, children.into(), false)
-    }
-
-    /// Build a node; with `flat_prefix` the first child does not deepen the
-    /// printer stack.
-    fn build(
-        kind: Kind,
-        text: Option<Cow<'a, str>>,
-        span: Option<Range<u32>>,
-        children: Children<'a>,
-        flat_prefix: bool,
-    ) -> NodeRef<'a> {
-        let text_len = text.as_deref().map_or(0, str::len).saturating_mul(4);
-        let mut print_visits = 1_usize;
-        let mut print_depth = 1_u32;
-        let mut print_bytes = text_len.saturating_add(PRINT_NODE_OVERHEAD);
-        for (index, child) in children.as_slice().iter().enumerate() {
-            print_visits = print_visits.saturating_add(child.print_visits());
-            let frame = u32::from(!(flat_prefix && index == 0));
-            print_depth = print_depth.max(child.print_depth().saturating_add(frame));
-            print_bytes = print_bytes.saturating_add(child.print_bytes());
-        }
-        Rc::new(Self {
-            kind,
-            text,
-            span,
-            children,
-            print_visits,
-            print_depth,
-            print_bytes,
-        })
-    }
-
-    /// Build a scope-chain link whose first child is a prefix the printer
-    /// walks in a loop rather than by recursion.
-    ///
-    /// The Microsoft printer flattens a left-nested `NestedName` chain, so the
-    /// prefix does not add a printer stack frame; only the other children do.
-    #[cfg(feature = "cpp-msvc")]
-    pub(crate) fn new_flat_prefix(
-        kind: Kind,
-        text: Option<Cow<'a, str>>,
-        span: Option<Range<u32>>,
-        children: impl Into<Children<'a>>,
-    ) -> NodeRef<'a> {
-        Self::build(kind, text, span, children.into(), true)
-    }
-
+impl<'t> NodeRef<'t> {
     /// The node kind.
     #[must_use]
-    pub const fn kind(&self) -> Kind {
-        self.kind
+    pub fn kind(self) -> Kind {
+        self.stored().kind
     }
 
     /// The node's text, if it has any.
     ///
-    /// Borrowed text points into the input symbol. Reconstructed text is owned
-    /// by the node; a name component whose bytes are not valid UTF-8 is owned
-    /// and escapes each invalid byte as `\xNN`.
+    /// A name component whose bytes are not valid UTF-8 has each invalid byte
+    /// escaped as `\xNN`.
     #[must_use]
-    pub fn text(&self) -> Option<&str> {
-        self.text.as_deref()
+    pub fn text(self) -> Option<&'t str> {
+        self.stored_text()
     }
 
     /// The byte range of the mangled input that produced this node.
@@ -592,62 +514,58 @@ impl<'a> Node<'a> {
     /// source-name length prefixes. It is `None` only when the range does not
     /// fit in `u32`.
     #[must_use]
-    pub fn span(&self) -> Option<Range<u32>> {
-        self.span.clone()
+    pub fn span(self) -> Option<Range<u32>> {
+        self.stored_span()
     }
 
     /// The node's children in order.
     #[must_use]
-    pub fn children(&self) -> &[NodeRef<'a>] {
-        self.children.as_slice()
+    pub fn children(self) -> Children<'t> {
+        self.stored_children()
     }
 
     /// The child at `index`, if present.
     #[must_use]
-    pub fn child(&self, index: usize) -> Option<NodeRef<'a>> {
-        self.children().get(index).cloned()
+    pub fn child(self, index: usize) -> Option<Self> {
+        self.children().get(index)
     }
 
     /// The number of children.
     #[must_use]
-    pub fn child_count(&self) -> usize {
+    pub fn child_count(self) -> usize {
         self.children().len()
     }
 
     /// True when the node has no children.
     #[must_use]
-    pub fn is_leaf(&self) -> bool {
+    pub fn is_leaf(self) -> bool {
         self.children().is_empty()
     }
 
-    /// Expanded printer visits, counting a shared child once per reference.
-    #[must_use]
-    pub(crate) const fn print_visits(&self) -> usize {
-        self.print_visits
-    }
-
-    /// Structural printer depth.
-    #[must_use]
-    pub(crate) const fn print_depth(&self) -> u32 {
-        self.print_depth
-    }
-
-    /// Conservative expanded output bytes.
-    #[must_use]
-    pub(crate) const fn print_bytes(&self) -> usize {
-        self.print_bytes
+    /// A number that no other node of the tree has.
+    #[cfg(feature = "cpp-itanium")]
+    pub(super) const fn index(self) -> usize {
+        self.id.index()
     }
 }
 
-impl fmt::Debug for Node<'_> {
+impl PartialEq for NodeRef<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        core::ptr::eq(self.stored(), other.stored())
+    }
+}
+
+impl Eq for NodeRef<'_> {}
+
+impl fmt::Debug for NodeRef<'_> {
     /// Print the node without walking the graph, so a shared DAG cannot make
     /// `Debug` unbounded.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Node")
-            .field("kind", &self.kind)
-            .field("text", &self.text)
-            .field("span", &self.span)
-            .field("children", &self.children().len())
+            .field("kind", &self.kind())
+            .field("text", &self.text())
+            .field("span", &self.span())
+            .field("children", &self.child_count())
             .finish()
     }
 }

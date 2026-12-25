@@ -24,7 +24,11 @@ fn a_tiny_budget_keeps_the_detected_scheme_for_the_dispatch_reparse() {
     // The configured parse fails, so classification falls back to the
     // default limits; the retained tree lets dispatch re-apply the budget
     // and reject instead of silently treating the name as plain C.
-    let detection = detect_with(b"_D3foo3barFZv", Budget::new().with_input_bytes(0));
+    let detection = detect_with(
+        b"_D3foo3barFZv",
+        Budget::new().with_input_bytes(0),
+        &Pools::new(),
+    );
     assert_eq!(detection.scheme, Scheme::D);
     assert!(detection.parsed.is_some());
 }
@@ -38,7 +42,10 @@ fn a_raised_input_budget_reaches_a_long_ada_prefilter() {
     let symbol = format!("ada__{}", "a".repeat(MAX_INPUT_LEN + 1));
     assert_eq!(detect(symbol.as_bytes()).scheme, Scheme::C);
     let budget = Budget::new().with_input_bytes(2 * MAX_INPUT_LEN);
-    assert_eq!(detect_with(symbol.as_bytes(), budget).scheme, Scheme::Ada);
+    assert_eq!(
+        detect_with(symbol.as_bytes(), budget, &Pools::new()).scheme,
+        Scheme::Ada
+    );
 }
 
 #[cfg(feature = "swift")]

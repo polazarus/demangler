@@ -47,13 +47,8 @@
     allow(dead_code)
 )]
 
-// The child list is for the backends whose graphs are reference-counted.
-#[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
-    feature = "swift"
-))]
+// The child list is for the backend whose graphs are reference-counted.
+#[cfg(feature = "swift")]
 mod children;
 mod combinator;
 mod cursor;
@@ -77,12 +72,7 @@ mod span;
 ))]
 mod text;
 
-#[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
-    feature = "swift"
-))]
+#[cfg(feature = "swift")]
 pub use children::Children;
 
 // Backends are feature-gated, so any given feature subset leaves some of these

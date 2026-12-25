@@ -16,6 +16,7 @@ use crate::budget::Budget;
     feature = "fortran"
 ))]
 use crate::budget::EffectiveBudget;
+use crate::pools::Pools;
 use crate::scheme::{Scheme, is_plain_c_name, strip_decorations_bytes};
 
 #[cfg(feature = "cpp-gnu-v2")]
@@ -63,16 +64,17 @@ pub struct Detection<'a> {
 
 /// Detect the precise scheme and retain an AST when detection already parsed it.
 pub fn detect(name: &[u8]) -> Detection<'_> {
-    detect_with(name, Budget::default())
+    detect_with(name, Budget::default(), &Pools::new())
 }
 
 /// Detect the precise scheme with one configured budget.
 ///
 /// Parse-based prefilters receive the effective limits for the scheme they
 /// probe; shape-only prefixes need no budget. Public `Scheme::detect` keeps
-/// [`detect`], so its result and limits stay unchanged.
+/// [`detect`], so its result and limits stay unchanged. A retained tree is in
+/// memory from `pools`.
 #[expect(clippy::too_many_lines, reason = "one ordered prefilter per scheme")]
-pub fn detect_with(name: &[u8], budget: Budget) -> Detection<'_> {
+pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detection<'a> {
     // Shape-only and prefix-only builds never consult a parse prefilter.
     #[cfg(not(any(
         feature = "d",
@@ -85,6 +87,8 @@ pub fn detect_with(name: &[u8], budget: Budget) -> Detection<'_> {
         feature = "fortran"
     )))]
     let _ = budget;
+    #[cfg(not(feature = "cpp-gnu-v2"))]
+    let _ = pools;
 
     if name.is_empty() {
         return plain(Scheme::Unknown, name, name);
@@ -93,7 +97,7 @@ pub fn detect_with(name: &[u8], budget: Budget) -> Detection<'_> {
     // decoded before the GNU version-suffix stripper sees the name.
     #[cfg(feature = "coff")]
     if let Some(decoration) = crate::coff::parse(name) {
-        let mut inner = detect_with(decoration.symbol(), budget);
+        let mut inner = detect_with(decoration.symbol(), budget, pools);
         inner.decoration = Some(decoration);
         return inner;
     }
@@ -230,7 +234,9 @@ pub fn detect_with(name: &[u8], budget: Budget) -> Detection<'_> {
     if let Some(ast) = probe(
         budget.effective(Scheme::CppGnuV2),
         Budget::default().effective(Scheme::CppGnuV2),
-        |limits| crate::cpp::legacy::parse_if_legacy_with(parse_symbol, limits),
+        |limits| {
+            crate::cpp::legacy::parse_if_legacy_with(parse_symbol, limits, Some(pools.cpp.get()))
+        },
     ) {
         let scheme = scheme_for_cpp_dialect(ast.dialect());
         return with_parsed(plain(scheme, name, parse_symbol), Parsed::Cpp(ast));

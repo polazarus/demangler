@@ -28,7 +28,7 @@ use crate::scheme::{Language, Scheme};
 ///
 /// # Thread safety
 ///
-/// C++ and Swift retain `Rc`-owned node graphs and Rust an `Rc` handle to reused
+/// Swift retains an `Rc`-owned node graph, and C++ and Rust an `Rc` handle to reused
 /// memory, so `Demangled` is
 /// `!Send + !Sync`. Demangle again on the target thread instead of moving a
 /// value across threads.

@@ -94,26 +94,25 @@ fn check_cpp_envelope(symbol: &str) -> usize {
         _ => Err(fmt::Error),
     };
     let (visits, depth, bytes) = stats.expect("accepted C++ tree must render");
-    let root = ast.root();
     let depth_factor = if matches!(ast.dialect(), Dialect::Msvc) {
         1
     } else {
         2
     };
     assert!(
-        visits <= root.print_visits().saturating_mul(4),
+        visits <= ast.envelope.visits.saturating_mul(4),
         "{symbol}: {visits} visits > {}",
-        root.print_visits().saturating_mul(4)
+        ast.envelope.visits.saturating_mul(4)
     );
     assert!(
-        depth <= root.print_depth().saturating_mul(depth_factor),
+        depth <= ast.envelope.depth.saturating_mul(depth_factor),
         "{symbol}: depth {depth} > {}",
-        root.print_depth().saturating_mul(depth_factor)
+        ast.envelope.depth.saturating_mul(depth_factor)
     );
     assert!(
-        bytes <= root.print_bytes(),
+        bytes <= ast.envelope.bytes,
         "{symbol}: {bytes} bytes > {}",
-        root.print_bytes()
+        ast.envelope.bytes
     );
     1
 }
@@ -163,10 +162,12 @@ fn lambda_flag_tracks_the_graph() {
 
 #[cfg(feature = "cpp-itanium")]
 #[test]
-fn ast_clone_shares_the_root() {
+fn a_cloned_ast_is_another_tree() {
     let ast = parse_bytes_with_budget(b"_Z1fv", DEFAULT_BUDGET).unwrap();
     let cloned = ast.clone();
-    assert!(Rc::ptr_eq(&ast.root(), &cloned.root()));
+    assert_ne!(ast.root(), cloned.root());
+    drop(ast);
+    assert_eq!(alloc::format!("{cloned}"), "f()");
 }
 
 #[cfg(feature = "cpp-itanium")]
@@ -194,7 +195,7 @@ fn texts_of(ast: &Ast<'_>, kind: Kind) -> alloc::vec::Vec<alloc::string::String>
         {
             out.push(alloc::string::String::from(text));
         }
-        stack.extend(node.children().iter().cloned());
+        stack.extend(node.children());
     }
     out
 }
@@ -217,7 +218,7 @@ fn byte_path_accepts_invalid_utf8_in_source_names() {
             found = node.span();
             break;
         }
-        stack.extend(node.children().iter().cloned());
+        stack.extend(node.children());
     }
     assert_eq!(found, Some(3..8));
 }

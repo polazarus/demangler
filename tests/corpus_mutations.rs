@@ -4,7 +4,7 @@
 //! is a seed. Every seed is truncated at each byte offset and has each byte
 //! deleted in turn; every variant goes through detection and through the
 //! seed's own scheme, and whatever parses must print. Beyond that the sweep
-//! asserts only that nothing panics: it reaches the error paths of every backend that the
+//! asserts that a reused `Demangler` answers like a new one and that nothing panics: it reaches the error paths of every backend that the
 //! exactness corpora, which hold only well-formed names, never visit.
 //!
 //! The corpora are reference material: when `refs/` is absent the test skips.
@@ -15,7 +15,7 @@ use std::path::Path;
 use std::string::String;
 use std::vec::Vec;
 
-use demangler::{Demangler, Scheme};
+use demangler::{Demangler, Language, Scheme};
 
 /// Seeds longer than this are truncated only, not deleted byte by byte, to
 /// keep the sweep quadratic in a bounded length.
@@ -59,12 +59,21 @@ fn exercise(demangler: &Demangler, symbol: &str, scheme: Scheme, out: &mut Strin
             "{symbol:?} parsed but did not print"
         );
     }
-    if let Ok(demangled) = demangler.demangle_with_scheme(scheme, symbol) {
+    let warm = demangler.demangle_with_scheme(scheme, symbol);
+    if let Ok(demangled) = &warm {
         out.clear();
         assert!(
             write!(out, "{demangled}").is_ok(),
             "{symbol:?} parsed as {scheme:?} but did not print"
         );
+    }
+    // Memory reused from earlier symbols, failed ones included, changes nothing.
+    if matches!(scheme.language(), Language::Cpp | Language::Rust) {
+        match (warm, Demangler::new().demangle_with_scheme(scheme, symbol)) {
+            (Ok(_), Ok(fresh)) => assert_eq!(*out, fresh.to_string(), "{symbol:?}"),
+            (Err(warm), Err(fresh)) => assert_eq!(warm, fresh, "{symbol:?}"),
+            (warm, fresh) => panic!("{symbol:?}: warm {warm:?}, fresh {fresh:?}"),
+        }
     }
 }
 

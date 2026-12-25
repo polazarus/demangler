@@ -16,9 +16,9 @@
 //! The Itanium, Microsoft and legacy printers render this AST as demangled
 //! text through [`crate::cpp::Ast`]'s `Display` implementation.
 //!
-//! The tree is `Rc`-owned and therefore `!Send + !Sync`. Nodes are immutable
-//! after construction, children are sealed, and substitution references reuse
-//! the same node handle, so the graph may be a DAG.
+//! The tree is read through [`crate::cpp::NodeRef`] handles. Substitution
+//! references share a node, so the graph may be a DAG. A result keeps a handle
+//! to the memory its [`crate::Demangler`] reuses, so it is `!Send + !Sync`.
 //!
 //! # Supported grammar
 //!
@@ -91,6 +91,7 @@
 //! assert!(cpp::is_itanium(b"_ZN3Foo3barEv"));
 //! ```
 
+mod graph;
 #[cfg(feature = "cpp-gnu-v2")]
 pub(crate) mod legacy;
 #[cfg(feature = "cpp-msvc")]
@@ -110,17 +111,19 @@ mod text;
 use alloc::rc::Rc;
 use core::fmt;
 
+pub use graph::{ChildIter, Children};
+pub(crate) use graph::{Cpp as Storage, Pool};
+pub use node::{Kind, NodeRef};
 pub(crate) use text::decode;
 #[cfg(feature = "cpp-msvc")]
-pub(crate) use text::owned_text;
+pub(crate) use text::decode_payload;
 
-pub use node::{Kind, Node, NodeRef};
+use crate::arena::NodeId;
+use graph::{Envelope, Graph, Tree};
 
-#[cfg(feature = "cpp-msvc")]
 #[cfg(feature = "cpp-msvc")]
 use msvc_printer::print_msvc;
 
-#[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc"))]
 #[cfg(feature = "cpp-itanium")]
 use crate::parse::{Limits, State};
 #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
@@ -405,12 +408,15 @@ impl fmt::Write for Discard {
 
 /// A parsed C++ symbol with an immutable node graph.
 ///
-/// The graph is `Rc`-owned, so `Ast` is `!Send + !Sync`. Clone the `Ast` to
-/// share the graph without re-parsing.
+/// Dropping it gives its memory back to the [`crate::Demangler`] that made it,
+/// so `Ast` is `!Send + !Sync`.
 #[derive(Clone)]
 pub struct Ast<'a> {
     dialect: Dialect,
-    root: NodeRef<'a>,
+    tree: Tree<'a>,
+    root: NodeId,
+    /// What printing the tree costs at most.
+    envelope: Envelope,
     /// True when the graph contains a `Kind::Lambda` node.
     ///
     /// The Itanium printer's lambda-parameter pre-pass is skipped when false;
@@ -422,49 +428,25 @@ pub struct Ast<'a> {
 }
 
 impl<'a> Ast<'a> {
-    /// Wrap a parsed Itanium root node.
+    /// Finish `graph` at its root node.
+    pub(crate) fn from_graph(dialect: Dialect, graph: Graph<'a>, root: NodeId) -> Self {
+        let (tree, envelope) = graph.finish(root);
+        Self {
+            dialect,
+            tree,
+            root,
+            envelope,
+            has_lambda: false,
+            has_template_param: false,
+        }
+    }
+
+    /// Record what an Itanium tree contains.
     #[cfg(feature = "cpp-itanium")]
-    pub(crate) const fn from_root(
-        root: NodeRef<'a>,
-        has_lambda: bool,
-        has_template_param: bool,
-    ) -> Self {
-        Self {
-            dialect: Dialect::Itanium,
-            root,
-            has_lambda,
-            has_template_param,
-        }
-    }
-
-    /// Wrap a parsed Microsoft root node.
-    #[cfg(feature = "cpp-msvc")]
-    pub(crate) const fn from_root_msvc(root: NodeRef<'a>) -> Self {
-        Self {
-            dialect: Dialect::Msvc,
-            root,
-            has_lambda: false,
-            has_template_param: false,
-        }
-    }
-
-    /// Wrap a parsed legacy root node for `dialect`.
-    ///
-    /// `dialect` is one of [`Dialect::GnuV2`], [`Dialect::Arm`],
-    /// [`Dialect::Edg`] or [`Dialect::Hp`]; the legacy parser is the only
-    /// caller.
-    #[cfg(feature = "cpp-gnu-v2")]
-    pub(crate) fn from_root_legacy(root: NodeRef<'a>, dialect: Dialect) -> Self {
-        debug_assert!(matches!(
-            dialect,
-            Dialect::GnuV2 | Dialect::Arm | Dialect::Edg | Dialect::Hp
-        ));
-        Self {
-            dialect,
-            root,
-            has_lambda: false,
-            has_template_param: false,
-        }
+    const fn with_contents(mut self, has_lambda: bool, has_template_param: bool) -> Self {
+        self.has_lambda = has_lambda;
+        self.has_template_param = has_template_param;
+        self
     }
 
     /// True when the graph contains a lambda node.
@@ -506,7 +488,7 @@ impl<'a> Ast<'a> {
         if self.expanded_visits() > bound(budget.expansion_visits) {
             return reject(Kind::Budget(BudgetKind::ExpansionVisits));
         }
-        if self.root.print_bytes() > bound(budget.expansion_bytes) {
+        if self.envelope.bytes > bound(budget.expansion_bytes) {
             return reject(Kind::Budget(BudgetKind::ExpansionBytes));
         }
         if !self.renders() {
@@ -516,20 +498,20 @@ impl<'a> Ast<'a> {
     }
 
     /// Printer visits the envelope charges for this tree.
-    pub(crate) fn expanded_visits(&self) -> usize {
-        self.root.print_visits().saturating_mul(PRINT_VISIT_FACTOR)
+    pub(crate) const fn expanded_visits(&self) -> usize {
+        self.envelope.visits.saturating_mul(PRINT_VISIT_FACTOR)
     }
 
     /// Rendered bytes the envelope charges for this tree.
     #[cfg(feature = "cpp-gnu-v2")]
-    pub(crate) fn expanded_bytes(&self) -> usize {
-        self.root.print_bytes()
+    pub(crate) const fn expanded_bytes(&self) -> usize {
+        self.envelope.bytes
     }
 
     /// True when the printer's recursion stays within the dialect's hard
     /// parse-depth ceiling times its declarator factor.
     pub(crate) fn printer_depth_ok(&self) -> bool {
-        usize::try_from(self.root.print_depth())
+        usize::try_from(self.envelope.depth)
             .is_ok_and(|printed| printed <= printer_depth_limit(self.dialect))
     }
 
@@ -545,15 +527,13 @@ impl<'a> Ast<'a> {
         self.dialect
     }
 
-    /// The root node, borrowed from the tree.
-    pub(crate) fn root_node(&self) -> &Node<'a> {
-        &self.root
-    }
-
     /// The root [`Kind::Encoding`] node.
     #[must_use]
-    pub fn root(&self) -> NodeRef<'a> {
-        Rc::clone(&self.root)
+    pub const fn root(&self) -> NodeRef<'_> {
+        NodeRef {
+            tree: &self.tree,
+            id: self.root,
+        }
     }
 }
 
@@ -563,7 +543,7 @@ impl fmt::Debug for Ast<'_> {
             .field("dialect", &self.dialect)
             .field("has_lambda", &self.has_lambda)
             .field("has_template_param", &self.has_template_param)
-            .field("root", &self.root)
+            .field("root", &self.root())
             .finish()
     }
 }
@@ -675,11 +655,21 @@ pub(crate) fn parse_bytes_with_budget(
     symbol: &[u8],
     budget: EffectiveBudget,
 ) -> Result<Ast<'_>, ParseError> {
+    parse_pooled(symbol, budget, None)
+}
+
+/// [`parse_bytes_with_budget`] in memory from `pool`, to which the tree returns
+/// it.
+pub(crate) fn parse_pooled<'a>(
+    symbol: &'a [u8],
+    budget: EffectiveBudget,
+    pool: Option<&Rc<Pool>>,
+) -> Result<Ast<'a>, ParseError> {
     #[cfg(feature = "cpp-itanium")]
     if let Some(prefix) = prefix_len_bytes(symbol) {
         let limits = ParseLimits::itanium(budget);
         let mut state = itanium_state(limits.input());
-        return Parser::new(symbol, prefix, &mut state, limits)?.parse();
+        return Parser::new(symbol, prefix, &mut state, limits, pool)?.parse();
     }
     #[cfg(feature = "cpp-itanium")]
     if let Some(offset) = alloc_token_name_offset_bytes(symbol) {
@@ -690,15 +680,15 @@ pub(crate) fn parse_bytes_with_budget(
             .ok_or(ParseError::new(ParseErrorKind::NotThisScheme))?;
         let limits = ParseLimits::itanium(budget);
         let mut state = itanium_state(limits.input());
-        return Parser::new_alloc_token(symbol, offset + prefix, &mut state, limits)?.parse();
+        return Parser::new_alloc_token(symbol, offset + prefix, &mut state, limits, pool)?.parse();
     }
     #[cfg(feature = "cpp-msvc")]
     if is_msvc(symbol) {
-        return msvc::parse_msvc_bytes_with_budget(symbol, budget);
+        return msvc::parse_msvc_bytes_with_budget(symbol, budget, pool);
     }
     #[cfg(feature = "cpp-gnu-v2")]
     if legacy::looks_like_legacy_bytes(symbol) {
-        return legacy::parse_bytes_with_budget(symbol, budget);
+        return legacy::parse_pooled(symbol, budget, pool);
     }
     Err(ParseError::new(ParseErrorKind::NotThisScheme))
 }

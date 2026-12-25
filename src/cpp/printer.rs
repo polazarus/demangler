@@ -24,12 +24,12 @@
 //!   [`Kind::Pack`]; the parser records which one it built in the node text.
 
 use alloc::collections::BTreeMap;
-use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use super::Ast;
+use super::graph::Children;
 use super::node::{Kind, NodeRef};
 use super::print_buffer::PrintBuffer;
 
@@ -44,9 +44,9 @@ pub fn stats<W: Write + ?Sized>(
 ) -> Result<(usize, u32, usize), fmt::Error> {
     let mut printer = Printer::new();
     if ast.has_lambda() {
-        printer.collect_lambda_params(&ast.root());
+        printer.collect_lambda_params(ast.root());
     }
-    printer.print(&ast.root())?;
+    printer.print(ast.root())?;
     let (visits, depth, bytes) = (
         printer.buf.visits(),
         printer.buf.max_depth(),
@@ -60,9 +60,9 @@ pub fn stats<W: Write + ?Sized>(
 pub fn print<W: Write + ?Sized>(ast: &Ast<'_>, out: &mut W) -> fmt::Result {
     let mut printer = Printer::new();
     if ast.has_lambda() {
-        printer.collect_lambda_params(&ast.root());
+        printer.collect_lambda_params(ast.root());
     }
-    printer.print(&ast.root())?;
+    printer.print(ast.root())?;
     out.write_str(printer.buf.as_str())
 }
 
@@ -238,17 +238,17 @@ impl<'a> Printer<'a> {
         self.paren_depth > 0
     }
 
-    fn required(node: &NodeRef<'a>, index: usize) -> Result<NodeRef<'a>, fmt::Error> {
+    fn required(node: NodeRef<'a>, index: usize) -> Result<NodeRef<'a>, fmt::Error> {
         node.child(index).ok_or(fmt::Error)
     }
 
     // -- the left/right protocol ------------------------------------------
 
     /// Print a node: its left part and, if it has one, its right part.
-    fn print(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print(&mut self, node: NodeRef<'a>) -> fmt::Result {
         self.enter()?;
         let result = (|| {
-            self.print_left(node.clone())?;
+            self.print_left(node)?;
             if self.has_rhs(node)? {
                 self.print_right(node)?;
             }
@@ -262,7 +262,7 @@ impl<'a> Printer<'a> {
     /// weaker than `precedence`.
     fn print_as_operand(
         &mut self,
-        node: &NodeRef<'a>,
+        node: NodeRef<'a>,
         precedence: Precedence,
         strictly_weaker: bool,
     ) -> fmt::Result {
@@ -279,7 +279,7 @@ impl<'a> Printer<'a> {
 
     /// Print a comma-separated list of operands, dropping separators whose
     /// element printed nothing (an empty pack expansion).
-    fn print_with_comma(&mut self, nodes: &[NodeRef<'a>]) -> fmt::Result {
+    fn print_with_comma(&mut self, nodes: impl IntoIterator<Item = NodeRef<'a>>) -> fmt::Result {
         let mut first = true;
         for node in nodes {
             let before = self.position();
@@ -302,23 +302,23 @@ impl<'a> Printer<'a> {
     /// Only the qualified-type wrapper, packs and resolved template parameters
     /// forward this property: a pointer, reference or member pointer is itself
     /// printed whole once its pointee's right part is done.
-    fn has_rhs(&mut self, node: &NodeRef<'a>) -> Result<bool, fmt::Error> {
+    fn has_rhs(&mut self, node: NodeRef<'a>) -> Result<bool, fmt::Error> {
         self.type_property(node, TypeProperty::Right)
     }
 
     /// True for a (possibly qualified) array type.
-    fn has_array(&mut self, node: &NodeRef<'a>) -> Result<bool, fmt::Error> {
+    fn has_array(&mut self, node: NodeRef<'a>) -> Result<bool, fmt::Error> {
         self.type_property(node, TypeProperty::Array)
     }
 
     /// True for a (possibly qualified) function type.
-    fn has_function(&mut self, node: &NodeRef<'a>) -> Result<bool, fmt::Error> {
+    fn has_function(&mut self, node: NodeRef<'a>) -> Result<bool, fmt::Error> {
         self.type_property(node, TypeProperty::Function)
     }
 
     fn type_property(
         &mut self,
-        node: &NodeRef<'a>,
+        node: NodeRef<'a>,
         property: TypeProperty,
     ) -> Result<bool, fmt::Error> {
         Ok(match node.kind() {
@@ -326,12 +326,12 @@ impl<'a> Printer<'a> {
             Kind::FunctionType => property != TypeProperty::Array,
             Kind::QualifiedType | Kind::AbiTag => {
                 let inner = Self::required(node, 0)?;
-                self.type_property(&inner, property)?
+                self.type_property(inner, property)?
             }
             Kind::PointerType | Kind::ReferenceType | Kind::RvalueReferenceType => {
                 if property == TypeProperty::Right {
                     let inner = Self::required(node, 0)?;
-                    self.type_property(&inner, property)?
+                    self.type_property(inner, property)?
                 } else {
                     false
                 }
@@ -339,7 +339,7 @@ impl<'a> Printer<'a> {
             Kind::MemberPointerType => {
                 if property == TypeProperty::Right {
                     let member = Self::required(node, 1)?;
-                    self.type_property(&member, property)?
+                    self.type_property(member, property)?
                 } else {
                     false
                 }
@@ -350,7 +350,7 @@ impl<'a> Printer<'a> {
                     false
                 } else {
                     let result = match self.resolve_template_param(node) {
-                        Ok(Some(argument)) => self.type_property(&argument, property),
+                        Ok(Some(argument)) => self.type_property(argument, property),
                         Ok(None) => Ok(false),
                         Err(error) => Err(error),
                     };
@@ -366,7 +366,7 @@ impl<'a> Printer<'a> {
                 }
                 self.start_pack_expansion(node);
                 match node.child(self.pack_index) {
-                    Some(element) => self.type_property(&element, property)?,
+                    Some(element) => self.type_property(element, property)?,
                     None => false,
                 }
             }
@@ -376,7 +376,7 @@ impl<'a> Printer<'a> {
 
     /// The expression precedence of a node; declarations and names are
     /// primary.
-    fn precedence(&mut self, node: &NodeRef<'a>) -> Result<u8, fmt::Error> {
+    fn precedence(&mut self, node: NodeRef<'a>) -> Result<u8, fmt::Error> {
         let precedence = match node.kind() {
             Kind::Expression => expression_precedence(node)?,
             Kind::TemplateParam => {
@@ -384,7 +384,7 @@ impl<'a> Printer<'a> {
                     Precedence::Primary
                 } else {
                     let result = match self.resolve_template_param(node) {
-                        Ok(Some(argument)) => self.precedence(&argument),
+                        Ok(Some(argument)) => self.precedence(argument),
                         Ok(None) => Ok(Precedence::Primary as u8),
                         Err(error) => Err(error),
                     };
@@ -406,75 +406,73 @@ impl<'a> Printer<'a> {
     fn print_left(&mut self, node: NodeRef<'a>) -> fmt::Result {
         match node.kind() {
             Kind::Data => {
-                let name = Self::required(&node, 0)?;
-                let template_args = name_template_args(&name);
+                let name = Self::required(node, 0)?;
+                let template_args = name_template_args(name);
                 if let Some(args) = &template_args {
-                    self.scopes.push(args.clone());
+                    self.scopes.push(*args);
                 }
-                let result = self.print(&name);
+                let result = self.print(name);
                 if template_args.is_some() {
                     let _ = self.scopes.pop();
                 }
                 result
             }
             Kind::Encoding | Kind::UnqualifiedName | Kind::Parameter => {
-                self.print(&Self::required(&node, 0)?)
+                self.print(Self::required(node, 0)?)
             }
-            Kind::Function => self.print_function_left(&node),
-            Kind::VTable => self.print_special_name("vtable for ", &node),
-            Kind::Vtt => self.print_special_name("VTT for ", &node),
-            Kind::TypeInfo => self.print_special_name("typeinfo for ", &node),
-            Kind::TypeInfoName => self.print_special_name("typeinfo name for ", &node),
-            Kind::GuardVariable => self.print_special_name("guard variable for ", &node),
-            Kind::ReferenceTemporary => self.print_special_name("reference temporary for ", &node),
+            Kind::Function => self.print_function_left(node),
+            Kind::VTable => self.print_special_name("vtable for ", node),
+            Kind::Vtt => self.print_special_name("VTT for ", node),
+            Kind::TypeInfo => self.print_special_name("typeinfo for ", node),
+            Kind::TypeInfoName => self.print_special_name("typeinfo name for ", node),
+            Kind::GuardVariable => self.print_special_name("guard variable for ", node),
+            Kind::ReferenceTemporary => self.print_special_name("reference temporary for ", node),
             Kind::TlsInit => {
-                self.print_special_name("thread-local initialization routine for ", &node)
+                self.print_special_name("thread-local initialization routine for ", node)
             }
-            Kind::TlsWrapper => self.print_special_name("thread-local wrapper routine for ", &node),
+            Kind::TlsWrapper => self.print_special_name("thread-local wrapper routine for ", node),
             Kind::CtorVtable => {
                 self.write("construction vtable for ")?;
-                self.print(&Self::required(&node, 1)?)?;
+                self.print(Self::required(node, 1)?)?;
                 self.write("-in-")?;
-                self.print(&Self::required(&node, 0)?)
+                self.print(Self::required(node, 0)?)
             }
-            Kind::Thunk => self.print_thunk(&node),
+            Kind::Thunk => self.print_thunk(node),
             Kind::TemplateParamObject => {
-                self.print_special_name("template parameter object for ", &node)
+                self.print_special_name("template parameter object for ", node)
             }
-            Kind::BlockInvoke => {
-                self.print_special_name("invocation function for block in ", &node)
-            }
+            Kind::BlockInvoke => self.print_special_name("invocation function for block in ", node),
             // A decoration the demangler reports in parentheses after the
             // name: a trailing `.suffix` and LLVM's allocation-token prefix
             // print the same way, and a suffix comes first because it wraps the
             // name before the token decorates the symbol.
             Kind::DotSuffix | Kind::AllocToken => {
-                self.print(&Self::required(&node, 0)?)?;
+                self.print(Self::required(node, 0)?)?;
                 self.write(" (")?;
                 self.write(node.text().ok_or(fmt::Error)?)?;
                 self.write_char(')')
             }
             Kind::Name | Kind::NestedName | Kind::LocalName | Kind::AbiTag => self.print_name(node),
-            Kind::Identifier | Kind::Substitution => self.print_identifier(&node),
+            Kind::Identifier | Kind::Substitution => self.print_identifier(node),
             Kind::FriendName => {
                 self.write("friend ")?;
-                self.print(&Self::required(&node, 0)?)
+                self.print(Self::required(node, 0)?)
             }
-            Kind::Requirement => self.print_requirement(&node),
-            Kind::RequiresExpression => self.print_requires_expression(&node),
+            Kind::Requirement => self.print_requirement(node),
+            Kind::RequiresExpression => self.print_requires_expression(node),
             Kind::PackIndexType => {
-                let pack = Self::required(&node, 0)?;
-                let index = Self::required(&node, 1)?;
+                let pack = Self::required(node, 0)?;
+                let index = Self::required(node, 1)?;
                 self.print_open('(')?;
-                self.print_pack_subscript_operand(&pack, false)?;
+                self.print_pack_subscript_operand(pack, false)?;
                 self.print_close(')')?;
                 self.write_char('[')?;
-                self.print(&index)?;
+                self.print(index)?;
                 self.write_char(']')
             }
             Kind::VendorQualifier => self.write(node.text().ok_or(fmt::Error)?),
-            Kind::OperatorName => self.print_operator_name(&node),
-            Kind::CtorDtorName => self.print_ctor_dtor(&node),
+            Kind::OperatorName => self.print_operator_name(node),
+            Kind::CtorDtorName => self.print_ctor_dtor(node),
             Kind::UnnamedType => {
                 // The AST stores the one-based type index; the ABI number is
                 // one less.
@@ -483,76 +481,76 @@ impl<'a> Printer<'a> {
                 self.write_decimal(index.saturating_sub(1))?;
                 self.write("'")
             }
-            Kind::Lambda => self.print_lambda(&node),
-            Kind::TemplateArgs => self.print_template_args(&node),
+            Kind::Lambda => self.print_lambda(node),
+            Kind::TemplateArgs => self.print_template_args(node),
             Kind::TemplateParam => {
-                if let Some(lambda) = self.lambda_param(&node) {
-                    return self.print_lambda_template_param(&node, &lambda);
+                if let Some(lambda) = self.lambda_param(node) {
+                    return self.print_lambda_template_param(node, lambda);
                 }
-                if !self.begin_resolve(&node) {
+                if !self.begin_resolve(node) {
                     return Ok(());
                 }
-                let result = match self.resolve_template_param(&node) {
-                    Ok(Some(argument)) => self.print_template_param_argument(&argument),
+                let result = match self.resolve_template_param(node) {
+                    Ok(Some(argument)) => self.print_template_param_argument(argument),
                     Ok(None) => Err(fmt::Error),
                     Err(error) => Err(error),
                 };
                 self.end_resolve();
                 result
             }
-            Kind::TemplateParamDecl => self.print_template_param_decl(&node),
-            Kind::ParameterList => self.print_parameters(&node),
-            Kind::Pack => self.print_pack(&node),
-            Kind::Literal => self.print_literal(&node),
-            Kind::Expression => self.print_expression(&node),
+            Kind::TemplateParamDecl => self.print_template_param_decl(node),
+            Kind::ParameterList => self.print_parameters(node),
+            Kind::Pack => self.print_pack(node),
+            Kind::Literal => self.print_literal(node),
+            Kind::Expression => self.print_expression(node),
             Kind::Decltype => {
                 self.write("decltype")?;
                 self.print_open('(')?;
-                self.print(&Self::required(&node, 0)?)?;
+                self.print(Self::required(node, 0)?)?;
                 self.print_close(')')
             }
             Kind::VendorType => {
                 // `u <source-name>`: a vendor extended type, printed as the
                 // extended name.
-                self.print(&Self::required(&node, 0)?)
+                self.print(Self::required(node, 0)?)
             }
             Kind::VendorExtQualifier => {
                 // `U <source-name> [<template-args>] <type>`: the type first,
                 // then the qualifier.
-                self.print(&Self::required(&node, 0)?)?;
+                self.print(Self::required(node, 0)?)?;
                 self.write(" ")?;
                 self.write(node.text().ok_or(fmt::Error)?)?;
                 node.child(1)
-                    .map_or(Ok(()), |arguments| self.print(&arguments))
+                    .map_or(Ok(()), |arguments| self.print(arguments))
             }
             Kind::ObjCProtocolType => {
-                let inner = Self::required(&node, 0)?;
+                let inner = Self::required(node, 0)?;
                 let protocol = node.text().ok_or(fmt::Error)?;
-                if is_objc_object(&inner)? {
+                if is_objc_object(inner)? {
                     self.write("id")?;
                 } else {
-                    self.print(&inner)?;
+                    self.print(inner)?;
                 }
                 self.write_char('<')?;
                 self.write(protocol)?;
                 self.write_char('>')
             }
             Kind::PostfixQualifiedType => {
-                self.print(&Self::required(&node, 0)?)?;
+                self.print(Self::required(node, 0)?)?;
                 self.write(node.text().ok_or(fmt::Error)?)
             }
             Kind::ElaboratedType => {
                 self.write(node.text().ok_or(fmt::Error)?)?;
                 self.write(" ")?;
-                self.print(&Self::required(&node, 0)?)
+                self.print(Self::required(node, 0)?)
             }
             Kind::VectorType => {
-                let element = Self::required(&node, node.child_count() - 1)?;
-                self.print(&element)?;
+                let element = Self::required(node, node.child_count() - 1)?;
+                self.print(element)?;
                 self.write(" vector[")?;
                 match (node.text(), node.child_count()) {
                     (Some(dimension), _) => self.write(dimension)?,
-                    (None, 2) => self.print(&Self::required(&node, 0)?)?,
+                    (None, 2) => self.print(Self::required(node, 0)?)?,
                     _ => {}
                 }
                 self.write_char(']')
@@ -564,7 +562,7 @@ impl<'a> Printer<'a> {
                 }
                 self.print_open('(')?;
                 if node.text() == Some("noexcept") {
-                    self.print_as_operand(&Self::required(&node, 0)?, Precedence::Default, false)?;
+                    self.print_as_operand(Self::required(node, 0)?, Precedence::Default, false)?;
                 } else {
                     self.print_with_comma(node.children())?;
                 }
@@ -572,15 +570,15 @@ impl<'a> Printer<'a> {
             }
             Kind::ExplicitObjectParameter => {
                 self.write("this ")?;
-                self.print(&Self::required(&node, 0)?)
+                self.print(Self::required(node, 0)?)
             }
             Kind::GlobalName => {
                 self.write("::")?;
-                self.print(&Self::required(&node, 0)?)
+                self.print(Self::required(node, 0)?)
             }
             Kind::DestructorName => {
                 self.write_char('~')?;
-                self.print(&Self::required(&node, 0)?)
+                self.print(Self::required(node, 0)?)
             }
             Kind::StructuredBinding => {
                 self.write_char('[')?;
@@ -588,11 +586,11 @@ impl<'a> Printer<'a> {
                 self.write_char(']')
             }
             Kind::Subobject => {
-                let ty = Self::required(&node, 0)?;
-                let expression = Self::required(&node, 1)?;
-                self.print(&expression)?;
+                let ty = Self::required(node, 0)?;
+                let expression = Self::required(node, 1)?;
+                self.print(expression)?;
                 self.write(".<")?;
-                self.print(&ty)?;
+                self.print(ty)?;
                 self.write(" at offset ")?;
                 self.write(node.text().ok_or(fmt::Error)?)?;
                 self.write_char('>')
@@ -610,7 +608,7 @@ impl<'a> Printer<'a> {
             }
             Kind::ModuleInitializer => {
                 self.write("initializer for module ")?;
-                self.print(&Self::required(&node, 0)?)
+                self.print(Self::required(node, 0)?)
             }
             Kind::FunctionAttribute => {
                 self.write("[")?;
@@ -625,65 +623,65 @@ impl<'a> Printer<'a> {
                     // A `DB`/`DU` `_BitInt` with a dependent size.
                     Some(size) => {
                         self.print_open('(')?;
-                        self.print(&size)?;
+                        self.print(size)?;
                         self.print_close(')')
                     }
                     None => Ok(()),
                 }
             }
             Kind::PointerType => {
-                let pointee = Self::required(&node, 0)?;
-                if is_objc_id(&pointee) {
+                let pointee = Self::required(node, 0)?;
+                if is_objc_id(pointee) {
                     // `id<proto>` is already a pointer, so `P` adds nothing.
                     return self.print_left(pointee);
                 }
-                self.print_left(pointee.clone())?;
-                if self.has_array(&pointee)? {
+                self.print_left(pointee)?;
+                if self.has_array(pointee)? {
                     self.write(" ")?;
                 }
-                if self.has_array(&pointee)? || self.has_function(&pointee)? {
+                if self.has_array(pointee)? || self.has_function(pointee)? {
                     self.write_char('(')?;
                 }
                 self.write("*")
             }
             Kind::ReferenceType | Kind::RvalueReferenceType => {
-                let Some((rvalue, pointee)) = self.collapse_reference(&node)? else {
+                let Some((rvalue, pointee)) = self.collapse_reference(node)? else {
                     return Ok(());
                 };
-                self.print_left(pointee.clone())?;
-                if self.has_array(&pointee)? {
+                self.print_left(pointee)?;
+                if self.has_array(pointee)? {
                     self.write(" ")?;
                 }
-                if self.has_array(&pointee)? || self.has_function(&pointee)? {
+                if self.has_array(pointee)? || self.has_function(pointee)? {
                     self.write_char('(')?;
                 }
                 self.write(if rvalue { "&&" } else { "&" })
             }
             Kind::QualifiedType => {
-                let child = Self::required(&node, 0)?;
-                self.print_left(child.clone())?;
+                let child = Self::required(node, 0)?;
+                self.print_left(child)?;
                 if child.kind() != Kind::FunctionType {
-                    self.print_qualifiers(&node)?;
+                    self.print_qualifiers(node)?;
                 }
                 Ok(())
             }
             Kind::ArrayType => {
-                let base = Self::required(&node, node.child_count() - 1)?;
+                let base = Self::required(node, node.child_count() - 1)?;
                 self.print_left(base)
             }
             Kind::FunctionType => {
-                self.print_left(Self::required(&node, 0)?)?;
+                self.print_left(Self::required(node, 0)?)?;
                 self.write(" ")
             }
             Kind::MemberPointerType => {
-                let member = Self::required(&node, 1)?;
-                self.print_left(member.clone())?;
-                if self.has_array(&member)? || self.has_function(&member)? {
+                let member = Self::required(node, 1)?;
+                self.print_left(member)?;
+                if self.has_array(member)? || self.has_function(member)? {
                     self.write_char('(')?;
                 } else {
                     self.write(" ")?;
                 }
-                self.print(&Self::required(&node, 0)?)?;
+                self.print(Self::required(node, 0)?)?;
                 self.write("::*")
             }
             // `Opaque`, and a kind this printer does not know (which can only
@@ -695,33 +693,33 @@ impl<'a> Printer<'a> {
 
     // -- right parts -------------------------------------------------------
 
-    fn print_right(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_right(&mut self, node: NodeRef<'a>) -> fmt::Result {
         match node.kind() {
             Kind::PointerType => {
                 let pointee = Self::required(node, 0)?;
-                if self.has_array(&pointee)? || self.has_function(&pointee)? {
+                if self.has_array(pointee)? || self.has_function(pointee)? {
                     self.write_char(')')?;
                 }
-                self.print_right(&pointee)
+                self.print_right(pointee)
             }
             Kind::ReferenceType | Kind::RvalueReferenceType => {
                 let Some((_, pointee)) = self.collapse_reference(node)? else {
                     return Ok(());
                 };
-                if self.has_array(&pointee)? || self.has_function(&pointee)? {
+                if self.has_array(pointee)? || self.has_function(pointee)? {
                     self.write_char(')')?;
                 }
-                self.print_right(&pointee)
+                self.print_right(pointee)
             }
             Kind::QualifiedType => {
                 let child = Self::required(node, 0)?;
                 if child.kind() == Kind::FunctionType {
                     // The qualifiers belong to the function type: they print
                     // before its ref-qualifier.
-                    self.print_function_type_right(&child, node.text())?;
+                    self.print_function_type_right(child, node.text())?;
                     Ok(())
                 } else {
-                    self.print_right(&child)
+                    self.print_right(child)
                 }
             }
             Kind::ArrayType => {
@@ -731,20 +729,20 @@ impl<'a> Printer<'a> {
                 self.write_char('[')?;
                 match (node.text(), node.child_count()) {
                     (Some(dimension), _) => self.write(dimension)?,
-                    (None, 2) => self.print(&Self::required(node, 0)?)?,
+                    (None, 2) => self.print(Self::required(node, 0)?)?,
                     _ => {}
                 }
                 self.write_char(']')?;
                 let base = Self::required(node, node.child_count() - 1)?;
-                self.print_right(&base)
+                self.print_right(base)
             }
             Kind::FunctionType => self.print_function_type_right(node, None),
             Kind::MemberPointerType => {
                 let member = Self::required(node, 1)?;
-                if self.has_array(&member)? || self.has_function(&member)? {
+                if self.has_array(member)? || self.has_function(member)? {
                     self.write_char(')')?;
                 }
-                self.print_right(&member)
+                self.print_right(member)
             }
             Kind::Function => self.print_function_right(node),
             Kind::TemplateParam => {
@@ -757,7 +755,7 @@ impl<'a> Printer<'a> {
                     return Ok(());
                 }
                 let result = match self.resolve_template_param(node) {
-                    Ok(Some(argument)) => self.print_template_param_right(&argument),
+                    Ok(Some(argument)) => self.print_template_param_right(argument),
                     Ok(None) => Ok(()),
                     Err(error) => Err(error),
                 };
@@ -770,7 +768,7 @@ impl<'a> Printer<'a> {
     }
 
     /// Print the cv-qualifiers of a qualified type.
-    fn print_qualifiers(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_qualifiers(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let text = node.text().ok_or(fmt::Error)?;
         self.write(" ")?;
         self.write(text)
@@ -780,13 +778,13 @@ impl<'a> Printer<'a> {
     /// right part, then any cv-qualifiers and the ref-qualifier.
     fn print_function_type_right(
         &mut self,
-        node: &NodeRef<'a>,
+        node: NodeRef<'a>,
         cv_qualifiers: Option<&str>,
     ) -> fmt::Result {
         self.print_open('(')?;
-        self.print_parameters(&Self::required(node, 1)?)?;
+        self.print_parameters(Self::required(node, 1)?)?;
         self.print_close(')')?;
-        self.print_right(&Self::required(node, 0)?)?;
+        self.print_right(Self::required(node, 0)?)?;
         if let Some(qualifiers) = cv_qualifiers {
             self.write(" ")?;
             self.write(qualifiers)?;
@@ -801,7 +799,7 @@ impl<'a> Printer<'a> {
         match node.child(2) {
             Some(spec) => {
                 self.write(" ")?;
-                self.print(&spec)
+                self.print(spec)
             }
             None => Ok(()),
         }
@@ -812,10 +810,10 @@ impl<'a> Printer<'a> {
     /// parameter; such a reference prints as nothing.
     fn collapse_reference(
         &mut self,
-        node: &NodeRef<'a>,
+        node: NodeRef<'a>,
     ) -> Result<Option<(bool, NodeRef<'a>)>, fmt::Error> {
         let mut rvalue = node.kind() == Kind::RvalueReferenceType;
-        let mut current = self.syntax_node(&Self::required(node, 0)?)?;
+        let mut current = self.syntax_node(Self::required(node, 0)?)?;
         let mut visited: Vec<usize> = Vec::new();
         loop {
             match current.kind() {
@@ -823,15 +821,15 @@ impl<'a> Printer<'a> {
                     if current.kind() == Kind::ReferenceType {
                         rvalue = false;
                     }
-                    let inner = Self::required(&current, 0)?;
+                    let inner = Self::required(current, 0)?;
                     if inner.kind() == Kind::TemplateParam {
-                        let address = Rc::as_ptr(&inner) as usize;
+                        let address = inner.index();
                         if visited.contains(&address) {
                             return Ok(None);
                         }
                         visited.push(address);
                     }
-                    current = self.syntax_node(&inner)?;
+                    current = self.syntax_node(inner)?;
                 }
                 _ => return Ok(Some((rvalue, current))),
             }
@@ -839,8 +837,8 @@ impl<'a> Printer<'a> {
     }
 
     /// Mark `node` as being resolved; false when it already is.
-    fn begin_resolve(&mut self, node: &NodeRef<'a>) -> bool {
-        let address = Rc::as_ptr(node) as usize;
+    fn begin_resolve(&mut self, node: NodeRef<'a>) -> bool {
+        let address = node.index();
         if self.resolving.contains(&address) {
             false
         } else {
@@ -855,25 +853,25 @@ impl<'a> Printer<'a> {
 
     /// Resolve the node that actually carries the syntax: template parameters
     /// are replaced by the argument they refer to.
-    fn syntax_node(&mut self, node: &NodeRef<'a>) -> Result<NodeRef<'a>, fmt::Error> {
-        let mut current = node.clone();
+    fn syntax_node(&mut self, node: NodeRef<'a>) -> Result<NodeRef<'a>, fmt::Error> {
+        let mut current = node;
         let mut visited: Vec<usize> = Vec::new();
         loop {
             match current.kind() {
                 Kind::TemplateParam => {
-                    if self.lambda_param(&current).is_some() {
+                    if self.lambda_param(current).is_some() {
                         return Ok(current);
                     }
-                    let address = Rc::as_ptr(&current) as usize;
+                    let address = current.index();
                     if visited.contains(&address) {
                         return Ok(current);
                     }
                     visited.push(address);
-                    let Some(argument) = self.resolve_template_param(&current)? else {
+                    let Some(argument) = self.resolve_template_param(current)? else {
                         return Ok(current);
                     };
-                    if Self::is_pack_table_entry(&argument)? {
-                        self.start_pack_expansion(&argument);
+                    if Self::is_pack_table_entry(argument)? {
+                        self.start_pack_expansion(argument);
                         match argument.child(self.pack_index) {
                             Some(element) => current = element,
                             None => return Ok(argument),
@@ -889,12 +887,12 @@ impl<'a> Printer<'a> {
 
     // -- names -------------------------------------------------------------
 
-    fn print_special_name(&mut self, prefix: &str, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_special_name(&mut self, prefix: &str, node: NodeRef<'a>) -> fmt::Result {
         self.write(prefix)?;
-        self.print(&Self::required(node, 0)?)
+        self.print(Self::required(node, 0)?)
     }
 
-    fn print_thunk(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_thunk(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let offset = node.text().ok_or(fmt::Error)?;
         if offset.matches("offset(").count() > 1 {
             self.write("covariant return thunk to ")?;
@@ -903,10 +901,10 @@ impl<'a> Printer<'a> {
         } else {
             self.write("non-virtual thunk to ")?;
         }
-        self.print(&Self::required(node, 0)?)
+        self.print(Self::required(node, 0)?)
     }
 
-    fn print_identifier(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_identifier(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let text = node.text().ok_or(fmt::Error)?;
         if node.kind() == Kind::Substitution {
             return self.write(short_substitution(text));
@@ -918,7 +916,7 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn print_operator_name(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_operator_name(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let text = node.text().ok_or(fmt::Error)?;
         self.write(text)?;
         // A conversion operator stores only `operator`; its target type is the
@@ -926,12 +924,12 @@ impl<'a> Printer<'a> {
         if text == "operator" {
             let target = Self::required(node, 0)?;
             self.write(" ")?;
-            self.print(&target)?;
+            self.print(target)?;
         }
         Ok(())
     }
 
-    fn print_ctor_dtor(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_ctor_dtor(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let code = node.text().ok_or(fmt::Error)?;
         let is_dtor = code.starts_with('D');
         let base = self.base.take().ok_or(fmt::Error)?;
@@ -941,7 +939,7 @@ impl<'a> Printer<'a> {
             }
             match &base {
                 BaseName::Text(text) => self.write(text),
-                BaseName::Name(node) => self.print_identifier(node),
+                BaseName::Name(node) => self.print_identifier(*node),
             }
         })();
         self.base = Some(base);
@@ -949,27 +947,27 @@ impl<'a> Printer<'a> {
     }
 
     /// Print a requirement of a requires-expression.
-    fn print_requirement(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_requirement(&mut self, node: NodeRef<'a>) -> fmt::Result {
         match node.text().ok_or(fmt::Error)? {
             "typename" => {
                 self.write("typename ")?;
-                self.print(&Self::required(node, 0)?)
+                self.print(Self::required(node, 0)?)
             }
             "requires" => {
                 self.write("requires ")?;
-                self.print(&Self::required(node, 0)?)
+                self.print(Self::required(node, 0)?)
             }
-            "simple" => self.print(&Self::required(node, 0)?),
+            "simple" => self.print(Self::required(node, 0)?),
             modifiers => {
                 self.write_char('{')?;
-                self.print(&Self::required(node, 0)?)?;
+                self.print(Self::required(node, 0)?)?;
                 self.write_char('}')?;
                 if modifiers.contains("noexcept") {
                     self.write(" noexcept")?;
                 }
                 if let Some(ty) = node.child(1) {
                     self.write(" -> ")?;
-                    self.print(&ty)?;
+                    self.print(ty)?;
                 }
                 Ok(())
             }
@@ -977,7 +975,7 @@ impl<'a> Printer<'a> {
     }
 
     /// Print `requires [(params)] { requirement; ... }`.
-    fn print_requires_expression(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_requires_expression(&mut self, node: NodeRef<'a>) -> fmt::Result {
         self.write("requires ")?;
         let mut requirements = node.children();
         if let Some(first) = requirements.first()
@@ -987,7 +985,7 @@ impl<'a> Printer<'a> {
             self.print_parameters(first)?;
             self.print_close(')')?;
             self.write(" ")?;
-            requirements = &requirements[1..];
+            requirements = requirements.skip(1);
         }
         self.write_char('{')?;
         for requirement in requirements {
@@ -1003,11 +1001,11 @@ impl<'a> Printer<'a> {
     /// A template parameter that resolves to an argument pack prints all of its
     /// elements. `ellipsis` appends the `...` the reference demangler emits for
     /// the expression form of the subscript.
-    fn print_pack_subscript_operand(&mut self, node: &NodeRef<'a>, ellipsis: bool) -> fmt::Result {
+    fn print_pack_subscript_operand(&mut self, node: NodeRef<'a>, ellipsis: bool) -> fmt::Result {
         if node.kind() == Kind::TemplateParam
             && let Some(argument) = self.resolve_template_param(node)?
             && argument.kind() == Kind::Pack
-            && Self::is_argument_pack(&argument)?
+            && Self::is_argument_pack(argument)?
         {
             self.print_with_comma(argument.children())?;
             if ellipsis {
@@ -1018,7 +1016,7 @@ impl<'a> Printer<'a> {
         self.print(node)
     }
 
-    fn print_lambda(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_lambda(&mut self, node: NodeRef<'a>) -> fmt::Result {
         if node.text() == Some("block-literal") {
             // `Ub`: a block literal, which has no closure index or signature.
             return self.write("'block-literal'");
@@ -1036,7 +1034,7 @@ impl<'a> Printer<'a> {
     }
 
     /// Print `<template-params> [requires <expr>] (params)` of a lambda.
-    fn print_lambda_declarator(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_lambda_declarator(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let (decls, params) = split_lambda_children(node);
         if !decls.is_empty() {
             let saved = core::mem::replace(&mut self.inside_template, true);
@@ -1045,22 +1043,22 @@ impl<'a> Printer<'a> {
                 if index > 0 {
                     self.write(", ")?;
                 }
-                self.print_template_param_decl(decl)?;
+                self.print_template_param_decl(*decl)?;
             }
             self.write_char('>')?;
             self.inside_template = saved;
         }
         if let Some(clause) = requires_clause(node) {
             self.write(" requires ")?;
-            self.print(&Self::required(&clause, 0)?)?;
+            self.print(Self::required(clause, 0)?)?;
             self.write(" ")?;
         }
         self.print_open('(')?;
-        self.print_with_comma(&params)?;
+        self.print_with_comma(params)?;
         self.print_close(')')
     }
 
-    fn print_template_param_decl(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_template_param_decl(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let keyword = node.text().ok_or(fmt::Error)?;
         match keyword {
             // `Ty`: an unnamed type parameter.
@@ -1071,19 +1069,19 @@ impl<'a> Printer<'a> {
             // `Tn <type>`: an unnamed non-type parameter.
             "Tn" => {
                 let ty = Self::required(node, 0)?;
-                self.print_left(ty.clone())?;
-                if !self.has_rhs(&ty)? {
+                self.print_left(ty)?;
+                if !self.has_rhs(ty)? {
                     self.write(" ")?;
                 }
                 self.print_decl_name(node)?;
-                if self.has_rhs(&ty)? {
-                    self.print_right(&ty)?;
+                if self.has_rhs(ty)? {
+                    self.print_right(ty)?;
                 }
                 Ok(())
             }
             // `Tk <name> [<template-args>]`: a constrained type parameter.
             "Tk" => {
-                self.print(&Self::required(node, 0)?)?;
+                self.print(Self::required(node, 0)?)?;
                 self.write(" ")?;
                 self.print_decl_name(node)
             }
@@ -1091,7 +1089,7 @@ impl<'a> Printer<'a> {
             "Tt" => {
                 let saved = core::mem::replace(&mut self.inside_template, true);
                 self.write("template<")?;
-                self.template_template_decls.push(node.clone());
+                self.template_template_decls.push(node);
                 let mut first = true;
                 for decl in node.children() {
                     if decl.kind() == Kind::RequiresClause {
@@ -1107,7 +1105,7 @@ impl<'a> Printer<'a> {
                 self.write(">")?;
                 if let Some(clause) = requires_clause(node) {
                     self.write(" requires ")?;
-                    self.print(&Self::required(&clause, 0)?)?;
+                    self.print(Self::required(clause, 0)?)?;
                 }
                 self.write(" typename ")?;
                 self.inside_template = saved;
@@ -1119,26 +1117,26 @@ impl<'a> Printer<'a> {
                 let inner = Self::required(node, 0)?;
                 match inner.text() {
                     Some("Tn") => {
-                        let ty = Self::required(&inner, 0)?;
-                        self.print_left(ty.clone())?;
-                        if !self.has_rhs(&ty)? {
+                        let ty = Self::required(inner, 0)?;
+                        self.print_left(ty)?;
+                        if !self.has_rhs(ty)? {
                             self.write(" ")?;
                         }
                         self.write("...")?;
-                        self.print_decl_name(&inner)?;
-                        if self.has_rhs(&ty)? {
-                            self.print_right(&ty)?;
+                        self.print_decl_name(inner)?;
+                        if self.has_rhs(ty)? {
+                            self.print_right(ty)?;
                         }
                         Ok(())
                     }
                     Some("Ty") => {
                         self.write("typename ...")?;
-                        self.print_decl_name(&inner)
+                        self.print_decl_name(inner)
                     }
                     Some("Tk") => {
-                        self.print(&Self::required(&inner, 0)?)?;
+                        self.print(Self::required(inner, 0)?)?;
                         self.write(" ...")?;
-                        self.print_decl_name(&inner)
+                        self.print_decl_name(inner)
                     }
                     _ => Err(fmt::Error),
                 }
@@ -1151,7 +1149,7 @@ impl<'a> Printer<'a> {
     ///
     /// The invented index is global to the symbol and counts declarations of
     /// the same kind in print order, matching the reference demangler.
-    fn print_decl_name(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_decl_name(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let keyword = node.text().ok_or(fmt::Error)?;
         let kind = match keyword {
             "Ty" | "Tk" | "Tp" => 0,
@@ -1165,7 +1163,7 @@ impl<'a> Printer<'a> {
             _ => "$TT",
         };
         self.write(prefix)?;
-        let address = Rc::as_ptr(node) as usize;
+        let address = node.index();
         let index = if let Some(index) = self.synthetic_indices.get(&address) {
             *index
         } else {
@@ -1180,7 +1178,7 @@ impl<'a> Printer<'a> {
         Ok(())
     }
 
-    fn print_template_args(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_template_args(&mut self, node: NodeRef<'a>) -> fmt::Result {
         // A `<template-param-decl>` inside an argument list declares a
         // parameter for the enclosing lambda; only its argument prints.
         // A template-head requires-clause belongs to the template parameter
@@ -1197,7 +1195,7 @@ impl<'a> Printer<'a> {
                 continue;
             }
             if argument.kind() == Kind::VendorQualifier {
-                pending_vendors.push(argument.clone());
+                pending_vendors.push(argument);
                 continue;
             }
             let before = self.position();
@@ -1208,7 +1206,7 @@ impl<'a> Printer<'a> {
             self.print_as_operand(argument, Precedence::Comma, false)?;
             for vendor in core::mem::take(&mut pending_vendors) {
                 self.write_char('@')?;
-                self.print(&vendor)?;
+                self.print(vendor)?;
             }
             if after == self.position() {
                 self.truncate(before);
@@ -1254,7 +1252,7 @@ impl<'a> Printer<'a> {
                         self.print_with_comma(node.children())?;
                         self.print_close(')')?;
                     } else {
-                        self.print_template_args(&node)?;
+                        self.print_template_args(node)?;
                     }
                     continue;
                 }
@@ -1270,8 +1268,8 @@ impl<'a> Printer<'a> {
                 self.write(expanded_substitution(text))?;
                 self.base = Some(BaseName::Text(substitution_leaf(text)));
             } else {
-                self.print(&node)?;
-                if let Some(base) = base_name(&node) {
+                self.print(node)?;
+                if let Some(base) = base_name(node) {
                     self.base = Some(base);
                 }
             }
@@ -1282,7 +1280,7 @@ impl<'a> Printer<'a> {
                 .enumerate()
             {
                 self.write(if position == 0 { "@" } else { "." })?;
-                self.print(&vendor)?;
+                self.print(vendor)?;
             }
         }
         self.base = saved_base;
@@ -1291,20 +1289,20 @@ impl<'a> Printer<'a> {
 
     // -- functions and parameters -----------------------------------------
 
-    fn print_function_left(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_function_left(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let name = Self::required(node, 0)?;
-        let template_args = name_template_args(&name);
+        let template_args = name_template_args(name);
         if let Some(args) = &template_args {
-            self.scopes.push(args.clone());
+            self.scopes.push(*args);
         }
         let result = (|| {
             if let Some(return_type) = function_return_type(node)? {
-                self.print_left(return_type.clone())?;
-                if !self.has_rhs(&return_type)? {
+                self.print_left(return_type)?;
+                if !self.has_rhs(return_type)? {
                     self.write(" ")?;
                 }
             }
-            self.print(&name)
+            self.print(name)
         })();
         if template_args.is_some() {
             let _ = self.scopes.pop();
@@ -1312,30 +1310,30 @@ impl<'a> Printer<'a> {
         result
     }
 
-    fn print_function_right(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_function_right(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let name = Self::required(node, 0)?;
-        let template_args = name_template_args(&name);
+        let template_args = name_template_args(name);
         if let Some(args) = &template_args {
-            self.scopes.push(args.clone());
+            self.scopes.push(*args);
         }
         let result = (|| {
             self.print_open('(')?;
-            self.print_parameters(&Self::required(node, function_parameter_index(node)?)?)?;
+            self.print_parameters(Self::required(node, function_parameter_index(node)?)?)?;
             self.print_close(')')?;
             if let Some(return_type) = function_return_type(node)? {
-                self.print_right(&return_type)?;
+                self.print_right(return_type)?;
             }
-            if let Some(qualifier) = name_qualifier_node(&name) {
+            if let Some(qualifier) = name_qualifier_node(name) {
                 self.write(" ")?;
                 self.write(qualifier.text().ok_or(fmt::Error)?)?;
             }
             if let Some(attribute) = function_attribute(node) {
                 self.write(" ")?;
-                self.print(&attribute)?;
+                self.print(attribute)?;
             }
             if let Some(clause) = requires_clause(node) {
                 self.write(" requires ")?;
-                self.print(&Self::required(&clause, 0)?)?;
+                self.print(Self::required(clause, 0)?)?;
             }
             Ok(())
         })();
@@ -1345,7 +1343,7 @@ impl<'a> Printer<'a> {
         result
     }
 
-    fn print_parameters(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_parameters(&mut self, node: NodeRef<'a>) -> fmt::Result {
         // `Kind::Parameter` wrappers are unwrapped by `print_left`, so the
         // child slice can be used directly.
         self.print_with_comma(node.children())
@@ -1355,15 +1353,15 @@ impl<'a> Printer<'a> {
 
     fn resolve_template_param(
         &mut self,
-        node: &NodeRef<'a>,
+        node: NodeRef<'a>,
     ) -> Result<Option<NodeRef<'a>>, fmt::Error> {
         let text = node.text().ok_or(fmt::Error)?;
         let Some(index) = template_param_index(text) else {
             return Err(fmt::Error);
         };
-        let address = Rc::as_ptr(node) as usize;
+        let address = node.index();
         if let Some(cached) = self.resolved.get(&address) {
-            return Ok(cached.clone());
+            return Ok(*cached);
         }
         let mut found = None;
         for scope in self.scopes.iter().rev() {
@@ -1378,7 +1376,7 @@ impl<'a> Printer<'a> {
                     continue;
                 }
                 if argument_index == index {
-                    found = Some(argument.clone());
+                    found = Some(argument);
                     break;
                 }
                 argument_index += 1;
@@ -1387,13 +1385,13 @@ impl<'a> Printer<'a> {
                 break;
             }
         }
-        let _ = self.resolved.insert(address, found.clone());
+        let _ = self.resolved.insert(address, found);
         Ok(found)
     }
 
     /// Print a resolved template parameter: an unexpanded pack prints its
     /// current element.
-    fn print_template_param_argument(&mut self, argument: &NodeRef<'a>) -> fmt::Result {
+    fn print_template_param_argument(&mut self, argument: NodeRef<'a>) -> fmt::Result {
         if Self::is_pack_table_entry(argument)? {
             self.start_pack_expansion(argument);
             let index = self.pack_index;
@@ -1403,14 +1401,14 @@ impl<'a> Printer<'a> {
             }
             return Ok(());
         }
-        self.print_left(argument.clone())
+        self.print_left(argument)
     }
 
-    fn print_template_param_right(&mut self, argument: &NodeRef<'a>) -> fmt::Result {
+    fn print_template_param_right(&mut self, argument: NodeRef<'a>) -> fmt::Result {
         if Self::is_pack_table_entry(argument)? {
             if self.pack_index < argument.child_count() {
                 let element = Self::required(argument, self.pack_index)?;
-                self.print_right(&element)?;
+                self.print_right(element)?;
             }
             return Ok(());
         }
@@ -1419,12 +1417,12 @@ impl<'a> Printer<'a> {
 
     /// True for a `J...E` argument pack used as a template parameter table
     /// entry, which prints one element at a time.
-    fn is_pack_table_entry(node: &NodeRef<'a>) -> Result<bool, fmt::Error> {
+    fn is_pack_table_entry(node: NodeRef<'a>) -> Result<bool, fmt::Error> {
         Ok(node.kind() == Kind::Pack && Self::is_argument_pack(node)?)
     }
 
     /// Start a pack expansion unless one is already running.
-    fn start_pack_expansion(&mut self, pack: &NodeRef<'a>) {
+    fn start_pack_expansion(&mut self, pack: NodeRef<'a>) {
         if self.pack_max == NO_PACK {
             self.pack_max = pack.child_count();
             self.pack_index = 0;
@@ -1438,15 +1436,15 @@ impl<'a> Printer<'a> {
     /// when the declaration is not in the signature.
     fn print_lambda_template_param(
         &mut self,
-        node: &NodeRef<'a>,
-        lambda: &NodeRef<'a>,
+        node: NodeRef<'a>,
+        lambda: NodeRef<'a>,
     ) -> fmt::Result {
         let text = node.text().ok_or(fmt::Error)?;
         let (level, index) = template_param_level_index(text).ok_or(fmt::Error)?;
         let base = self.lambda_base_level(lambda);
         if level < base {
             // A reference to an enclosing template argument list.
-            let Some(scope) = self.scopes.get(level).cloned() else {
+            let Some(scope) = self.scopes.get(level).copied() else {
                 return self.write("auto");
             };
             let mut argument_index = 0;
@@ -1468,16 +1466,16 @@ impl<'a> Printer<'a> {
             // A reference to one of the lambda's own declarations.
             let (decls, _) = split_lambda_children(lambda);
             return match decls.get(index) {
-                Some(decl) => self.print_decl_name(decl),
+                Some(decl) => self.print_decl_name(*decl),
                 None => self.write("auto"),
             };
         }
         // A reference to the declarations of an enclosing `Tt` parameter.
         let depth = level - base - 1;
-        if let Some(tt) = self.template_template_decls.get(depth).cloned()
+        if let Some(tt) = self.template_template_decls.get(depth).copied()
             && let Some(decl) = tt.child(index)
         {
-            return self.print_decl_name(&decl);
+            return self.print_decl_name(decl);
         }
         Err(fmt::Error)
     }
@@ -1488,7 +1486,7 @@ impl<'a> Printer<'a> {
     /// list that was already in scope where the lambda appears. Scopes that
     /// start after the lambda (a conversion operator's own arguments) were not
     /// in scope while it was parsed.
-    fn lambda_base_level(&self, lambda: &NodeRef<'a>) -> usize {
+    fn lambda_base_level(&self, lambda: NodeRef<'a>) -> usize {
         let Some(lambda_span) = lambda.span() else {
             return 0;
         };
@@ -1503,20 +1501,20 @@ impl<'a> Printer<'a> {
     }
 
     /// The lambda whose signature contains `node`, if any.
-    fn lambda_param(&self, node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
-        let address = Rc::as_ptr(node) as usize;
+    fn lambda_param(&self, node: NodeRef<'a>) -> Option<NodeRef<'a>> {
+        let address = node.index();
         self.lambda_params
             .iter()
             .find(|(param, _)| *param == address)
-            .map(|(_, lambda)| lambda.clone())
+            .map(|(_, lambda)| *lambda)
     }
 
     /// Record the template parameters that appear in every lambda signature.
-    fn collect_lambda_params(&mut self, root: &NodeRef<'a>) {
-        let mut pending = alloc::vec![root.clone()];
+    fn collect_lambda_params(&mut self, root: NodeRef<'a>) {
+        let mut pending = alloc::vec![root];
         let mut seen: Vec<usize> = Vec::new();
         while let Some(node) = pending.pop() {
-            let address = Rc::as_ptr(&node) as usize;
+            let address = node.index();
             if seen.contains(&address) {
                 continue;
             }
@@ -1524,7 +1522,7 @@ impl<'a> Printer<'a> {
             if node.kind() == Kind::Lambda {
                 // Declarations and parameter types are both part of the
                 // signature; a nested lambda owns its own references.
-                let mut inner: Vec<NodeRef<'a>> = node.children().to_vec();
+                let mut inner: Vec<NodeRef<'a>> = node.children().iter().collect();
                 while let Some(parameter) = inner.pop() {
                     if parameter.kind() == Kind::Lambda {
                         continue;
@@ -1532,14 +1530,14 @@ impl<'a> Printer<'a> {
                     // A node shared through a substitution may have been
                     // created outside the signature; only nodes whose span lies
                     // inside the lambda were written as `auto`.
-                    if parameter.kind() == Kind::TemplateParam && is_within(&node, &parameter) {
-                        let address = Rc::as_ptr(&parameter) as usize;
-                        self.lambda_params.push((address, node.clone()));
+                    if parameter.kind() == Kind::TemplateParam && is_within(node, parameter) {
+                        let address = parameter.index();
+                        self.lambda_params.push((address, node));
                     }
-                    inner.extend(parameter.children().iter().cloned());
+                    inner.extend(parameter.children());
                 }
             }
-            pending.extend(node.children().iter().cloned());
+            pending.extend(node.children());
         }
     }
 
@@ -1549,7 +1547,7 @@ impl<'a> Printer<'a> {
     /// node text. ASTs built before that marker fall back to the offset of the
     /// last child's span, which is one byte short of the closing `E` for a
     /// `J...E` pack and ends together with a `Dp` pattern.
-    fn is_argument_pack(node: &NodeRef<'a>) -> Result<bool, fmt::Error> {
+    fn is_argument_pack(node: NodeRef<'a>) -> Result<bool, fmt::Error> {
         if let Some(text) = node.text() {
             return Ok(text == "J");
         }
@@ -1572,7 +1570,7 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn print_pack(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_pack(&mut self, node: NodeRef<'a>) -> fmt::Result {
         if Self::is_argument_pack(node)? {
             // A `J...E` argument pack prints its elements.
             return self.print_with_comma(node.children());
@@ -1580,22 +1578,22 @@ impl<'a> Printer<'a> {
         self.print_pack_expansion(node)
     }
 
-    fn print_pack_right(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_pack_right(&mut self, node: NodeRef<'a>) -> fmt::Result {
         if Self::is_argument_pack(node)? {
             return Ok(());
         }
         let pattern = Self::required(node, 0)?;
-        self.print_right(&pattern)
+        self.print_right(pattern)
     }
 
     /// Print a `Dp <type>` pack expansion: the pattern once per pack element.
-    fn print_pack_expansion(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_pack_expansion(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let pattern = Self::required(node, 0)?;
-        self.print_pack_expansion_pattern(&pattern)
+        self.print_pack_expansion_pattern(pattern)
     }
 
     /// Print `pattern` once per element of the pack it references.
-    fn print_pack_expansion_pattern(&mut self, pattern: &NodeRef<'a>) -> fmt::Result {
+    fn print_pack_expansion_pattern(&mut self, pattern: NodeRef<'a>) -> fmt::Result {
         let saved_index = self.pack_index;
         let saved_max = self.pack_max;
         self.pack_index = NO_PACK;
@@ -1624,16 +1622,16 @@ impl<'a> Printer<'a> {
 
     // -- literals and expressions -----------------------------------------
 
-    fn print_literal(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_literal(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let ty = Self::required(node, 0)?;
         if !is_type(ty.kind()) {
             // `L <mangled-name> E` names an entity.
-            return self.print(&ty);
+            return self.print(ty);
         }
         // A lambda in expression position prints as a closure expression.
         if ty.kind() == Kind::Lambda {
             self.write("[]")?;
-            self.print_lambda_declarator(&ty)?;
+            self.print_lambda_declarator(ty)?;
             return self.write("{...}");
         }
         let Some(value) = node.text() else {
@@ -1643,13 +1641,13 @@ impl<'a> Printer<'a> {
                 return self.write("nullptr");
             }
             self.write("\"<")?;
-            self.print(&ty)?;
+            self.print(ty)?;
             return self.write(">\"");
         };
         if ty.kind() == Kind::BuiltinType {
         } else {
             self.print_open('(')?;
-            self.print(&ty)?;
+            self.print(ty)?;
             self.print_close(')')?;
             return self.print_integer_value(value, "");
         }
@@ -1675,7 +1673,7 @@ impl<'a> Printer<'a> {
                     _ => {
                         // Every other type is spelled out in parentheses.
                         self.print_open('(')?;
-                        self.print(&ty)?;
+                        self.print(ty)?;
                         self.print_close(')')?;
                         ""
                     }
@@ -1701,23 +1699,23 @@ impl<'a> Printer<'a> {
         clippy::too_many_lines,
         reason = "one match arm per node kind the printer renders"
     )]
-    fn print_expression(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_expression(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let form = node.text().ok_or(fmt::Error)?;
         match form {
             "call" => {
                 let callee = Self::required(node, 0)?;
-                self.print(&callee)?;
+                self.print(callee)?;
                 self.print_open('(')?;
-                self.print_with_comma(&node.children()[1..])?;
+                self.print_with_comma(node.children().skip(1))?;
                 self.print_close(')')
             }
             "conversion" => {
                 let ty = Self::required(node, 0)?;
                 self.print_open('(')?;
-                self.print(&ty)?;
+                self.print(ty)?;
                 self.print_close(')')?;
                 self.print_open('(')?;
-                self.print_with_comma(&node.children()[1..])?;
+                self.print_with_comma(node.children().skip(1))?;
                 self.print_close(')')
             }
             "type-list" => self.print_init_list(node),
@@ -1732,25 +1730,25 @@ impl<'a> Printer<'a> {
                 self.write(form)?;
                 let saved = core::mem::replace(&mut self.inside_template, true);
                 self.write_char('<')?;
-                self.print(&ty)?;
+                self.print(ty)?;
                 self.write_char('>')?;
                 self.inside_template = saved;
                 self.print_open('(')?;
-                self.print_as_operand(&operand, Precedence::Default, false)?;
+                self.print_as_operand(operand, Precedence::Default, false)?;
                 self.print_close(')')
             }
             "typeid" | "sizeof" | "alignof" | "noexcept" => {
                 self.write(form)?;
                 self.write(" ")?;
                 self.print_open('(')?;
-                self.print(&Self::required(node, 0)?)?;
+                self.print(Self::required(node, 0)?)?;
                 self.print_close(')')
             }
             "throw" => {
                 self.write("throw")?;
                 if let Some(operand) = node.child(0) {
                     self.write(" ")?;
-                    self.print(&operand)?;
+                    self.print(operand)?;
                 }
                 Ok(())
             }
@@ -1764,16 +1762,16 @@ impl<'a> Printer<'a> {
                 let precedence = expression_precedence(node)?;
                 let object = Self::required(node, 0)?;
                 let member = Self::required(node, 1)?;
-                self.print_as_operand(&object, precedence, true)?;
+                self.print_as_operand(object, precedence, true)?;
                 self.write(symbol)?;
-                self.print_as_operand(&member, precedence, false)
+                self.print_as_operand(member, precedence, false)
             }
             "call-parenthesized" => {
                 self.print_open('(')?;
-                self.print_as_operand(&Self::required(node, 0)?, Precedence::Default, false)?;
+                self.print_as_operand(Self::required(node, 0)?, Precedence::Default, false)?;
                 self.print_close(')')?;
                 self.print_open('(')?;
-                self.print_with_comma(&node.children()[1..])?;
+                self.print_with_comma(node.children().skip(1))?;
                 self.print_close(')')
             }
             "braced-field" | "braced-index" | "braced-range" => self.print_braced_expression(node),
@@ -1787,7 +1785,7 @@ impl<'a> Printer<'a> {
                 } else {
                     "delete "
                 })?;
-                self.print(&Self::required(node, 0)?)
+                self.print(Self::required(node, 0)?)
             }
             "sizeof-pack-list" => {
                 self.write("sizeof... ")?;
@@ -1800,28 +1798,28 @@ impl<'a> Printer<'a> {
             "sizeof-pack" => {
                 self.write("sizeof...")?;
                 self.print_open('(')?;
-                self.print_pack_expansion_pattern(&Self::required(node, 0)?)?;
+                self.print_pack_expansion_pattern(Self::required(node, 0)?)?;
                 self.print_close(')')
             }
-            "template-param" => self.print(&Self::required(node, 0)?),
+            "template-param" => self.print(Self::required(node, 0)?),
             "pack-index" => {
                 let pack = Self::required(node, 0)?;
                 let index = Self::required(node, 1)?;
                 self.print_open('(')?;
-                self.print_pack_subscript_operand(&pack, true)?;
+                self.print_pack_subscript_operand(pack, true)?;
                 self.print_close(')')?;
                 self.write_char('[')?;
-                self.print(&index)?;
+                self.print(index)?;
                 self.write_char(']')
             }
             "member-cast" => {
                 let ty = Self::required(node, 0)?;
                 let operand = Self::required(node, 1)?;
                 self.print_open('(')?;
-                self.print(&ty)?;
+                self.print(ty)?;
                 self.print_close(')')?;
                 self.print_open('(')?;
-                self.print_as_operand(&operand, Precedence::Default, false)?;
+                self.print_as_operand(operand, Precedence::Default, false)?;
                 self.print_close(')')
             }
             _ => self.print_operator_expression(node, form),
@@ -1829,24 +1827,24 @@ impl<'a> Printer<'a> {
     }
 
     /// Print a designated initializer element of a braced initializer list.
-    fn print_braced_expression(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_braced_expression(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let form = node.text().ok_or(fmt::Error)?;
         let init = Self::required(node, node.child_count() - 1)?;
         match form {
             "braced-field" => {
                 self.write_char('.')?;
-                self.print(&Self::required(node, 0)?)?;
+                self.print(Self::required(node, 0)?)?;
             }
             "braced-index" => {
                 self.write_char('[')?;
-                self.print(&Self::required(node, 0)?)?;
+                self.print(Self::required(node, 0)?)?;
                 self.write_char(']')?;
             }
             _ => {
                 self.write_char('[')?;
-                self.print(&Self::required(node, 0)?)?;
+                self.print(Self::required(node, 0)?)?;
                 self.write(" ... ")?;
-                self.print(&Self::required(node, 1)?)?;
+                self.print(Self::required(node, 1)?)?;
                 self.write_char(']')?;
             }
         }
@@ -1856,11 +1854,11 @@ impl<'a> Printer<'a> {
         ) {
             self.write(" = ")?;
         }
-        self.print(&init)
+        self.print(init)
     }
 
     /// Print a new expression: `[::]new[(placement)] <type>[(init)]`.
-    fn print_new_expression(&mut self, node: &NodeRef<'a>, form: &str) -> fmt::Result {
+    fn print_new_expression(&mut self, node: NodeRef<'a>, form: &str) -> fmt::Result {
         if form.starts_with("::") {
             self.write("::")?;
         }
@@ -1872,7 +1870,7 @@ impl<'a> Printer<'a> {
             self.print_close(')')?;
         }
         self.write(" ")?;
-        self.print(&Self::required(node, 1)?)?;
+        self.print(Self::required(node, 1)?)?;
         let inits = Self::required(node, 2)?;
         if !inits.is_leaf() {
             self.print_open('(')?;
@@ -1886,7 +1884,7 @@ impl<'a> Printer<'a> {
     ///
     /// The operands print as `[(init|pack) op ]...[ op (pack|init)]`, with the
     /// pack expanded in parentheses.
-    fn print_fold_expression(&mut self, node: &NodeRef<'a>, form: &str) -> fmt::Result {
+    fn print_fold_expression(&mut self, node: NodeRef<'a>, form: &str) -> fmt::Result {
         let operator = Self::required(node, 0)?;
         let pack = Self::required(node, 1)?;
         let init = node.child(2);
@@ -1899,10 +1897,10 @@ impl<'a> Printer<'a> {
         self.print_open('(')?;
         if !left || init.is_some() {
             if let (Some(init), true) = (&init, left) {
-                self.print_as_operand(init, Precedence::Cast, true)?;
+                self.print_as_operand(*init, Precedence::Cast, true)?;
             } else {
                 self.print_open('(')?;
-                self.print_pack_expansion_pattern(&pack)?;
+                self.print_pack_expansion_pattern(pack)?;
                 self.print_close(')')?;
             }
             self.write(" ")?;
@@ -1915,24 +1913,26 @@ impl<'a> Printer<'a> {
             self.write(symbol)?;
             self.write(" ")?;
             if let (Some(init), false) = (&init, left) {
-                self.print_as_operand(init, Precedence::Cast, true)?;
+                self.print_as_operand(*init, Precedence::Cast, true)?;
             } else {
                 self.print_open('(')?;
-                self.print_pack_expansion_pattern(&pack)?;
+                self.print_pack_expansion_pattern(pack)?;
                 self.print_close(')')?;
             }
         }
         self.print_close(')')
     }
 
-    fn print_operator_expression(&mut self, node: &NodeRef<'a>, spelling: &str) -> fmt::Result {
+    fn print_operator_expression(&mut self, node: NodeRef<'a>, spelling: &str) -> fmt::Result {
         let symbol = spelling
             .strip_prefix("operator")
             .or_else(|| spelling.strip_prefix("prefix"))
             .map_or(spelling, str::trim_start);
         let operands = node.children();
-        match (operands, expression_precedence(node)?) {
-            ([operand], precedence) => {
+        let mut each = operands.iter();
+        let precedence = expression_precedence(node)?;
+        match (each.next(), each.next(), each.next()) {
+            (Some(operand), None, _) => {
                 // `pp`/`mm` are postfix in expression context.
                 if matches!(spelling, "operator++" | "operator--") {
                     self.print_as_operand(operand, precedence, true)?;
@@ -1941,27 +1941,27 @@ impl<'a> Printer<'a> {
                 self.write(symbol)?;
                 self.print_as_operand(operand, precedence, false)
             }
-            ([base, index], precedence) if symbol == "[]" => {
+            (Some(base), Some(index), None) if symbol == "[]" => {
                 // `ix`: an array subscript, `base[index]`.
                 self.print_as_operand(base, precedence, false)?;
                 self.print_open('[')?;
                 self.print_as_operand(index, Precedence::Default, false)?;
                 self.print_close(']')
             }
-            ([left, right], precedence) if matches!(symbol, "->" | "->*") => {
+            (Some(left), Some(right), None) if matches!(symbol, "->" | "->*") => {
                 // Member access operators print without spaces.
                 self.print_as_operand(left, precedence, true)?;
                 self.write(symbol)?;
                 self.print_as_operand(right, precedence, false)
             }
-            ([left, right], precedence) => {
+            (Some(left), Some(right), None) => {
                 let paren_all = !self.in_parens_in_template_args() && matches!(symbol, ">" | ">>");
                 if paren_all {
                     self.print_open('(')?;
                 }
                 let assign = precedence == Precedence::Assign;
                 self.print_as_operand(
-                    &left.clone(),
+                    left,
                     if assign { Precedence::OrIf } else { precedence },
                     !assign,
                 )?;
@@ -1976,7 +1976,7 @@ impl<'a> Printer<'a> {
                 }
                 Ok(())
             }
-            ([condition, consequent, alternative, ..], _) => {
+            (Some(condition), Some(consequent), Some(alternative)) => {
                 self.print_as_operand(condition, Precedence::Conditional, false)?;
                 self.write(" ? ")?;
                 self.print_as_operand(consequent, Precedence::Default, false)?;
@@ -1989,13 +1989,13 @@ impl<'a> Printer<'a> {
 
     /// Print a braced initializer list, spelling out character arrays as
     /// string literals.
-    fn print_init_list(&mut self, node: &NodeRef<'a>) -> fmt::Result {
+    fn print_init_list(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let ty = Self::required(node, 0)?;
-        let inits = &node.children()[1..];
-        if is_char_array(&ty)? && self.print_string_literal(inits)?.is_some() {
+        let inits = node.children().skip(1);
+        if is_char_array(ty)? && self.print_string_literal(inits)?.is_some() {
             return Ok(());
         }
-        self.print(&ty)?;
+        self.print(ty)?;
         self.write_char('{')?;
         self.print_with_comma(inits)?;
         self.write_char('}')
@@ -2003,7 +2003,7 @@ impl<'a> Printer<'a> {
 
     /// Print initializer elements as a C string literal, if they all are byte
     /// values.
-    fn print_string_literal(&mut self, elements: &[NodeRef<'a>]) -> Result<Option<()>, fmt::Error> {
+    fn print_string_literal(&mut self, elements: Children<'a>) -> Result<Option<()>, fmt::Error> {
         let mut bytes = Vec::with_capacity(elements.len());
         for element in elements {
             let Some(value) = integer_literal_value(element) else {
@@ -2071,7 +2071,7 @@ fn flatten_name<'a>(node: NodeRef<'a>, out: &mut Vec<Component<'a>>) {
     match node.kind() {
         Kind::NestedName => {
             for child in node.children() {
-                flatten_name(child.clone(), out);
+                flatten_name(child, out);
             }
         }
         Kind::Name => {
@@ -2113,7 +2113,7 @@ fn is_ctor_prefix(components: &[Component<'_>], index: usize) -> bool {
 }
 
 /// True when `inner`'s span lies inside `outer`'s span.
-fn is_within(outer: &NodeRef<'_>, inner: &NodeRef<'_>) -> bool {
+fn is_within(outer: NodeRef<'_>, inner: NodeRef<'_>) -> bool {
     match (outer.span(), inner.span()) {
         (Some(outer), Some(inner)) => inner.start >= outer.start && inner.end <= outer.end,
         _ => false,
@@ -2121,9 +2121,9 @@ fn is_within(outer: &NodeRef<'_>, inner: &NodeRef<'_>) -> bool {
 }
 
 /// The base name of a name component, used by constructors and destructors.
-fn base_name<'a>(node: &NodeRef<'a>) -> Option<BaseName<'a>> {
+fn base_name(node: NodeRef<'_>) -> Option<BaseName<'_>> {
     match node.kind() {
-        Kind::Identifier => Some(BaseName::Name(node.clone())),
+        Kind::Identifier => Some(BaseName::Name(node)),
         Kind::Substitution => node
             .text()
             .map(|text| BaseName::Text(substitution_leaf(text))),
@@ -2132,7 +2132,7 @@ fn base_name<'a>(node: &NodeRef<'a>) -> Option<BaseName<'a>> {
 }
 
 /// The return type of a function encoding, when the mangling encodes one.
-fn function_return_type<'a>(node: &NodeRef<'a>) -> Result<Option<NodeRef<'a>>, fmt::Error> {
+fn function_return_type(node: NodeRef<'_>) -> Result<Option<NodeRef<'_>>, fmt::Error> {
     match node.child_count() {
         0 | 1 => Ok(None),
         _ => {
@@ -2143,7 +2143,7 @@ fn function_return_type<'a>(node: &NodeRef<'a>) -> Result<Option<NodeRef<'a>>, f
 }
 
 /// The index of a function encoding's parameter list.
-fn function_parameter_index(node: &NodeRef<'_>) -> Result<usize, fmt::Error> {
+fn function_parameter_index(node: NodeRef<'_>) -> Result<usize, fmt::Error> {
     let mut index = node.child_count().checked_sub(1).ok_or(fmt::Error)?;
     while index > 0 {
         let kind = node.child(index).ok_or(fmt::Error)?.kind();
@@ -2156,36 +2156,32 @@ fn function_parameter_index(node: &NodeRef<'_>) -> Result<usize, fmt::Error> {
 }
 
 /// The attribute of a function encoding, if it has one.
-fn function_attribute<'a>(node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
+fn function_attribute(node: NodeRef<'_>) -> Option<NodeRef<'_>> {
     node.children()
         .iter()
         .rev()
         .find(|child| child.kind() == Kind::FunctionAttribute)
-        .cloned()
 }
 
 /// The requires-clause of a function encoding or a lambda, if it has one.
-fn requires_clause<'a>(node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
+fn requires_clause(node: NodeRef<'_>) -> Option<NodeRef<'_>> {
     node.children()
         .iter()
         .find(|child| child.kind() == Kind::RequiresClause)
-        .cloned()
 }
 
 /// The cv/ref qualifier of the name a function encoding prints.
-fn name_qualifier_node<'a>(node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
+fn name_qualifier_node(node: NodeRef<'_>) -> Option<NodeRef<'_>> {
     match node.kind() {
-        Kind::NestedName if node.text().is_some() => Some(node.clone()),
-        Kind::LocalName => node
-            .child(1)
-            .and_then(|entity| name_qualifier_node(&entity)),
-        Kind::Name => node.child(0).and_then(|base| name_qualifier_node(&base)),
+        Kind::NestedName if node.text().is_some() => Some(node),
+        Kind::LocalName => node.child(1).and_then(|entity| name_qualifier_node(entity)),
+        Kind::Name => node.child(0).and_then(|base| name_qualifier_node(base)),
         _ => None,
     }
 }
 
 /// The template argument list in scope for a function's parameters.
-fn name_template_args<'a>(node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
+fn name_template_args(node: NodeRef<'_>) -> Option<NodeRef<'_>> {
     match node.kind() {
         Kind::Name => node.child(1),
         // An inherited constructor's template parameter table is the argument
@@ -2194,12 +2190,8 @@ fn name_template_args<'a>(node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
         | Kind::LocalName
         | Kind::OperatorName
         | Kind::UnqualifiedName
-        | Kind::CtorDtorName => node
-            .children()
-            .iter()
-            .rev()
-            .find_map(|child| name_template_args(child)),
-        Kind::TemplateArgs => Some(node.clone()),
+        | Kind::CtorDtorName => node.children().iter().rev().find_map(name_template_args),
+        Kind::TemplateArgs => Some(node),
         _ => None,
     }
 }
@@ -2207,14 +2199,14 @@ fn name_template_args<'a>(node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
 /// Split a lambda's children into parameter declarations and parameter types.
 ///
 /// A requires-clause is neither; it is looked up separately.
-fn split_lambda_children<'a>(node: &NodeRef<'a>) -> (Vec<NodeRef<'a>>, Vec<NodeRef<'a>>) {
+fn split_lambda_children(node: NodeRef<'_>) -> (Vec<NodeRef<'_>>, Vec<NodeRef<'_>>) {
     let mut decls = Vec::new();
     let mut params = Vec::new();
     for child in node.children() {
         match child.kind() {
-            Kind::TemplateParamDecl => decls.push(child.clone()),
+            Kind::TemplateParamDecl => decls.push(child),
             Kind::RequiresClause => {}
-            _ => params.push(child.clone()),
+            _ => params.push(child),
         }
     }
     (decls, params)
@@ -2225,7 +2217,7 @@ fn split_lambda_children<'a>(node: &NodeRef<'a>) -> (Vec<NodeRef<'a>>, Vec<NodeR
     clippy::match_same_arms,
     reason = "one arm per precedence level of the expression table"
 )]
-fn expression_precedence(node: &NodeRef<'_>) -> Result<Precedence, fmt::Error> {
+fn expression_precedence(node: NodeRef<'_>) -> Result<Precedence, fmt::Error> {
     let form = node.text().ok_or(fmt::Error)?;
     let precedence = match form {
         "call" | "call-parenthesized" | "static_cast" | "dynamic_cast" | "const_cast"
@@ -2279,16 +2271,16 @@ fn operator_precedence(spelling: &str, arity: usize) -> Result<Precedence, fmt::
 
 /// True for an Objective-C protocol-qualified `objc_object`, which prints as
 /// `id<proto>` and is already a pointer type.
-fn is_objc_id(node: &NodeRef<'_>) -> bool {
+fn is_objc_id(node: NodeRef<'_>) -> bool {
     node.kind() == Kind::ObjCProtocolType
         && node
             .child(0)
-            .is_some_and(|inner| is_objc_object(&inner).unwrap_or(false))
+            .is_some_and(|inner| is_objc_object(inner).unwrap_or(false))
 }
 
 /// True for the Objective-C `objc_object` class type, which prints as `id`.
-fn is_objc_object(node: &NodeRef<'_>) -> Result<bool, fmt::Error> {
-    let mut current = node.clone();
+fn is_objc_object(node: NodeRef<'_>) -> Result<bool, fmt::Error> {
+    let mut current = node;
     loop {
         match current.kind() {
             Kind::UnqualifiedName => current = current.child(0).ok_or(fmt::Error)?,
@@ -2299,8 +2291,8 @@ fn is_objc_object(node: &NodeRef<'_>) -> Result<bool, fmt::Error> {
 }
 
 /// True for a `char` array type, whose initializer can print as a string.
-fn is_char_array(node: &NodeRef<'_>) -> Result<bool, fmt::Error> {
-    let mut current = node.clone();
+fn is_char_array(node: NodeRef<'_>) -> Result<bool, fmt::Error> {
+    let mut current = node;
     loop {
         match current.kind() {
             Kind::ArrayType => {
@@ -2313,7 +2305,7 @@ fn is_char_array(node: &NodeRef<'_>) -> Result<bool, fmt::Error> {
 }
 
 /// The value of an integer literal node, if it is a byte value.
-fn integer_literal_value(node: &NodeRef<'_>) -> Option<char> {
+fn integer_literal_value(node: NodeRef<'_>) -> Option<char> {
     if node.kind() != Kind::Literal {
         return None;
     }

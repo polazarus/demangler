@@ -11,8 +11,6 @@
 
 use crate::parse::{Escape, text};
 use alloc::borrow::Cow;
-#[cfg(feature = "cpp-msvc")]
-use {crate::parse::owned, alloc::string::String};
 
 /// Interpret identifier bytes as node text.
 ///
@@ -22,10 +20,10 @@ pub fn decode(bytes: &[u8]) -> Cow<'_, str> {
     text(bytes, Escape::Identifier)
 }
 
-/// Interpret compiler payload bytes (a string literal) as owned node text.
+/// Interpret compiler payload bytes (a string literal) as node text.
 #[cfg(feature = "cpp-msvc")]
-pub fn owned_text(bytes: &[u8]) -> String {
-    owned(bytes, Escape::Verbatim)
+pub fn decode_payload(bytes: &[u8]) -> Cow<'_, str> {
+    text(bytes, Escape::Verbatim)
 }
 
 #[cfg(test)]

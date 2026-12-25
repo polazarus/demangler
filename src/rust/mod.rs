@@ -75,11 +75,15 @@ use crate::{BudgetKind, ParseError, ParseErrorKind};
 use alloc::rc::Rc;
 use core::fmt;
 
+use crate::arena::NodeId;
 use crate::budget::{EffectiveBudget, Limit};
-use arena::{Arena, NodeId, Scratch, Tree};
+use arena::{Arena, Scratch, Tree};
 use node::ParserLimits;
 
-pub(crate) use arena::Pool;
+/// Memory kept from one Rust symbol to the next.
+pub(crate) type Pool = crate::arena::Pool<arena::Rust>;
+
+pub(crate) use arena::Rust as Storage;
 pub use arena::{ChildIter, Children};
 pub use node::{AdtConstKind, ConstValueKind, ImplKind, Kind, Namespace, NodeData, NodeRef, Span};
 pub(crate) use node::{MAX_DEPTH, MAX_INPUT_LEN, MAX_NODES, MAX_WORK};
@@ -289,10 +293,8 @@ pub(crate) fn parse_pooled<'a>(
     budget: EffectiveBudget,
     pool: &Rc<Pool>,
 ) -> Result<Ast<'a>, ParseError> {
-    let mut scratch = pool.take_scratch();
-    let result = parse_with_scratch(symbol, budget, Some(pool), &mut scratch);
-    pool.give_scratch(scratch);
-    result
+    let mut loan = crate::arena::Loan::new(Some(pool));
+    parse_with_scratch(symbol, budget, Some(pool), &mut loan.scratch)
 }
 
 /// The parse behind both entry points.

@@ -1,5 +1,6 @@
 use crate::budget::{Budget, EffectiveBudget};
 use crate::error::Error;
+use crate::pools::Pools;
 use crate::result::Demangled;
 use crate::scheme::{Language, Scheme};
 use crate::selection::Selection;
@@ -43,25 +44,10 @@ fn parse_error(scheme: Scheme, failure: impl Into<crate::ParseError>) -> Error {
 /// It keeps the memory of a few dropped results for the next symbols, so use
 /// one `Demangler` for many symbols. Clones share that memory. It is neither
 /// [`Copy`] nor [`Send`] nor [`Sync`]: give each thread its own.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Demangler {
     budget: Budget,
-    #[cfg(feature = "rust")]
-    rust: core::cell::OnceCell<alloc::rc::Rc<crate::rust::Pool>>,
-}
-
-/// The clone shares the original's memory.
-impl Clone for Demangler {
-    fn clone(&self) -> Self {
-        // Make the pool now, or each clone would later make one of its own.
-        #[cfg(feature = "rust")]
-        let _ = self.rust_pool();
-        Self {
-            budget: self.budget,
-            #[cfg(feature = "rust")]
-            rust: self.rust.clone(),
-        }
-    }
+    pools: Pools,
 }
 
 /// Two are equal when they have the same budget.
@@ -92,8 +78,7 @@ impl Demangler {
     pub const fn with_budget(budget: Budget) -> Self {
         Self {
             budget,
-            #[cfg(feature = "rust")]
-            rust: core::cell::OnceCell::new(),
+            pools: Pools::new(),
         }
     }
 
@@ -273,7 +258,7 @@ impl Demangler {
     /// Returns [`Error::Parse`] when a detected backend cannot
     /// demangle the name; an unclaimed name is pass-through text.
     pub fn demangle_macho_bytes<'a>(&self, symbol: &'a [u8]) -> Result<Demangled<'a>, Error> {
-        let detection = crate::detection::detect_with(symbol, self.budget);
+        let detection = crate::detection::detect_with(symbol, self.budget, &self.pools);
         if detection.scheme == Scheme::Unknown
             && let Some(rest) = symbol.strip_prefix(b"_")
             && crate::scheme::is_plain_c_name(rest)
@@ -311,7 +296,7 @@ impl Demangler {
     /// demangle the name, including when it exceeds the configured budget
     /// ([`Error::budget_kind`]); an unclaimed name is pass-through text.
     pub fn demangle_bytes<'a>(&self, symbol: &'a [u8]) -> Result<Demangled<'a>, Error> {
-        let detection = crate::detection::detect_with(symbol, self.budget);
+        let detection = crate::detection::detect_with(symbol, self.budget, &self.pools);
         self.demangle_detection(detection, true)
     }
 
@@ -395,9 +380,10 @@ impl Demangler {
                 let parsed = if self.budget == Budget::default() {
                     Some(parsed)
                 } else {
-                    match crate::cpp::parse_bytes_with_budget(
+                    match crate::cpp::parse_pooled(
                         parse_symbol,
                         self.effective_budget(scheme),
+                        Some(self.pools.cpp.get()),
                     ) {
                         Ok(reparsed)
                             if crate::scheme::scheme_for_cpp_dialect(reparsed.dialect())
@@ -553,12 +539,7 @@ impl Demangler {
         symbol: &'a [u8],
         budget: EffectiveBudget,
     ) -> Result<crate::rust::Ast<'a>, crate::ParseError> {
-        crate::rust::parse_pooled(symbol, budget, self.rust_pool())
-    }
-
-    #[cfg(feature = "rust")]
-    fn rust_pool(&self) -> &alloc::rc::Rc<crate::rust::Pool> {
-        self.rust.get_or_init(alloc::rc::Rc::default)
+        crate::rust::parse_pooled(symbol, budget, self.pools.rust.get())
     }
 
     /// Dispatch an already selected scheme to its backend.
@@ -644,9 +625,10 @@ impl Demangler {
             | Scheme::CppArm
             | Scheme::CppEdg
             | Scheme::CppHp => {
-                let cpp_error = match crate::cpp::parse_bytes_with_budget(
+                let cpp_error = match crate::cpp::parse_pooled(
                     stripped,
                     self.effective_budget(scheme),
+                    Some(self.pools.cpp.get()),
                 ) {
                     Ok(parsed)
                         if crate::scheme::scheme_for_cpp_dialect(parsed.dialect()) == scheme =>

@@ -1,6 +1,7 @@
 use super::*;
 use crate::cpp;
-use crate::cpp::node::Node;
+use crate::cpp::Dialect;
+use crate::cpp::graph::Graph;
 
 fn render(symbol: &str) -> Result<String, PrintError> {
     let ast = cpp::parse_bytes_with_budget(symbol.as_bytes(), cpp::DEFAULT_BUDGET)
@@ -17,13 +18,12 @@ fn rendered(symbol: &str) -> String {
 /// An encoding whose shape is a kind the printer has no rendering for,
 /// with the shape's span starting at `position`.
 fn unmodelled_ast(position: u32) -> Ast<'static> {
-    let shape = Node::new(Kind::Lambda, None, Some(position..position + 1), Vec::new());
-    Ast::from_root_msvc(Node::new(
-        Kind::Encoding,
-        None,
-        Some(0..position + 1),
-        [shape],
-    ))
+    let mut graph = Graph::new(b"", None);
+    let span = Some(position..position + 1);
+    let shape = graph.push(Kind::Lambda, None, span, [], false);
+    let span = Some(0..position + 1);
+    let root = graph.push(Kind::Encoding, None, span, [shape], false);
+    Ast::from_graph(Dialect::Msvc, graph, root)
 }
 
 #[test]

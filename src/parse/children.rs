@@ -1,4 +1,4 @@
-//! The child list shared by the reference-counted AST backends.
+//! The child list of the reference-counted Swift AST.
 
 use alloc::vec::Vec;
 
