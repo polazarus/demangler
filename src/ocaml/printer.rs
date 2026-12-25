@@ -8,34 +8,25 @@
 
 use core::fmt;
 
-use super::node::Form;
+use super::node::{MarkerJoin, NodeData, NodeRef};
 use crate::parse::{Escape, write_escaped};
 
 /// Render one parsed name.
-pub fn print<W: fmt::Write + ?Sized>(form: &Form<'_>, out: &mut W) -> fmt::Result {
-    match form {
-        Form::Module { path } => write_name(out, path),
-        Form::Member { path, member }
-        | Form::Section {
-            path,
-            marker: member,
-        } => {
-            write_name(out, path)?;
-            out.write_str(".")?;
-            write_name(out, member)
-        }
-        Form::Label { path, label } => {
-            write_name(out, path)?;
-            out.write_str(".")?;
-            write_name(out, label)
-        }
-        Form::Helper { symbol } => write_name(out, symbol),
-        Form::Marker { unit, marker, join } => {
-            write_name(out, unit)?;
-            out.write_str(join.as_str())?;
-            write_name(out, marker)
-        }
+pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    if let Some(text) = root.text() {
+        return write_name(out, text);
     }
+    let join = match root.data() {
+        NodeData::Join(join) => join,
+        NodeData::None => MarkerJoin::Dot,
+    };
+    for (index, part) in root.children().iter().enumerate() {
+        if index > 0 {
+            out.write_str(join.as_str())?;
+        }
+        write_name(out, part.text().unwrap_or_default())?;
+    }
+    Ok(())
 }
 
 /// Write mangled name bytes, decoding `$XX` escapes.

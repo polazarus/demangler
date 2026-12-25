@@ -127,7 +127,7 @@ The byte twins are `demangle_bytes_with_language` and
 ## Reuse
 
 Keep one `Demangler` for many symbols. It reuses the memory of dropped C++,
-Rust and Swift results, so once warm it demangles their symbols without
+Rust, Swift and D results, so once warm it demangles their symbols without
 allocating, with three exceptions: some Itanium templates, to check that they
 print; function names inside legacy Swift specializations; and Swift text that
 needs escapes. Results do not borrow it: they may be kept, dropped in any order,
@@ -275,6 +275,22 @@ if let Some(AstRef::Cpp(ast)) = demangled.ast() {
     let _root = ast.root();
 }
 assert!(demangled.as_rust().is_none());
+```
+
+The C++, Rust, Swift, D and OCaml trees are read in the same way. `root()` gives a
+`NodeRef`, a small `Copy` handle with `kind()`, `text()`, `data()`, `children()`,
+`child(index)`, `child_count()` and `is_leaf()`. Each language has its own `Kind`,
+which documents the children of each node. `text()` is a `str` in C++ and Swift,
+and bytes elsewhere:
+
+```rust
+use demangler::{Budget, d};
+
+let ast = d::parse(b"_D3foo3barFiZv", Budget::default())?;
+let function = ast.root().children().last().unwrap();
+assert_eq!(function.kind(), d::Kind::Function);
+assert_eq!(function.child(0).unwrap().text(), Some(&b"bar"[..]));
+assert_eq!(function.child(1).unwrap().kind(), d::Kind::Parameter);
 ```
 
 The backend modules parse raw bytes directly, without detection:

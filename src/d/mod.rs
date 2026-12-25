@@ -69,7 +69,7 @@
 //! and [`crate::Budget::nodes`] as well when the parse needs more than they
 //! allow.
 //!
-//! Printing is not a budget. The printer walks each owned node once and has no
+//! Printing is not a budget. The printer walks each node once and has no
 //! output cap. The spelling is not linear in the input — an `immutable`
 //! modifier prints ten bytes and a back reference re-parses an earlier part of
 //! the symbol — so the parse charges back-reference expansion to the
@@ -92,17 +92,27 @@ mod node;
 mod parser;
 mod printer;
 
+use alloc::rc::Rc;
 use core::fmt;
 
+use crate::arena::NodeId;
 use crate::budget::{EffectiveBudget, Limit};
-use node::ParseLimits;
-use node::Root;
+pub use node::{
+    Attribute, CharWidth, ChildIter, Children, Convention, IntegerSuffix, Kind, Modifier, NodeData,
+    NodeRef, ParameterKind, ParameterPrefix, Primitive, StringWidth, Variadic,
+};
 pub(crate) use node::{MAX_DEPTH, MAX_INPUT_LEN, MAX_NODES, MAX_WORK};
+use node::{ParseLimits, Tree};
+pub(crate) use node::{Pool, Storage};
 
 /// A parsed D symbol.
+///
+/// Dropping it gives its memory back to the [`crate::Demangler`] that made it, so
+/// `Ast` is `!Send + !Sync`.
 #[derive(Clone, Debug)]
 pub struct Ast<'a> {
-    root: Root<'a>,
+    tree: Tree<'a>,
+    root: NodeId,
 }
 
 impl fmt::Display for Ast<'_> {
@@ -114,11 +124,20 @@ impl fmt::Display for Ast<'_> {
 impl Ast<'_> {
     /// Render the parsed symbol.
     pub(crate) fn print<W: fmt::Write + ?Sized>(&self, out: &mut W) -> fmt::Result {
-        printer::print(&self.root, out)
+        printer::print(self.root(), out)
     }
 }
 
 impl Ast<'_> {
+    /// The root node.
+    #[must_use]
+    pub const fn root(&self) -> NodeRef<'_> {
+        NodeRef {
+            tree: &self.tree,
+            id: self.root,
+        }
+    }
+
     /// The scheme this tree was parsed from: always [`crate::Scheme::D`].
     #[must_use]
     pub const fn scheme(&self) -> crate::Scheme {
@@ -170,10 +189,27 @@ pub(crate) fn parse_bytes_with_budget(
     symbol: &[u8],
     budget: EffectiveBudget,
 ) -> Result<Ast<'_>, crate::ParseError> {
+    parse_pooled(symbol, budget, None)
+}
+
+/// [`parse_bytes_with_budget`] in memory from `pool`, to which the tree returns
+/// it.
+pub(crate) fn parse_pooled<'a>(
+    symbol: &'a [u8],
+    budget: EffectiveBudget,
+    pool: Option<&Rc<Pool>>,
+) -> Result<Ast<'a>, crate::ParseError> {
     parser::parse_bytes(
         crate::scheme::strip_decorations_bytes(symbol),
         ParseLimits::from_effective(budget),
+        pool,
     )
+}
+
+/// True when `symbol` starts like a D ABI symbol, after an optional Mach-O
+/// underscore. No other symbol parses.
+pub(crate) fn has_prefix(symbol: &[u8]) -> bool {
+    symbol.starts_with(b"_D") || symbol.starts_with(b"__D")
 }
 
 /// True when `symbol` is a complete D ABI symbol.
@@ -194,3 +230,6 @@ mod tests;
 
 #[cfg(test)]
 mod budget_tests;
+
+#[cfg(test)]
+mod tree_tests;

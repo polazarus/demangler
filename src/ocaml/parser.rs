@@ -30,7 +30,9 @@
 //! followed by an escape (`.%()` is `.$25$28$29`), so any other dot ends the
 //! member and starts another path segment or a static-data label.
 
-use super::node::{Ast, Form, MarkerJoin, ParseLimits};
+use super::Ast;
+use super::node::{Kind, MarkerJoin, NodeData, ParseLimits, Tree};
+use crate::flat::Node;
 use crate::parse::{Cursor, State};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
@@ -65,6 +67,32 @@ const COLD_FRAGMENT: &[u8] = b".cold";
 /// The partial-inlining fragment prefix; a decimal index follows.
 const PART_FRAGMENT: &[u8] = b".part.";
 
+/// A symbol that is one name.
+const fn leaf(kind: Kind, text: &[u8]) -> Tree<'_> {
+    Tree::leaf(kind, NodeData::None, text)
+}
+
+/// A symbol made of `unit` and something in it.
+const fn pair<'a>(
+    kind: Kind,
+    data: NodeData,
+    unit: &'a [u8],
+    part: Kind,
+    text: &'a [u8],
+) -> Tree<'a> {
+    let unit = Node {
+        text: Some(unit),
+        kind: Kind::Unit,
+        data: NodeData::None,
+    };
+    let part = Node {
+        text: Some(text),
+        kind: part,
+        data: NodeData::None,
+    };
+    Tree::parent(kind, data, [unit, part])
+}
+
 /// Parse an OCaml linker name from raw bytes within `limits`.
 pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseError> {
     let symbol = crate::scheme::strip_decorations_bytes(symbol);
@@ -89,7 +117,7 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     }
     advance(&mut cursor, 4)?;
 
-    let form = if cursor.peek() == Some(b'_') {
+    let tree = if cursor.peek() == Some(b'_') {
         parse_helper(&mut cursor, start)?
     } else {
         parse_module(&mut cursor)?
@@ -97,7 +125,7 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     if !cursor.remaining().is_empty() {
         return Err(cursor.invalid());
     }
-    Ok(Ast { form })
+    Ok(Ast { tree })
 }
 
 /// Advance the cursor by `len` bytes, translating budget failures.
@@ -108,7 +136,7 @@ fn advance(cursor: &mut Cursor<'_, '_>, len: usize) -> Result<(), ParseError> {
 
 /// Parse `caml<path>` and the optional `.`-separated member or static-data
 /// label.
-fn parse_module<'a>(cursor: &mut Cursor<'a, '_>) -> Result<Form<'a>, ParseError> {
+fn parse_module<'a>(cursor: &mut Cursor<'a, '_>) -> Result<Tree<'a>, ParseError> {
     let start = cursor.pos();
     parse_segment(cursor)?;
     loop {
@@ -116,7 +144,7 @@ fn parse_module<'a>(cursor: &mut Cursor<'a, '_>) -> Result<Form<'a>, ParseError>
             let path = cursor
                 .bytes_between(start, cursor.pos())
                 .ok_or_else(|| cursor.invalid())?;
-            return Ok(Form::Module { path });
+            return Ok(leaf(Kind::Unit, path));
         }
         if cursor.peek() != Some(b'.') {
             return Err(cursor.invalid());
@@ -134,12 +162,9 @@ fn parse_module<'a>(cursor: &mut Cursor<'a, '_>) -> Result<Form<'a>, ParseError>
                 .ok_or_else(|| cursor.invalid())?;
             // A marker ends the name; a value goes on with its stamp.
             return Ok(if separator + 1 + member.len() == cursor.pos() {
-                Form::Section {
-                    path,
-                    marker: member,
-                }
+                pair(Kind::Section, NodeData::None, path, Kind::Marker, member)
             } else {
-                Form::Member { path, member }
+                pair(Kind::Value, NodeData::None, path, Kind::Name, member)
             });
         }
         cursor.reset(checkpoint);
@@ -161,7 +186,7 @@ fn parse_module<'a>(cursor: &mut Cursor<'a, '_>) -> Result<Form<'a>, ParseError>
             let label = cursor
                 .bytes_between(label_start, cursor.pos())
                 .ok_or_else(|| cursor.invalid())?;
-            return Ok(Form::Label { path, label });
+            return Ok(pair(Kind::Label, NodeData::None, path, Kind::Number, label));
         }
         if !cursor
             .peek_at(1)
@@ -177,7 +202,7 @@ fn parse_module<'a>(cursor: &mut Cursor<'a, '_>) -> Result<Form<'a>, ParseError>
 /// Parse `caml_<name>`, then a pseudo-unit marker or a host-compiler fragment.
 ///
 /// `start` is the offset of the `caml` prefix, which the helper form keeps.
-fn parse_helper<'a>(cursor: &mut Cursor<'a, '_>, start: usize) -> Result<Form<'a>, ParseError> {
+fn parse_helper<'a>(cursor: &mut Cursor<'a, '_>, start: usize) -> Result<Tree<'a>, ParseError> {
     advance(cursor, 1)?;
     let name_start = cursor.pos();
     loop {
@@ -199,7 +224,7 @@ fn parse_helper<'a>(cursor: &mut Cursor<'a, '_>, start: usize) -> Result<Form<'a
         let symbol = cursor
             .bytes_between(start, cursor.pos())
             .ok_or_else(|| cursor.invalid())?;
-        return Ok(Form::Helper { symbol });
+        return Ok(leaf(Kind::Helper, symbol));
     }
     // GCC's cold-half and partial-inlining fragments are linker suffixes on a C
     // runtime function, not part of its name: `caml_ba_compare.cold` is the cold
@@ -210,7 +235,7 @@ fn parse_helper<'a>(cursor: &mut Cursor<'a, '_>, start: usize) -> Result<Form<'a
             .bytes_between(start, cursor.pos())
             .ok_or_else(|| cursor.invalid())?;
         advance(cursor, len)?;
-        return Ok(Form::Helper { symbol });
+        return Ok(leaf(Kind::Helper, symbol));
     }
     if !PSEUDO_UNITS.contains(&name) {
         return Err(cursor.invalid());
@@ -228,11 +253,13 @@ fn parse_helper<'a>(cursor: &mut Cursor<'a, '_>, start: usize) -> Result<Form<'a
         return Err(cursor.invalid());
     }
     advance(cursor, marker.len())?;
-    Ok(Form::Marker {
-        unit: name,
+    Ok(pair(
+        Kind::RuntimeSection,
+        NodeData::Join(join),
+        name,
+        Kind::Marker,
         marker,
-        join,
-    })
+    ))
 }
 
 /// The length of a host-compiler fragment suffix, if `rest` is exactly one.

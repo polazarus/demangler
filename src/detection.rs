@@ -119,11 +119,13 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
     }
 
     #[cfg(feature = "d")]
-    if let Some(ast) = probe(
-        budget.effective(Scheme::D),
-        crate::d::DEFAULT_BUDGET,
-        |limits| crate::d::parse_bytes_with_budget(parse_symbol, limits).ok(),
-    ) {
+    if crate::d::has_prefix(parse_symbol)
+        && let Some(ast) = probe(
+            budget.effective(Scheme::D),
+            crate::d::DEFAULT_BUDGET,
+            |limits| crate::d::parse_pooled(parse_symbol, limits, Some(pools.d.get())).ok(),
+        )
+    {
         return with_parsed(plain(Scheme::D, name, parse_symbol), Parsed::D(ast));
     }
 

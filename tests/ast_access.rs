@@ -75,3 +75,16 @@ fn a_decorated_symbol_exposes_the_inner_tree() {
     let ast = demangled.as_cpp().expect("the decorated C++ tree");
     assert_eq!(ast.scheme(), Scheme::CppMsvc);
 }
+
+/// The example of `docs/usage.md`.
+#[cfg(feature = "d")]
+#[test]
+fn a_d_tree_is_inspectable() {
+    use demangler::{Budget, d};
+
+    let ast = d::parse(b"_D3foo3barFiZv", Budget::default()).unwrap();
+    let function = ast.root().children().last().unwrap();
+    assert_eq!(function.kind(), d::Kind::Function);
+    assert_eq!(function.child(0).unwrap().text(), Some(&b"bar"[..]));
+    assert_eq!(function.child(1).unwrap().kind(), d::Kind::Parameter);
+}

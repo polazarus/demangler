@@ -141,6 +141,9 @@ src/
   budget.rs, error.rs, result.rs
                          Budget policy, Error, Demangled
   symbol.rs, symbol/     name/scope/kind view (`names.rs` in each backend)
+  arena.rs, arena/, pools.rs
+                         node storage a Demangler reuses, for nested trees
+  flat.rs                the same node API for a root and a few parts, no alloc
   parse/                 shared byte cursor, limits, escapes, combinators
   cpp/ rust/ swift/ go/ objc/ kotlin_native/ d/ jni/ ada/ fortran/ delphi/ ocaml/
                          one backend each (parser, AST, printer)

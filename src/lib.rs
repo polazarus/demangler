@@ -18,7 +18,7 @@
 //!
 //! # Thread safety
 //!
-//! C++, Rust and Swift results share reused memory with their [`Demangler`], so
+//! C++, Rust, Swift and D results share reused memory with their [`Demangler`], so
 //! [`Demangled`] is `!Send + !Sync`. Demangle again on the target thread instead of moving a
 //! value across threads.
 //!
@@ -195,7 +195,8 @@ mod budget;
     feature = "cpp-msvc",
     feature = "cpp-gnu-v2",
     feature = "rust",
-    feature = "swift"
+    feature = "swift",
+    feature = "d"
 ))]
 mod arena;
 
@@ -209,6 +210,8 @@ pub mod cpp;
 mod demangler;
 
 mod detection;
+#[cfg(feature = "ocaml")]
+mod flat;
 mod parse;
 
 mod pools;

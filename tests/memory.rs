@@ -1,8 +1,9 @@
-//! A `Demangler` reuses its memory: once warm, C++, Rust and Swift
-//! symbols allocate nothing.
+//! A `Demangler` reuses its memory: once warm, C++, Rust, Swift
+//! and D symbols allocate nothing.
 #![cfg(any(
     feature = "rust",
     feature = "swift",
+    feature = "d",
     feature = "cpp-itanium",
     feature = "cpp-msvc",
     feature = "cpp-gnu-v2"
@@ -55,6 +56,10 @@ const SYMBOLS: &[&str] = &[
     "$s4main1AVSDyACAC_G_ACt",
     #[cfg(feature = "swift")]
     "_TFC3red11BaseClassEHcfzT1aSi_S0_",
+    #[cfg(feature = "d")]
+    "_D3foo3barFAiG5iHAyaiZi",
+    #[cfg(feature = "d")]
+    "_D3app__T3BoxTiZQh3getMFZi",
     #[cfg(feature = "cpp-itanium")]
     "_ZNSt6vectorIiSaIiEE9push_backERKi",
     #[cfg(feature = "cpp-itanium")]
@@ -96,6 +101,7 @@ fn a_selection_shares_the_memory() {
         .selection()
         .allow(Language::Rust)
         .allow(Language::Swift)
+        .allow(Language::D)
         .allow(Language::Cpp);
     for _ in 0..2 {
         let _ = count(&demangler);

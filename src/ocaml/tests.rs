@@ -310,3 +310,69 @@ fn render(symbol: &str) -> String {
         .unwrap_or_else(|error| panic!("{symbol}: {error:?}"))
         .to_string()
 }
+
+/// Every form as its root kind and the kind and text of each part.
+#[test]
+fn trees_are_inspectable() {
+    type Parts = &'static [(Kind, &'static [u8])];
+    let forms: [(&str, Kind, NodeData, Parts); 7] = [
+        ("camlStdlib__List", Kind::Unit, NodeData::None, &[]),
+        (
+            "camlOps.$2b$2b_270",
+            Kind::Value,
+            NodeData::None,
+            &[(Kind::Unit, b"Ops"), (Kind::Name, b"$2b$2b")],
+        ),
+        (
+            "camlProbe.entry",
+            Kind::Section,
+            NodeData::None,
+            &[(Kind::Unit, b"Probe"), (Kind::Marker, b"entry")],
+        ),
+        (
+            "camlStdlib.11",
+            Kind::Label,
+            NodeData::None,
+            &[(Kind::Unit, b"Stdlib"), (Kind::Number, b"11")],
+        ),
+        ("caml_alloc.cold", Kind::Helper, NodeData::None, &[]),
+        (
+            "caml_hot.frametable",
+            Kind::RuntimeSection,
+            NodeData::Join(MarkerJoin::Dot),
+            &[(Kind::Unit, b"hot"), (Kind::Marker, b"frametable")],
+        ),
+        (
+            "caml_system__code_end",
+            Kind::RuntimeSection,
+            NodeData::Join(MarkerJoin::DoubleUnderscore),
+            &[(Kind::Unit, b"system"), (Kind::Marker, b"code_end")],
+        ),
+    ];
+    for (symbol, kind, data, parts) in forms {
+        let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+        let root = ast.root();
+        assert_eq!((root.kind(), root.data()), (kind, data), "{symbol}");
+        assert_eq!(root.text().is_some(), root.is_leaf(), "{symbol}");
+        assert_eq!(root.child_count(), parts.len(), "{symbol}");
+        for (index, (child, &(kind, text))) in root.children().iter().zip(parts).enumerate() {
+            assert_eq!((child.kind(), child.text()), (kind, Some(text)), "{symbol}");
+            assert!(child.is_leaf());
+            assert_eq!(root.child(index), Some(child));
+        }
+        assert_eq!(root.children().last(), root.children().iter().next_back());
+        assert_eq!(root.child(parts.len()), None);
+    }
+}
+
+/// The tree is stored in the result, so it moves with it and is not shared.
+#[test]
+fn trees_are_values() {
+    fn is_send_and_sync<T: Send + Sync>(_: &T) {}
+    let ast = parse_bytes_with_budget(b"camlProbe.entry", DEFAULT_BUDGET).unwrap();
+    is_send_and_sync(&ast);
+    let copy = ast.clone();
+    assert_eq!(ast.root(), ast.root());
+    assert_ne!(ast.root(), copy.root());
+    assert_eq!(copy.root().child_count(), 2);
+}

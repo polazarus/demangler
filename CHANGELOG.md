@@ -12,11 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Demangled::symbol()` gives a symbol's name, enclosing scope and kind
   (`SymbolInfo`, `Name`, `Scope`, `SymbolKind`) in every language, without walking
   the scheme-specific tree. It adds nothing to the tree.
+- `d::Ast` and `ocaml::Ast` can be inspected: `root()` gives a `NodeRef` with the
+  same methods as those of C++, Rust and Swift.
 
 ### Changed
 
-- **Breaking:** a `Demangler` reuses the memory of dropped C++, Rust and Swift
-  results, so a warm one demangles their symbols without allocating, except to check
+- **Breaking:** a `Demangler` reuses the memory of dropped C++, Rust, Swift
+  and D results, so a warm one demangles their symbols without allocating, except to check
   that some Itanium templates print, for function names inside legacy Swift
   specializations, and for Swift text that needs escapes. It is no longer `Copy`, `Send` or
   `Sync`, and `Selection` is no longer `Copy`: clone them, and give each thread its
@@ -33,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaces the reference-counted `swift::Node`. `children()` returns
   `swift::Children` and `data()` returns `NodeData` by value. Cloning a `swift::Ast`
   copies its nodes.
+- **Breaking:** `d::Ast` is no longer `Send`, `Sync` or `UnwindSafe`.
 - Speed up Swift parsing: about twice as fast with a reused `Demangler`.
 
 ## [0.5.1] - 2026-12-24

@@ -19,9 +19,12 @@ use core::fmt::Debug;
     feature = "cpp-itanium",
     feature = "cpp-msvc",
     feature = "cpp-gnu-v2",
-    feature = "swift"
+    feature = "swift",
+    feature = "d"
 ))]
 mod list;
+#[cfg(feature = "d")]
+mod plain;
 #[cfg(any(
     feature = "cpp-itanium",
     feature = "cpp-msvc",
@@ -34,9 +37,24 @@ mod text;
     feature = "cpp-itanium",
     feature = "cpp-msvc",
     feature = "cpp-gnu-v2",
-    feature = "swift"
+    feature = "swift",
+    feature = "d"
 ))]
-pub use list::{Links, List};
+pub use list::Links;
+#[cfg(any(
+    feature = "cpp-itanium",
+    feature = "cpp-msvc",
+    feature = "cpp-gnu-v2",
+    feature = "swift",
+    feature = "d"
+))]
+pub use list::List;
+#[cfg(feature = "d")]
+pub use plain::Mark;
+#[cfg(feature = "d")]
+pub(crate) use plain::plain_nodes;
+#[cfg(feature = "d")]
+pub use plain::{Plain, Vocabulary};
 #[cfg(any(
     feature = "cpp-itanium",
     feature = "cpp-msvc",
@@ -233,6 +251,13 @@ impl<S: Storage> Arena<S> {
     }
 
     /// Every node up to `root`, children first.
+    #[cfg(any(
+        feature = "cpp-itanium",
+        feature = "cpp-msvc",
+        feature = "cpp-gnu-v2",
+        feature = "rust",
+        feature = "swift"
+    ))]
     pub(crate) fn nodes_to(&self, root: NodeId) -> &[S::Node] {
         &self.nodes[..=root.index()]
     }
@@ -241,10 +266,24 @@ impl<S: Storage> Arena<S> {
         &self.edges[range.bounds()]
     }
 
+    #[cfg(any(
+        feature = "cpp-itanium",
+        feature = "cpp-msvc",
+        feature = "cpp-gnu-v2",
+        feature = "rust",
+        feature = "swift"
+    ))]
     pub(crate) const fn text(&self) -> &S::Text {
         &self.text
     }
 
+    #[cfg(any(
+        feature = "cpp-itanium",
+        feature = "cpp-msvc",
+        feature = "cpp-gnu-v2",
+        feature = "rust",
+        feature = "swift"
+    ))]
     pub(crate) const fn text_mut(&mut self) -> &mut S::Text {
         &mut self.text
     }

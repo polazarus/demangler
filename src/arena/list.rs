@@ -24,7 +24,7 @@ impl List {
         }
     }
 
-    #[cfg(any(feature = "cpp-itanium", feature = "swift"))]
+    #[cfg(any(feature = "cpp-itanium", feature = "swift", feature = "d"))]
     pub(crate) const fn is_empty(self) -> bool {
         self.len == 0
     }
@@ -33,7 +33,7 @@ impl List {
 /// The elements of every [`List`] of a parse, each with the position of the
 /// next.
 #[derive(Debug, Default)]
-pub struct Links(Vec<(NodeId, u32)>);
+pub struct Links(pub(super) Vec<(NodeId, u32)>);
 
 impl Room for Links {
     fn room(&self) -> usize {

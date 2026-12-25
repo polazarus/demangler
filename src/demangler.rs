@@ -444,9 +444,10 @@ impl Demangler {
                 let parsed = if self.budget == Budget::default() {
                     parsed
                 } else {
-                    crate::d::parse_bytes_with_budget(
+                    crate::d::parse_pooled(
                         parse_symbol,
                         self.effective_budget(Scheme::D),
+                        Some(self.pools.d.get()),
                     )
                     .map_err(|error| parse_error(Scheme::D, error))?
                 };
@@ -685,9 +686,12 @@ impl Demangler {
             .map_err(|error| parse_error(scheme, error)),
             #[cfg(feature = "d")]
             Scheme::D => {
-                let parsed =
-                    crate::d::parse_bytes_with_budget(symbol, self.effective_budget(scheme))
-                        .map_err(|error| parse_error(scheme, error))?;
+                let parsed = crate::d::parse_pooled(
+                    symbol,
+                    self.effective_budget(scheme),
+                    Some(self.pools.d.get()),
+                )
+                .map_err(|error| parse_error(scheme, error))?;
                 // A dry render keeps the "parsed => prints" guarantee.
                 if !renders(&parsed) {
                     return Err(Error::parse(scheme, crate::ParseErrorKind::Invalid));

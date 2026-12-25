@@ -6,7 +6,7 @@
 use core::fmt;
 
 use super::Ast;
-use super::node::{Component, NameExpr, Root, Symbol};
+use super::node::{ChildIter, Kind, NodeRef};
 use crate::SymbolKind;
 use crate::parse::{Escape, write_escaped};
 
@@ -30,17 +30,20 @@ impl<'d> Name<'d> {
 
     /// The name of one component; `None` for a compiler special, which names
     /// its parent instead.
-    fn of(component: &'d Component<'_>) -> Option<Self> {
-        let (name, args) = plain(&component.name);
-        Some(match name {
-            NameExpr::Plain(bytes) => Self {
-                bytes,
-                text: core::str::from_utf8(bytes).ok(),
-                args,
-            },
-            NameExpr::This => Self::fixed("this", args),
-            NameExpr::Destructor => Self::fixed("~this", args),
-            NameExpr::Postblit => Self::fixed("this(this)", args),
+    fn of(component: NodeRef<'d>) -> Option<Self> {
+        let (name, args) = plain(component)?;
+        Some(match name.kind() {
+            Kind::Identifier => {
+                let bytes = name.text()?;
+                Self {
+                    bytes,
+                    text: core::str::from_utf8(bytes).ok(),
+                    args,
+                }
+            }
+            Kind::Constructor => Self::fixed("this", args),
+            Kind::Destructor => Self::fixed("~this", args),
+            Kind::Postblit => Self::fixed("this(this)", args),
             _ => return None,
         })
     }
@@ -60,14 +63,18 @@ impl fmt::Display for Name<'_> {
     }
 }
 
-/// A name without its template arguments, and whether it had some.
-fn plain<'d, 'a>(mut name: &'d NameExpr<'a>) -> (&'d NameExpr<'a>, bool) {
+/// A component's name without its signature and template arguments, and whether
+/// it had some of these.
+fn plain(mut name: NodeRef<'_>) -> Option<(NodeRef<'_>, bool)> {
     let mut args = false;
-    while let NameExpr::Template { name: inner, .. } = name {
-        args = true;
-        name = inner;
+    loop {
+        match name.kind() {
+            Kind::Function => {}
+            Kind::Template => args = true,
+            _ => return Some((name, args)),
+        }
+        name = name.child(0)?;
     }
-    (name, args)
 }
 
 /// A symbol's names, innermost first.
@@ -76,7 +83,9 @@ pub enum Names<'d> {
     /// The program's entry point, which has no qualified name.
     Main,
     /// The components left, outermost first.
-    Path(&'d [Component<'d>]),
+    Path(ChildIter<'d>),
+    /// None is left.
+    None,
 }
 
 impl<'d> Names<'d> {
@@ -84,43 +93,45 @@ impl<'d> Names<'d> {
     pub(crate) fn next(&mut self) -> Option<Name<'d>> {
         match self {
             Self::Main => {
-                *self = Self::Path(&[]);
+                *self = Self::None;
                 Some(Name::fixed("D main", false))
             }
-            Self::Path(components) => {
-                let (last, rest) = components.split_last()?;
-                *components = rest;
-                Name::of(last)
-            }
+            Self::Path(components) => Name::of(components.next_back()?),
+            Self::None => None,
         }
     }
 }
 
 /// The kind of a parsed symbol, and its names.
 pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
-    let (symbol, internal): (&'d Symbol<'d>, bool) = match &ast.root {
-        Root::Main => return (SymbolKind::Function, Names::Main),
-        Root::Symbol(symbol) => (symbol, false),
-        Root::Internal(symbol) => (symbol, true),
+    let root = ast.root();
+    let internal = root.kind() == Kind::Internal;
+    let symbol = match root.kind() {
+        Kind::Main => return (SymbolKind::Function, Names::Main),
+        Kind::Internal => root.child(0),
+        _ => Some(root),
     };
-    let components = symbol.components.as_slice();
-    let Some((last, parents)) = components.split_last() else {
-        return (SymbolKind::Unspecified, Names::Path(components));
+    let Some(mut components) = symbol.map(|symbol| symbol.children().iter()) else {
+        return (SymbolKind::Unspecified, Names::None);
     };
-    let kind = match plain(&last.name).0 {
-        NameExpr::Vtable => return (SymbolKind::VTable, Names::Path(parents)),
-        NameExpr::ClassInfo | NameExpr::Interface => {
-            return (SymbolKind::TypeInfo, Names::Path(parents));
+    let all = Names::Path(components.clone());
+    let Some(last) = components.next_back() else {
+        return (SymbolKind::Unspecified, all);
+    };
+    let kind = match plain(last).map(|(name, _)| name.kind()) {
+        Some(Kind::Vtable) => return (SymbolKind::VTable, Names::Path(components)),
+        Some(Kind::ClassInfo | Kind::Interface) => {
+            return (SymbolKind::TypeInfo, Names::Path(components));
         }
-        NameExpr::Initializer | NameExpr::ModuleInfo => {
-            return (SymbolKind::CompilerGenerated, Names::Path(parents));
+        Some(Kind::Initializer | Kind::ModuleInfo) => {
+            return (SymbolKind::CompilerGenerated, Names::Path(components));
         }
-        NameExpr::This => SymbolKind::Constructor,
-        NameExpr::Destructor => SymbolKind::Destructor,
-        NameExpr::Postblit => SymbolKind::Function,
-        _ if last.function.is_some() => SymbolKind::Function,
+        Some(Kind::Constructor) => SymbolKind::Constructor,
+        Some(Kind::Destructor) => SymbolKind::Destructor,
+        Some(Kind::Postblit) => SymbolKind::Function,
+        _ if last.kind() == Kind::Function => SymbolKind::Function,
         _ if internal => SymbolKind::CompilerGenerated,
         _ => SymbolKind::Variable,
     };
-    (kind, Names::Path(components))
+    (kind, all)
 }

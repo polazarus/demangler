@@ -1,12 +1,10 @@
-//! D symbol model and budgets.
+//! D node vocabulary and budgets.
 //!
-//! The model mirrors the D ABI grammar: a mangled symbol is a qualified name
-//! plus a type, and both names and non-basic types may be back references.
-//! Identifier text borrows the input; lists and nested nodes allocate.
+//! The nodes mirror the D ABI grammar: a mangled symbol is a qualified name
+//! plus a type, and both names and non-basic types may be back references,
+//! whose target is parsed again. Text borrows the symbol.
 
-use alloc::boxed::Box;
-use alloc::vec::Vec;
-
+use crate::arena::{Vocabulary, plain_nodes};
 use crate::budget::{EffectiveBudget, clamp};
 use crate::parse::Limits;
 
@@ -108,144 +106,189 @@ impl ParseLimits {
     }
 }
 
-/// The top-level D symbol forms.
-#[derive(Clone, Debug)]
-pub enum Root<'a> {
-    /// The runtime entry point `_Dmain`.
+/// The D backend's [`Vocabulary`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct D;
+
+impl Vocabulary for D {
+    type Kind = Kind;
+    type Data = NodeData;
+}
+
+plain_nodes!(D);
+
+/// Small nodes are the point of the arena.
+const _: () = assert!(size_of::<<Storage as crate::arena::Storage>::Node>() <= 28);
+
+/// What a D node is.
+///
+/// A *name* below is [`Self::Identifier`], [`Self::Template`] or a compiler
+/// special: [`Self::Constructor`] to [`Self::ModuleInfo`]. A *type* is
+/// [`Self::Primitive`] to [`Self::Tuple`], and a *value* is [`Self::Null`] to
+/// [`Self::FunctionValue`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Kind {
+    /// The runtime entry point `_Dmain`, at the root.
     Main,
-    /// A qualified name followed by a type.
-    Symbol(Symbol<'a>),
-    /// A qualified name followed by `Z`: a compiler-internal symbol.
-    Internal(Symbol<'a>),
-}
+    /// A compiler-internal symbol, at the root: one [`Self::QualifiedName`].
+    Internal,
+    /// A dotted name, outermost component first. Each child is a name or a
+    /// [`Self::Function`].
+    QualifiedName,
+    /// A name with a function signature. Children: the name, each
+    /// [`Self::Parameter`], each [`Self::Modifier`];
+    /// [`NodeData::Function`] has the convention.
+    Function,
 
-/// A qualified name: dot-separated components, each optionally carrying a
-/// function signature.
-#[derive(Clone, Debug)]
-pub struct Symbol<'a> {
-    pub(crate) components: Vec<Component<'a>>,
-}
-
-/// One `SymbolFunctionName` component.
-#[derive(Clone, Debug)]
-pub struct Component<'a> {
-    pub(crate) name: NameExpr<'a>,
-    pub(crate) function: Option<FunctionSig<'a>>,
-}
-
-/// A function signature encoded directly after a name.
-#[derive(Clone, Debug)]
-pub struct FunctionSig<'a> {
-    pub(crate) params: Vec<Parameter<'a>>,
-    pub(crate) variadic: Variadic,
-    pub(crate) modifiers: Vec<Modifier>,
-    /// The signature was a back reference to a complete function type, whose
-    /// return type is therefore already part of the encoded symbol and no
-    /// trailing type follows it.
-    pub(crate) ret_consumed: bool,
-}
-
-/// A symbol name: a plain identifier, a template instance or a compiler
-/// special.
-#[derive(Clone, Debug)]
-pub enum NameExpr<'a> {
-    /// A length-prefixed identifier.
-    Plain(&'a [u8]),
+    /// An identifier; the text is its spelling.
+    Identifier,
+    /// A template instance. Children: its name, then the arguments, each a type,
+    /// a [`Self::TemplateValue`], a [`Self::QualifiedName`] or a
+    /// [`Self::ExternalName`].
+    Template,
     /// `__ctor`.
-    This,
+    Constructor,
     /// `__dtor`.
     Destructor,
     /// `__postblitMFZ`.
     Postblit,
-    /// `__initZ`.
+    /// `__initZ`: the initializer of the name before it.
     Initializer,
-    /// `__vtblZ`.
+    /// `__vtblZ`: the vtable of the name before it.
     Vtable,
-    /// `__ClassZ`.
+    /// `__ClassZ`: the `ClassInfo` of the name before it.
     ClassInfo,
-    /// `__InterfaceZ`.
+    /// `__InterfaceZ`: the interface information of the name before it.
     Interface,
-    /// `__ModuleInfoZ`.
+    /// `__ModuleInfoZ`: the module information of the name before it.
     ModuleInfo,
-    /// `__T`/`__U` template instance.
-    Template {
-        name: Box<Self>,
-        args: Vec<TemplateArg<'a>>,
-    },
-}
 
-/// One template argument.
-#[derive(Clone, Debug)]
-pub enum TemplateArg<'a> {
-    /// `T Type`.
-    Type(Type<'a>),
-    /// `V Type Value`.
-    Value { value: Value<'a> },
-    /// `S QualifiedName`.
-    Symbol(Symbol<'a>),
-    /// `X Number ExternallyMangledName`.
-    External(&'a [u8]),
-}
+    /// A template value argument. Children: the value, then its type.
+    TemplateValue,
+    /// An externally mangled template argument; the text is its mangling.
+    ExternalName,
 
-/// A parsed D type.
-#[derive(Clone, Debug)]
-pub enum Type<'a> {
-    /// A primitive type.
-    Primitive(Primitive),
-    /// `shared(T)`.
-    Shared(Box<Self>),
+    /// A primitive type, named by [`NodeData::Primitive`].
+    Primitive,
+    /// `shared(T)`; the child is `T`, as for the next types.
+    Shared,
     /// `const(T)`.
-    Const(Box<Self>),
+    Const,
     /// `immutable(T)`.
-    Immutable(Box<Self>),
+    Immutable,
     /// `inout(T)`.
-    Inout(Box<Self>),
+    Inout,
     /// `__vector(T)`.
-    Vector(Box<Self>),
+    Vector,
+    /// `T*`.
+    Pointer,
+    /// `T[]`.
+    DynamicArray,
+    /// `T[N]`; the text is `N`.
+    StaticArray,
+    /// `V[K]`. Children: the key type, then the value type.
+    AssocArray,
     /// `typeof(null)`.
     TypeofNull,
     /// `typeof(*null)`.
     TypeofStarNull,
-    /// `T[]`.
-    DynamicArray(Box<Self>),
-    /// `T[N]`.
-    StaticArray {
-        element: Box<Self>,
-        length: &'a [u8],
-    },
-    /// `V[K]`.
-    AssocArray { key: Box<Self>, value: Box<Self> },
-    /// `T*`.
-    Pointer(Box<Self>),
-    /// A function type.
-    Function(FunctionType<'a>),
-    /// A delegate type.
-    Delegate {
-        function: FunctionType<'a>,
-        modifiers: Vec<Modifier>,
-    },
-    /// `C`/`S`/`E`/`T`/`I` followed by a qualified name.
-    Named(Symbol<'a>),
-    /// `B Number Types` (binutils spelling).
-    Tuple(Vec<Self>),
+    /// A function pointer or function type. Children: the return type, each
+    /// [`Self::Parameter`], each [`Self::Attribute`]; [`NodeData::Function`] has
+    /// the convention.
+    FunctionType,
+    /// A delegate: as [`Self::FunctionType`], followed by each
+    /// [`Self::Modifier`].
+    Delegate,
+    /// A class, struct, enum or other named type. Children: as
+    /// [`Self::QualifiedName`].
+    NamedType,
+    /// A tuple of types.
+    Tuple,
+
+    /// A parameter: one type. [`NodeData::Parameter`] has its storage class.
+    Parameter,
+    /// A function attribute, named by [`NodeData::Attribute`].
+    Attribute,
+    /// A type modifier printed as a suffix, named by [`NodeData::Modifier`].
+    Modifier,
+
+    /// `null`.
+    Null,
+    /// A number; the text is its digits and [`NodeData::Integer`] the rest.
+    Integer,
+    /// A character, in [`NodeData::Character`].
+    Character,
+    /// `true` or `false`, in [`NodeData::Boolean`].
+    Boolean,
+    /// A floating-point number; the text is its mangled hexadecimal spelling.
+    Real,
+    /// A complex number. Children: two [`Self::Real`].
+    Complex,
+    /// A string; the text is its bytes in hexadecimal and
+    /// [`NodeData::StringWidth`] the width of its characters.
+    StringValue,
+    /// An array literal: its values.
+    Array,
+    /// An associative-array literal: each key followed by its value.
+    AssocArrayValue,
+    /// A struct literal: its fields.
+    Struct,
+    /// A function used as a value. Children: as [`Self::QualifiedName`].
+    FunctionValue,
 }
 
-/// A function type with its return type.
-#[derive(Clone, Debug)]
-pub struct FunctionType<'a> {
-    pub(crate) convention: Convention,
-    pub(crate) attrs: Vec<Attribute>,
-    pub(crate) params: Vec<Parameter<'a>>,
-    pub(crate) variadic: Variadic,
-    pub(crate) ret: Box<Type<'a>>,
-}
-
-/// A function parameter.
-#[derive(Clone, Debug)]
-pub struct Parameter<'a> {
-    pub(crate) prefix: ParameterPrefix,
-    pub(crate) kind: ParameterKind,
-    pub(crate) ty: Type<'a>,
+/// What a D node carries besides text and children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NodeData {
+    /// Nothing.
+    None,
+    /// A primitive type.
+    Primitive(Primitive),
+    /// The call of a function name or type.
+    Function {
+        /// The calling convention.
+        convention: Convention,
+        /// The trailing variadic marker.
+        variadic: Variadic,
+    },
+    /// The markers of a parameter.
+    Parameter {
+        /// The `scope` and `return` markers.
+        prefix: ParameterPrefix,
+        /// The storage class.
+        kind: ParameterKind,
+    },
+    /// A function attribute.
+    Attribute(Attribute),
+    /// A type modifier.
+    Modifier(Modifier),
+    /// The sign and type suffix of a number.
+    Integer {
+        /// The number has a minus sign.
+        negative: bool,
+        /// The type suffix.
+        suffix: IntegerSuffix,
+    },
+    /// A character.
+    Character {
+        /// The mangled number has a minus sign.
+        negative: bool,
+        /// The width of the character type.
+        width: CharWidth,
+        /// The code unit.
+        value: u32,
+    },
+    /// A boolean.
+    Boolean {
+        /// The mangled number has a minus sign.
+        negative: bool,
+        /// The value.
+        value: bool,
+    },
+    /// The width of a string's characters.
+    StringWidth(StringWidth),
 }
 
 /// The `scope`/`return` markers in front of a parameter.
@@ -403,49 +446,6 @@ pub enum Primitive {
     Dchar,
 }
 
-/// A template value.
-#[derive(Clone, Debug)]
-pub enum Value<'a> {
-    /// `null`.
-    Null,
-    /// An integral, character or boolean value.
-    Integer {
-        negative: bool,
-        kind: IntegerKind<'a>,
-    },
-    /// A floating-point literal.
-    Real(HexFloat<'a>),
-    /// A complex literal.
-    Complex { re: HexFloat<'a>, im: HexFloat<'a> },
-    /// A string literal, with the raw hex payload retained.
-    String { width: StringWidth, hex: &'a [u8] },
-    /// An array literal.
-    Array(Vec<Self>),
-    /// An associative-array literal.
-    AssocArray(Vec<(Self, Self)>),
-    /// A struct literal.
-    Struct {
-        name: Option<Type<'a>>,
-        fields: Vec<Self>,
-    },
-    /// A function symbol.
-    Symbol(Symbol<'a>),
-}
-
-/// The kind of an integral value.
-#[derive(Clone, Debug)]
-pub enum IntegerKind<'a> {
-    /// A character literal.
-    Char(CharWidth, u64),
-    /// A boolean literal.
-    Bool(bool),
-    /// A numeric literal with its type suffix.
-    Number {
-        digits: &'a [u8],
-        suffix: IntegerSuffix,
-    },
-}
-
 /// The width of a character literal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CharWidth {
@@ -479,23 +479,4 @@ pub enum IntegerSuffix {
     L,
     /// `uL`.
     UL,
-}
-
-/// A hexadecimal floating-point literal.
-#[derive(Clone, Debug)]
-pub enum HexFloat<'a> {
-    /// `NAN`.
-    Nan,
-    /// `INF`.
-    Inf,
-    /// `NINF`.
-    NegInf,
-    /// A finite hexadecimal literal.
-    Number {
-        negative: bool,
-        first: u8,
-        rest: &'a [u8],
-        exponent_negative: bool,
-        exponent: &'a [u8],
-    },
 }

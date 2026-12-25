@@ -7,201 +7,214 @@
 use core::fmt;
 
 use super::node::{
-    Attribute, CharWidth, Component, Convention, FunctionSig, FunctionType, HexFloat, IntegerKind,
-    IntegerSuffix, Modifier, NameExpr, Parameter, ParameterKind, ParameterPrefix, Primitive, Root,
-    StringWidth, Symbol, TemplateArg, Type, Value, Variadic,
+    Attribute, CharWidth, Children, Convention, IntegerSuffix, Kind, Modifier, NodeData, NodeRef,
+    ParameterKind, ParameterPrefix, Primitive, StringWidth, Variadic,
 };
 use crate::parse::{Escape, write_escaped};
 
 /// Write a parsed symbol.
-pub fn print<W: fmt::Write + ?Sized>(root: &Root<'_>, out: &mut W) -> fmt::Result {
-    match root {
-        Root::Main => out.write_str("D main"),
-        Root::Symbol(symbol) | Root::Internal(symbol) => print_symbol(symbol, out, true),
+pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    match root.kind() {
+        Kind::Main => out.write_str("D main"),
+        Kind::Internal => print_symbol(required(root.child(0))?, out, true),
+        _ => print_symbol(root, out, true),
     }
+}
+
+/// A child the parser always builds.
+fn required(child: Option<NodeRef<'_>>) -> Result<NodeRef<'_>, fmt::Error> {
+    child.ok_or(fmt::Error)
 }
 
 /// Write a qualified name.
 fn print_symbol<W: fmt::Write + ?Sized>(
-    symbol: &Symbol<'_>,
+    symbol: NodeRef<'_>,
     out: &mut W,
     suffix_modifiers: bool,
 ) -> fmt::Result {
-    if let Some((last, parents)) = symbol.components.split_last()
-        && let Some(prefix) = prepend_prefix(&last.name)
+    let mut components = symbol.children().iter();
+    if let Some(prefix) = components
+        .clone()
+        .next_back()
+        .and_then(|last| prepend_prefix(last.kind()))
     {
-        if parents.is_empty() {
+        let _ = components.next_back();
+        if components.len() == 0 {
             // `c++filt` removes the trailing separator; with no parent that
             // separator is the space in `... for `.
             return out.write_str(prefix.trim_end());
         }
         out.write_str(prefix)?;
-        for (index, component) in parents.iter().enumerate() {
-            if index > 0 {
-                out.write_char('.')?;
-            }
-            print_component(component, out, suffix_modifiers)?;
-        }
-        return Ok(());
     }
-
-    for (index, component) in symbol.components.iter().enumerate() {
-        if index > 0 {
-            out.write_char('.')?;
-        }
-        print_component(component, out, suffix_modifiers)?;
-    }
-    Ok(())
+    print_separated(components, ".", out, |component, out| {
+        print_component(component, out, suffix_modifiers)
+    })
 }
 
 /// The prefix a compiler special prepends to the whole qualified name.
-const fn prepend_prefix(name: &NameExpr<'_>) -> Option<&'static str> {
+const fn prepend_prefix(name: Kind) -> Option<&'static str> {
     match name {
-        NameExpr::Initializer => Some("initializer for "),
-        NameExpr::Vtable => Some("vtable for "),
-        NameExpr::ClassInfo => Some("ClassInfo for "),
-        NameExpr::Interface => Some("Interface for "),
-        NameExpr::ModuleInfo => Some("ModuleInfo for "),
+        Kind::Initializer => Some("initializer for "),
+        Kind::Vtable => Some("vtable for "),
+        Kind::ClassInfo => Some("ClassInfo for "),
+        Kind::Interface => Some("Interface for "),
+        Kind::ModuleInfo => Some("ModuleInfo for "),
         _ => None,
     }
 }
 
-fn print_component<W: fmt::Write + ?Sized>(
-    component: &Component<'_>,
+/// Write `nodes` with `separator` between them.
+fn print_separated<'t, W: fmt::Write + ?Sized>(
+    nodes: impl Iterator<Item = NodeRef<'t>>,
+    separator: &str,
     out: &mut W,
-    suffix_modifiers: bool,
+    print: impl Fn(NodeRef<'t>, &mut W) -> fmt::Result,
 ) -> fmt::Result {
-    print_name(&component.name, out)?;
-    if let Some(function) = &component.function {
-        print_function_sig(function, out, suffix_modifiers)?;
+    for (index, node) in nodes.enumerate() {
+        if index > 0 {
+            out.write_str(separator)?;
+        }
+        print(node, out)?;
     }
     Ok(())
 }
 
-fn print_name<W: fmt::Write + ?Sized>(name: &NameExpr<'_>, out: &mut W) -> fmt::Result {
-    match name {
-        NameExpr::Plain(bytes) => write_escaped(out, bytes, Escape::Identifier),
-        NameExpr::This => out.write_str("this"),
-        NameExpr::Destructor => out.write_str("~this"),
-        NameExpr::Postblit => out.write_str("this(this)"),
-        // These are handled at symbol level; a nested occurrence has no
-        // canonical spelling.
-        NameExpr::Initializer
-        | NameExpr::Vtable
-        | NameExpr::ClassInfo
-        | NameExpr::Interface
-        | NameExpr::ModuleInfo => Ok(()),
-        NameExpr::Template { name, args } => {
-            print_name(name, out)?;
+fn print_component<W: fmt::Write + ?Sized>(
+    component: NodeRef<'_>,
+    out: &mut W,
+    suffix_modifiers: bool,
+) -> fmt::Result {
+    if component.kind() != Kind::Function {
+        return print_name(component, out);
+    }
+    print_name(required(component.child(0))?, out)?;
+    print_signature(component, out)?;
+    if suffix_modifiers {
+        print_modifiers(component.children(), out)?;
+    }
+    Ok(())
+}
+
+fn print_name<W: fmt::Write + ?Sized>(name: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    match name.kind() {
+        Kind::Identifier => print_text(name, out),
+        Kind::Constructor => out.write_str("this"),
+        Kind::Destructor => out.write_str("~this"),
+        Kind::Postblit => out.write_str("this(this)"),
+        Kind::Template => {
+            let mut parts = name.children().iter();
+            print_name(required(parts.next())?, out)?;
             out.write_str("!(")?;
-            for (index, arg) in args.iter().enumerate() {
-                if index > 0 {
-                    out.write_str(", ")?;
-                }
-                print_template_arg(arg, out)?;
-            }
+            print_separated(parts, ", ", out, print_template_arg)?;
             out.write_char(')')
         }
+        // The other specials are handled at symbol level; a nested occurrence
+        // has no canonical spelling.
+        _ => Ok(()),
     }
 }
 
-fn print_function_sig<W: fmt::Write + ?Sized>(
-    function: &FunctionSig<'_>,
-    out: &mut W,
-    suffix_modifiers: bool,
-) -> fmt::Result {
-    print_signature(&function.params, function.variadic, out)?;
-    if suffix_modifiers {
-        print_modifiers(&function.modifiers, out)?;
-    }
-    Ok(())
+/// Write a node's text.
+fn print_text<W: fmt::Write + ?Sized>(node: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    write_escaped(out, node.text().unwrap_or_default(), Escape::Identifier)
 }
 
-fn print_template_arg<W: fmt::Write + ?Sized>(arg: &TemplateArg<'_>, out: &mut W) -> fmt::Result {
-    match arg {
-        TemplateArg::Type(ty) => print_type(ty, out),
-        TemplateArg::Value { value } => print_value(value, out),
-        TemplateArg::Symbol(symbol) => print_symbol(symbol, out, false),
-        TemplateArg::External(bytes) => write_escaped(out, bytes, Escape::Identifier),
+fn print_template_arg<W: fmt::Write + ?Sized>(arg: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    match arg.kind() {
+        Kind::TemplateValue => {
+            let value = required(arg.child(0))?;
+            // Only a direct struct literal spells its type.
+            if value.kind() == Kind::Struct {
+                print_type(required(arg.child(1))?, out)?;
+            }
+            print_value(value, out)
+        }
+        Kind::QualifiedName => print_symbol(arg, out, false),
+        Kind::ExternalName => print_text(arg, out),
+        _ => print_type(arg, out),
     }
 }
 
-fn print_type<W: fmt::Write + ?Sized>(ty: &Type<'_>, out: &mut W) -> fmt::Result {
-    match ty {
-        Type::Primitive(primitive) => out.write_str(primitive_name(*primitive)),
-        Type::Shared(inner) => print_wrapped("shared", inner, out),
-        Type::Const(inner) => print_wrapped("const", inner, out),
-        Type::Immutable(inner) => print_wrapped("immutable", inner, out),
-        Type::Inout(inner) => print_wrapped("inout", inner, out),
-        Type::Vector(inner) => print_wrapped("__vector", inner, out),
-        Type::TypeofNull => out.write_str("typeof(null)"),
-        Type::TypeofStarNull => out.write_str("typeof(*null)"),
-        Type::DynamicArray(element) => {
-            print_type(element, out)?;
+fn print_type<W: fmt::Write + ?Sized>(ty: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    let inner = || required(ty.child(0));
+    match ty.kind() {
+        Kind::Primitive => {
+            let NodeData::Primitive(primitive) = ty.data() else {
+                return Err(fmt::Error);
+            };
+            out.write_str(primitive_name(primitive))
+        }
+        Kind::Shared => print_wrapped("shared", inner()?, out),
+        Kind::Const => print_wrapped("const", inner()?, out),
+        Kind::Immutable => print_wrapped("immutable", inner()?, out),
+        Kind::Inout => print_wrapped("inout", inner()?, out),
+        Kind::Vector => print_wrapped("__vector", inner()?, out),
+        Kind::TypeofNull => out.write_str("typeof(null)"),
+        Kind::TypeofStarNull => out.write_str("typeof(*null)"),
+        Kind::DynamicArray => {
+            print_type(inner()?, out)?;
             out.write_str("[]")
         }
-        Type::StaticArray { element, length } => {
-            print_type(element, out)?;
+        Kind::StaticArray => {
+            print_type(inner()?, out)?;
             out.write_char('[')?;
-            write_escaped(out, length, Escape::Identifier)?;
+            print_text(ty, out)?;
             out.write_char(']')
         }
-        Type::AssocArray { key, value } => {
-            print_type(value, out)?;
+        Kind::AssocArray => {
+            print_type(required(ty.child(1))?, out)?;
             out.write_char('[')?;
-            print_type(key, out)?;
+            print_type(inner()?, out)?;
             out.write_char(']')
         }
-        Type::Pointer(inner) => {
-            print_type(inner, out)?;
+        Kind::Pointer => {
+            print_type(inner()?, out)?;
             out.write_char('*')
         }
-        Type::Function(function) => {
-            print_function_type(function, out)?;
+        Kind::FunctionType => {
+            print_function_type(ty, out)?;
             out.write_str("function")
         }
-        Type::Delegate {
-            function,
-            modifiers,
-        } => {
-            print_function_type(function, out)?;
+        Kind::Delegate => {
+            print_function_type(ty, out)?;
             out.write_str("delegate")?;
-            print_modifiers(modifiers, out)
+            print_modifiers(ty.children(), out)
         }
-        Type::Named(symbol) => print_symbol(symbol, out, false),
-        Type::Tuple(types) => {
+        Kind::NamedType => print_symbol(ty, out, false),
+        Kind::Tuple => {
             out.write_str("Tuple!(")?;
-            for (index, ty) in types.iter().enumerate() {
-                if index > 0 {
-                    out.write_str(", ")?;
-                }
-                print_type(ty, out)?;
-            }
+            print_separated(ty.children().iter(), ", ", out, print_type)?;
             out.write_char(')')
         }
+        _ => Err(fmt::Error),
     }
 }
 
-fn print_wrapped<W: fmt::Write + ?Sized>(name: &str, inner: &Type<'_>, out: &mut W) -> fmt::Result {
+fn print_wrapped<W: fmt::Write + ?Sized>(
+    name: &str,
+    inner: NodeRef<'_>,
+    out: &mut W,
+) -> fmt::Result {
     out.write_str(name)?;
     out.write_char('(')?;
     print_type(inner, out)?;
     out.write_char(')')
 }
 
-fn print_function_type<W: fmt::Write + ?Sized>(
-    function: &FunctionType<'_>,
-    out: &mut W,
-) -> fmt::Result {
-    if let Some(prefix) = convention_prefix(function.convention) {
+fn print_function_type<W: fmt::Write + ?Sized>(function: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    if let NodeData::Function { convention, .. } = function.data()
+        && let Some(prefix) = convention_prefix(convention)
+    {
         out.write_str(prefix)?;
     }
-    print_type(&function.ret, out)?;
-    print_signature(&function.params, function.variadic, out)?;
+    print_type(required(function.child(0))?, out)?;
+    print_signature(function, out)?;
     out.write_char(' ')?;
-    for attr in &function.attrs {
-        out.write_str(attribute_name(*attr))?;
-        out.write_char(' ')?;
+    for child in function.children() {
+        if let NodeData::Attribute(attribute) = child.data() {
+            out.write_str(attribute_name(attribute))?;
+            out.write_char(' ')?;
+        }
     }
     Ok(())
 }
@@ -217,31 +230,34 @@ const fn convention_prefix(convention: Convention) -> Option<&'static str> {
     }
 }
 
-fn print_signature<W: fmt::Write + ?Sized>(
-    params: &[Parameter<'_>],
-    variadic: Variadic,
-    out: &mut W,
-) -> fmt::Result {
+/// Write the parameters of a function name or type.
+fn print_signature<W: fmt::Write + ?Sized>(function: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    let NodeData::Function { variadic, .. } = function.data() else {
+        return Err(fmt::Error);
+    };
     out.write_char('(')?;
-    for (index, param) in params.iter().enumerate() {
-        if index > 0 {
-            out.write_str(", ")?;
-        }
-        print_parameter(param, out)?;
-    }
-    print_variadic(variadic, !params.is_empty(), out)?;
+    let params = function
+        .children()
+        .iter()
+        .filter(|child| child.kind() == Kind::Parameter);
+    let has_params = params.clone().next().is_some();
+    print_separated(params, ", ", out, print_parameter)?;
+    print_variadic(variadic, has_params, out)?;
     out.write_char(')')
 }
 
-fn print_parameter<W: fmt::Write + ?Sized>(param: &Parameter<'_>, out: &mut W) -> fmt::Result {
-    out.write_str(match param.prefix {
+fn print_parameter<W: fmt::Write + ?Sized>(param: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    let NodeData::Parameter { prefix, kind } = param.data() else {
+        return Err(fmt::Error);
+    };
+    out.write_str(match prefix {
         ParameterPrefix::Plain => "",
         ParameterPrefix::Scope => "scope ",
         ParameterPrefix::Return => "return ",
         ParameterPrefix::ScopeReturn => "scope return ",
         ParameterPrefix::ReturnScope => "return scope ",
     })?;
-    out.write_str(match param.kind {
+    out.write_str(match kind {
         ParameterKind::Plain => "",
         ParameterKind::In => "in ",
         ParameterKind::InRef => "in ref ",
@@ -249,7 +265,7 @@ fn print_parameter<W: fmt::Write + ?Sized>(param: &Parameter<'_>, out: &mut W) -
         ParameterKind::Ref => "ref ",
         ParameterKind::Lazy => "lazy ",
     })?;
-    print_type(&param.ty, out)
+    print_type(required(param.child(0))?, out)
 }
 
 fn print_variadic<W: fmt::Write + ?Sized>(
@@ -269,80 +285,79 @@ fn print_variadic<W: fmt::Write + ?Sized>(
     }
 }
 
-fn print_modifiers<W: fmt::Write + ?Sized>(modifiers: &[Modifier], out: &mut W) -> fmt::Result {
-    for modifier in modifiers {
-        out.write_str(match modifier {
-            Modifier::Const => " const",
-            Modifier::Immutable => " immutable",
-            Modifier::Shared => " shared",
-            Modifier::Inout => " inout",
-        })?;
+/// Write the modifiers among `children`.
+fn print_modifiers<W: fmt::Write + ?Sized>(children: Children<'_>, out: &mut W) -> fmt::Result {
+    for child in children {
+        if let NodeData::Modifier(modifier) = child.data() {
+            out.write_str(match modifier {
+                Modifier::Const => " const",
+                Modifier::Immutable => " immutable",
+                Modifier::Shared => " shared",
+                Modifier::Inout => " inout",
+            })?;
+        }
     }
     Ok(())
 }
 
-fn print_value<W: fmt::Write + ?Sized>(value: &Value<'_>, out: &mut W) -> fmt::Result {
-    match value {
-        Value::Null => out.write_str("null"),
-        Value::Integer { negative, kind } => {
-            if *negative {
-                out.write_char('-')?;
-            }
-            print_integer(kind, out)
-        }
-        Value::Real(hex) => print_hex_float(hex, out),
-        Value::Complex { re, im } => {
-            print_hex_float(re, out)?;
+fn print_value<W: fmt::Write + ?Sized>(value: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    let children = value.children();
+    match value.kind() {
+        Kind::Null => out.write_str("null"),
+        Kind::Integer | Kind::Character | Kind::Boolean => print_integer(value, out),
+        Kind::Real => print_real(value.text().unwrap_or_default(), out),
+        Kind::Complex => {
+            print_value(required(children.first())?, out)?;
             out.write_char('+')?;
-            print_hex_float(im, out)?;
+            print_value(required(children.last())?, out)?;
             out.write_char('i')
         }
-        Value::String { width, hex } => print_string(*width, hex, out),
-        Value::Array(values) => {
+        Kind::StringValue => {
+            let NodeData::StringWidth(width) = value.data() else {
+                return Err(fmt::Error);
+            };
+            print_string(width, value.text().unwrap_or_default(), out)
+        }
+        Kind::Array => {
             out.write_char('[')?;
-            for (index, value) in values.iter().enumerate() {
-                if index > 0 {
+            print_separated(children.iter(), ", ", out, print_value)?;
+            out.write_char(']')
+        }
+        Kind::AssocArrayValue => {
+            out.write_char('[')?;
+            for (index, child) in children.iter().enumerate() {
+                if index % 2 == 1 {
+                    out.write_char(':')?;
+                } else if index > 0 {
                     out.write_str(", ")?;
                 }
-                print_value(value, out)?;
+                print_value(child, out)?;
             }
             out.write_char(']')
         }
-        Value::AssocArray(pairs) => {
-            out.write_char('[')?;
-            for (index, (key, value)) in pairs.iter().enumerate() {
-                if index > 0 {
-                    out.write_str(", ")?;
-                }
-                print_value(key, out)?;
-                out.write_char(':')?;
-                print_value(value, out)?;
-            }
-            out.write_char(']')
-        }
-        Value::Struct { name, fields } => {
-            if let Some(name) = name {
-                print_type(name, out)?;
-            }
+        Kind::Struct => {
             out.write_char('(')?;
-            for (index, field) in fields.iter().enumerate() {
-                if index > 0 {
-                    out.write_str(", ")?;
-                }
-                print_value(field, out)?;
-            }
+            print_separated(children.iter(), ", ", out, print_value)?;
             out.write_char(')')
         }
-        Value::Symbol(symbol) => print_symbol(symbol, out, true),
+        Kind::FunctionValue => print_symbol(value, out, true),
+        _ => Err(fmt::Error),
     }
 }
 
-fn print_integer<W: fmt::Write + ?Sized>(kind: &IntegerKind<'_>, out: &mut W) -> fmt::Result {
-    match kind {
-        IntegerKind::Char(width, value) => {
+fn print_integer<W: fmt::Write + ?Sized>(integer: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    let data = integer.data();
+    if let NodeData::Integer { negative: true, .. }
+    | NodeData::Character { negative: true, .. }
+    | NodeData::Boolean { negative: true, .. } = data
+    {
+        out.write_char('-')?;
+    }
+    match data {
+        NodeData::Character { width, value, .. } => {
             out.write_char('\'')?;
-            if *width == CharWidth::Utf8 && (0x20..0x7f).contains(value) {
-                let byte = u8::try_from(*value).unwrap_or(b'?');
+            if width == CharWidth::Utf8 && (0x20..0x7f).contains(&value) {
+                let byte = u8::try_from(value).unwrap_or(b'?');
                 out.write_char(char::from(byte))?;
             } else {
                 let (prefix, digits) = match width {
@@ -351,13 +366,13 @@ fn print_integer<W: fmt::Write + ?Sized>(kind: &IntegerKind<'_>, out: &mut W) ->
                     CharWidth::Utf32 => ("\\U", 8),
                 };
                 out.write_str(prefix)?;
-                write_hex_padded(*value, digits, out)?;
+                write_hex_padded(value, digits, out)?;
             }
             out.write_char('\'')
         }
-        IntegerKind::Bool(value) => out.write_str(if *value { "true" } else { "false" }),
-        IntegerKind::Number { digits, suffix } => {
-            write_escaped(out, digits, Escape::Identifier)?;
+        NodeData::Boolean { value, .. } => out.write_str(if value { "true" } else { "false" }),
+        NodeData::Integer { suffix, .. } => {
+            print_text(integer, out)?;
             out.write_str(match suffix {
                 IntegerSuffix::None => "",
                 IntegerSuffix::U => "u",
@@ -365,11 +380,12 @@ fn print_integer<W: fmt::Write + ?Sized>(kind: &IntegerKind<'_>, out: &mut W) ->
                 IntegerSuffix::UL => "uL",
             })
         }
+        _ => Err(fmt::Error),
     }
 }
 
-fn write_hex_padded<W: fmt::Write + ?Sized>(value: u64, width: usize, out: &mut W) -> fmt::Result {
-    let mut buffer = [0_u8; 16];
+fn write_hex_padded<W: fmt::Write + ?Sized>(value: u32, width: usize, out: &mut W) -> fmt::Result {
+    let mut buffer = [0_u8; 8];
     let mut index = buffer.len();
     let mut remaining = value;
     loop {
@@ -393,32 +409,40 @@ fn write_hex_padded<W: fmt::Write + ?Sized>(value: u64, width: usize, out: &mut 
     out.write_str(text)
 }
 
-fn print_hex_float<W: fmt::Write + ?Sized>(hex: &HexFloat<'_>, out: &mut W) -> fmt::Result {
-    match hex {
-        HexFloat::Nan => out.write_str("NaN"),
-        HexFloat::Inf => out.write_str("Inf"),
-        HexFloat::NegInf => out.write_str("-Inf"),
-        HexFloat::Number {
-            negative,
-            first,
-            rest,
-            exponent_negative,
-            exponent,
-        } => {
-            if *negative {
-                out.write_char('-')?;
-            }
-            out.write_str("0x")?;
-            out.write_char(char::from(*first))?;
-            out.write_char('.')?;
-            write_escaped(out, rest, Escape::Identifier)?;
-            out.write_char('p')?;
-            if *exponent_negative {
-                out.write_char('-')?;
-            }
-            write_escaped(out, exponent, Escape::Identifier)
-        }
+/// Write a floating-point number from its mangled spelling.
+fn print_real<W: fmt::Write + ?Sized>(text: &[u8], out: &mut W) -> fmt::Result {
+    match text {
+        b"NAN" => return out.write_str("NaN"),
+        b"INF" => return out.write_str("Inf"),
+        b"NINF" => return out.write_str("-Inf"),
+        _ => {}
     }
+    let digits = print_sign(text, out)?;
+    let mut parts = digits.splitn(2, |&byte| byte == b'P');
+    let (first, rest) = parts
+        .next()
+        .unwrap_or_default()
+        .split_at_checked(1)
+        .unwrap_or_default();
+    out.write_str("0x")?;
+    write_escaped(out, first, Escape::Identifier)?;
+    out.write_char('.')?;
+    write_escaped(out, rest, Escape::Identifier)?;
+    out.write_char('p')?;
+    let exponent = print_sign(parts.next().unwrap_or_default(), out)?;
+    write_escaped(out, exponent, Escape::Identifier)
+}
+
+/// Write the sign `N` stands for, and return what follows it.
+fn print_sign<'t, W: fmt::Write + ?Sized>(
+    text: &'t [u8],
+    out: &mut W,
+) -> Result<&'t [u8], fmt::Error> {
+    let Some(rest) = text.strip_prefix(b"N") else {
+        return Ok(text);
+    };
+    out.write_char('-')?;
+    Ok(rest)
 }
 
 fn print_string<W: fmt::Write + ?Sized>(

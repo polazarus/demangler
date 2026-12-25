@@ -1,4 +1,4 @@
-//! OCaml symbol model and budgets.
+//! OCaml node vocabulary and budgets.
 //!
 //! An OCaml native linker name carries no type information: it is the
 //! compilation-unit path, an optional member name and a numeric stamp that
@@ -7,6 +7,7 @@
 //! the runtime share the `caml` prefix with.
 
 use crate::budget::{EffectiveBudget, clamp};
+use crate::flat::{Flat, flat_nodes};
 use crate::parse::Limits;
 
 /// Maximum accepted input length.
@@ -63,58 +64,54 @@ impl ParseLimits {
     }
 }
 
-/// A parsed OCaml linker name.
-#[derive(Clone, Debug)]
-pub struct Ast<'a> {
-    pub(crate) form: Form<'a>,
+flat_nodes!();
+
+/// The nodes of one symbol: a root and at most two parts.
+pub(super) type Tree<'a> = Flat<'a, Kind, NodeData, 2>;
+
+/// What an OCaml node is.
+///
+/// Text is as the compiler mangled it, with its `$XX` escapes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Kind {
+    /// `caml<path>.<name>_<stamp>`, at the root: a value. Children: its
+    /// [`Self::Unit`] and its [`Self::Name`].
+    Value,
+    /// `caml<path>.<marker>`, at the root: one of a unit's section markers.
+    /// Children: the [`Self::Unit`] and the [`Self::Marker`].
+    Section,
+    /// `caml<path>.<label>`, at the root: static data without a name of its own.
+    /// Children: the [`Self::Unit`] and the [`Self::Number`].
+    Label,
+    /// `caml_<unit>.<marker>`, at the root: a section marker of a runtime
+    /// pseudo-unit, or the assembler's `caml_<unit>__<marker>`, told apart by
+    /// [`NodeData::Join`]. Children: the [`Self::Unit`] and the [`Self::Marker`].
+    RuntimeSection,
+    /// `caml_<name>`, at the root: a runtime helper; the text is the whole name,
+    /// `caml_` included. A fragment suffix of the host compiler (`.cold`,
+    /// `.part.<N>`) is not part of it.
+    Helper,
+
+    /// The path of a compilation unit, separated by `.`. At the root, it is the
+    /// record of the unit itself.
+    Unit,
+    /// The name of a value, without its stamp.
+    Name,
+    /// The name of a section: `entry`, `code_begin`, `frametable`...
+    Marker,
+    /// The decimal number of a [`Self::Label`].
+    Number,
 }
 
-/// Which `caml` form a symbol uses.
-#[derive(Clone, Debug)]
-pub enum Form<'a> {
-    /// `caml<path>`: the module record of a compilation unit or pack.
-    Module {
-        /// Compilation-unit path as mangled, `.`-separated.
-        path: &'a [u8],
-    },
-    /// `caml<path>.<member>`: a value or an operator.
-    Member {
-        /// Compilation-unit path as mangled, `.`-separated.
-        path: &'a [u8],
-        /// Member as mangled, stamp removed and `$XX` escapes kept.
-        member: &'a [u8],
-    },
-    /// `caml<path>.<marker>`: one of a unit's section markers.
-    Section {
-        /// Compilation-unit path as mangled, `.`-separated.
-        path: &'a [u8],
-        /// Section marker (`entry`, `code_begin`, …).
-        marker: &'a [u8],
-    },
-    /// `caml<path>.<label>`: a compiler-emitted static-data label.
-    Label {
-        /// Compilation-unit path as mangled, `.`-separated.
-        path: &'a [u8],
-        /// Decimal label as emitted, without a name of its own.
-        label: &'a [u8],
-    },
-    /// `caml_<name>`: a runtime helper, printed as it stands. A host-compiler
-    /// fragment suffix (`.cold`, `.part.<N>`) is not part of the name and is
-    /// dropped while parsing.
-    Helper {
-        /// The whole helper name, `caml_` included.
-        symbol: &'a [u8],
-    },
-    /// A section marker of a runtime pseudo-unit: `caml_<unit>.<marker>` or the
-    /// assembler's `caml_<unit>__<marker>` spelling.
-    Marker {
-        /// Pseudo-unit name without the `caml_` prefix (`startup`, `hot`, …).
-        unit: &'a [u8],
-        /// Section marker (`code_begin`, `frametable`, …).
-        marker: &'a [u8],
-        /// How the linker name joins the two components.
-        join: MarkerJoin,
-    },
+/// What an OCaml node carries besides text and children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NodeData {
+    /// Nothing.
+    None,
+    /// How a [`Kind::RuntimeSection`] joins its parts.
+    Join(MarkerJoin),
 }
 
 /// How a runtime pseudo-unit's name and its section marker are joined.
