@@ -1,5 +1,3 @@
-use alloc::borrow::Cow;
-
 use super::*;
 
 /// Render a raw byte symbol through the byte entry point.
@@ -45,16 +43,16 @@ fn word_substitution_reuses_escaped_identifier() {
 fn valid_utf8_identifiers_are_borrowed() {
     // Valid UTF-8 without identifier-special bytes borrows from the input.
     assert_eq!(render_bytes(b"$s4main3abc").as_deref(), Some("mainabc"));
-    let ast = parse_bytes_with_budget("$s4main5f\u{f6}\u{f6}".as_bytes(), DEFAULT_BUDGET)
-        .expect("demangles");
+    let symbol = "$s4main5f\u{f6}\u{f6}";
+    let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).expect("demangles");
     let mut stack = std::vec![ast.root()];
     let mut borrowed = 0_usize;
     while let Some(node) = stack.pop() {
-        if let Some(text) = node.text_cow() {
-            assert!(matches!(text, Cow::Borrowed(_)));
-            borrowed += 1;
-        }
-        stack.extend(node.children().iter().cloned());
+        borrowed += usize::from(
+            node.text()
+                .is_some_and(|text| symbol.as_bytes().as_ptr_range().contains(&text.as_ptr())),
+        );
+        stack.extend(node.children());
     }
     assert!(borrowed >= 2, "expected borrowed identifier text");
 }

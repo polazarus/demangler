@@ -1,7 +1,6 @@
 use super::*;
 use crate::parse::{Limits, State};
 use crate::swift::DEFAULT_BUDGET;
-use alloc::rc::Rc;
 
 fn state() -> State {
     State::new(Limits {
@@ -13,7 +12,8 @@ fn state() -> State {
 
 fn parser<'a>(state: &mut State) -> Parser<'a, '_> {
     let cursor = Cursor::new(b"", 0, state).expect("empty input fits the budget");
-    Parser::new(cursor, false, ParseLimits::from_effective(DEFAULT_BUDGET))
+    let limits = ParseLimits::from_effective(DEFAULT_BUDGET);
+    Parser::new(cursor, b"", false, limits, None)
 }
 
 /// Render a stable Swift symbol, or `None` when it is rejected.
@@ -23,13 +23,13 @@ fn render(symbol: &str) -> Option<std::string::String> {
 }
 
 /// Find the first node of `kind` in the parsed tree.
-fn find<'a>(ast: &crate::swift::Ast<'a>, kind: Kind) -> Option<NodeRef<'a>> {
+fn find<'t>(ast: &'t crate::swift::Ast<'_>, kind: Kind) -> Option<NodeRef<'t>> {
     let mut stack = std::vec![ast.root()];
     while let Some(node) = stack.pop() {
         if node.kind() == kind {
             return Some(node);
         }
-        stack.extend(node.children().iter().cloned());
+        stack.extend(node.children());
     }
     None
 }
@@ -50,11 +50,8 @@ fn layout_constraint_codes_are_validated() {
     let node = find(&ast, Kind::DependentGenericLayoutRequirement).expect("layout node");
     assert_eq!(node.layout_code(), LayoutCode::TrivialExactSizeAndAlignment);
     assert_eq!(node.child_count(), 3, "subject, size and alignment");
-    assert_eq!(node.child(1).map(|size| size.number_value()), Some(4));
-    assert_eq!(
-        node.child(2).map(|alignment| alignment.number_value()),
-        Some(6)
-    );
+    assert_eq!(node.child(1).map(NodeRef::number_value), Some(4));
+    assert_eq!(node.child(2).map(NodeRef::number_value), Some(6));
 
     let ast = crate::swift::parse_bytes_with_budget(b"$s1a1bRlzS3_1c", DEFAULT_BUDGET)
         .expect("stride layout parses");
@@ -131,45 +128,46 @@ fn representation_changed_flag_is_recorded() {
     );
 }
 
+/// The elements of `list`.
+fn nodes(parser: &Parser<'_, '_>, mut list: List) -> std::vec::Vec<NodeId> {
+    core::iter::from_fn(|| parser.context.pop_first(&mut list)).collect()
+}
+
 /// Push `elements` nodes below `marker`, so the loop pops them in reverse.
 fn push_list(parser: &mut Parser<'_, '_>, elements: usize) {
     let bottom = parser.alloc(Kind::Identifier).unwrap();
     let marker = parser.alloc(Kind::FirstElementMarker).unwrap();
-    parser.stack.push(bottom);
-    parser.stack.push(marker);
+    parser.push(bottom);
+    parser.push(marker);
     for _ in 1..elements {
         let node = parser.alloc(Kind::Identifier).unwrap();
-        parser.stack.push(node);
+        parser.push(node);
     }
 }
 
 #[test]
-fn reverse_list_pops_elements_in_reverse_order() {
+fn a_popped_list_is_in_logical_order() {
     let mut state = state();
     let mut parser = parser(&mut state);
     let first = parser.alloc(Kind::Identifier).unwrap();
     let marker = parser.alloc(Kind::FirstElementMarker).unwrap();
     let last = parser.alloc(Kind::Identifier).unwrap();
-    parser.stack.push(first.clone());
-    parser.stack.push(marker);
-    parser.stack.push(last.clone());
+    parser.push(first);
+    parser.push(marker);
+    parser.push(last);
 
-    let elements = parser
-        .pop_reverse_list(Parser::pop_any)
-        .expect("well-formed list");
-    assert_eq!(elements.len(), 2);
-    assert!(Rc::ptr_eq(&elements[0], &last));
-    assert!(Rc::ptr_eq(&elements[1], &first));
+    let elements = parser.pop_list(Parser::pop_any).expect("well-formed list");
+    assert_eq!(nodes(&parser, elements), [first, last]);
 }
 
 #[test]
-fn reverse_list_length_is_bounded_by_the_node_budget_alone() {
+fn list_length_is_bounded_by_the_node_budget_alone() {
     let mut state = state();
     let mut parser = parser(&mut state);
 
     push_list(&mut parser, 100);
     let elements = parser
-        .pop_reverse_list(Parser::pop_any)
+        .pop_list(Parser::pop_any)
         .expect("a list has no length cap of its own");
-    assert_eq!(elements.len(), 100);
+    assert_eq!(nodes(&parser, elements).len(), 100);
 }

@@ -1,7 +1,7 @@
 //! Pure-Rust Swift symbol demangling.
 //!
 //! The demangler is a postfix operator machine that builds an immutable
-//! `Rc`-owned node graph, followed by a printer that writes readable text into
+//! node graph, followed by a printer that writes readable text into
 //! any [`core::fmt::Write`] sink. A node is built once and never mutated, and
 //! parsed graphs are retained so callers can render them repeatedly without
 //! re-parsing. Shared nodes make the graph a DAG, so one node can be printed
@@ -68,13 +68,15 @@
 //!
 //! # Inspecting a tree
 //!
-//! [`crate::swift::parse`] returns an [`crate::swift::Ast`] whose
-//! [`crate::swift::Node`]s expose kind, text, children and the typed
-//! [`crate::swift::NodeData`] payload. [`Ast::root`](crate::swift::Ast::root)
-//! and [`Node::child`](crate::swift::Node::child) hand out
-//! [`crate::swift::NodeRef`] handles, which are cheap `Rc` clones of
-//! the retained graph; the graph is therefore `!Send + !Sync`.
+//! [`crate::swift::parse`] returns an [`crate::swift::Ast`] that owns its nodes.
+//! [`Ast::root`](crate::swift::Ast::root) and
+//! [`NodeRef::child`](crate::swift::NodeRef::child) hand out
+//! [`crate::swift::NodeRef`] handles, which borrow the tree and expose a node's
+//! kind, text, children and typed [`crate::swift::NodeData`] payload. The tree
+//! returns its memory to the [`crate::Demangler`] that made it, so it is
+//! `!Send + !Sync`.
 
+mod graph;
 mod legacy;
 pub(crate) mod names;
 mod node;
@@ -82,17 +84,22 @@ mod parser;
 mod printer;
 mod text;
 
+use alloc::rc::Rc;
 use core::fmt;
 
+pub use graph::{ChildIter, Children};
+pub(crate) use graph::{Pool, Swift as Storage};
 pub(crate) use node::MAX_NODES;
 pub use node::{
     Accessor, AttributeKind, AutoDiffCode, DeinitializerKind, GenericSpecializationKind, Global,
-    GlobalOperand, KeyPathKind, Kind, LayoutCode, MacroRole, Node, NodeData, NodeRef, ResumeStyle,
+    GlobalOperand, KeyPathKind, Kind, LayoutCode, MacroRole, NodeData, NodeRef, ResumeStyle,
 };
 
+use crate::arena::NodeId;
 use crate::budget::{EffectiveBudget, Limit, clamp};
 use crate::parse::{Cursor, Limits, State};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
+use graph::{Envelope, Tree};
 use parser::Parser;
 use printer::Printer;
 
@@ -192,9 +199,13 @@ pub(crate) fn legacy_claimed_bytes(symbol: &[u8]) -> bool {
 
 /// Parse a pre-stable `_T` symbol with one resolved budget when it is valid,
 /// without claiming unrelated `_T`-prefixed C names.
-pub(crate) fn parse_legacy_if_with(symbol: &[u8], budget: EffectiveBudget) -> Option<Ast<'_>> {
+pub(crate) fn parse_legacy_if_with<'a>(
+    symbol: &'a [u8],
+    budget: EffectiveBudget,
+    pool: Option<&Rc<Pool>>,
+) -> Option<Ast<'a>> {
     if symbol.starts_with(b"_T") && !symbol.starts_with(b"_T0") {
-        parse_bytes_with_budget(symbol, budget).ok()
+        parse_pooled(symbol, budget, pool).ok()
     } else {
         None
     }
@@ -278,6 +289,19 @@ impl ParseLimits {
         }
     }
 
+    /// The gate a tree with this `envelope` does not pass, if any.
+    const fn excess(&self, envelope: Envelope) -> Option<BudgetKind> {
+        if envelope.visits > self.expansion_visits {
+            Some(BudgetKind::ExpansionVisits)
+        } else if envelope.bytes > self.expansion_bytes {
+            Some(BudgetKind::ExpansionBytes)
+        } else if envelope.depth > MAX_PRINT_DEPTH {
+            Some(BudgetKind::ParseDepth)
+        } else {
+            None
+        }
+    }
+
     /// Maximum operator recursion depth.
     const fn depth(&self) -> u16 {
         self.depth
@@ -317,14 +341,18 @@ pub(crate) enum Encoding {
 /// A parsed Swift symbol with a read-only node graph.
 ///
 /// The graph is retained and can be printed more than once without parsing the
-/// mangled name again. It is `Rc`-owned, so `Ast` is `!Send + !Sync`.
+/// mangled name again. Dropping it gives its memory back to the
+/// [`crate::Demangler`] that made it, so `Ast` is `!Send + !Sync`.
 #[derive(Clone, Debug)]
 pub struct Ast<'a> {
     encoding: Encoding,
-    root: NodeRef<'a>,
+    tree: Tree<'a>,
+    root: NodeId,
+    /// What printing the tree costs at most.
+    envelope: Envelope,
 }
 
-impl<'a> Ast<'a> {
+impl Ast<'_> {
     /// The Swift scheme the symbol used: [`crate::Scheme::SwiftStable`] or
     /// [`crate::Scheme::SwiftLegacy`].
     #[must_use]
@@ -338,20 +366,18 @@ impl<'a> Ast<'a> {
         self.encoding
     }
 
-    /// The root node, borrowed from the tree.
-    pub(crate) const fn root_node(&self) -> &NodeRef<'a> {
-        &self.root
-    }
-
     /// The root node.
     #[must_use]
-    pub fn root(&self) -> NodeRef<'a> {
-        self.root.clone()
+    pub const fn root(&self) -> NodeRef<'_> {
+        NodeRef {
+            tree: &self.tree,
+            id: self.root,
+        }
     }
 
     /// Render the retained graph into `out`.
     pub(crate) fn print<W: fmt::Write + ?Sized>(&self, out: &mut W) -> fmt::Result {
-        Printer::new(out).print(self.root.clone())
+        Printer::new(out).print(self.root())
     }
 }
 
@@ -362,10 +388,14 @@ impl fmt::Display for Ast<'_> {
 }
 
 /// Parse `symbol` with one resolved budget, without the expansion gates.
-fn parse_inner(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseError> {
+fn parse_inner<'a>(
+    symbol: &'a [u8],
+    limits: ParseLimits,
+    pool: Option<&Rc<Pool>>,
+) -> Result<Ast<'a>, ParseError> {
     let mut state = State::new(limits.cursor());
     let mut nodes = 0;
-    parse_counted(symbol, limits, &mut state, &mut nodes)
+    parse_counted(symbol, limits, &mut state, &mut nodes, pool)
 }
 
 /// [`parse_inner`] with the work and node accounting exposed.
@@ -378,6 +408,7 @@ fn parse_counted<'a>(
     limits: ParseLimits,
     state: &mut State,
     nodes: &mut usize,
+    pool: Option<&Rc<Pool>>,
 ) -> Result<Ast<'a>, ParseError> {
     let Some(prefix) = prefix_len_bytes(symbol) else {
         return Err(ParseError::new(ParseErrorKind::NotThisScheme));
@@ -410,27 +441,29 @@ fn parse_counted<'a>(
     // `_T` without the `_T0` version marker is the pre-stable prefix grammar;
     // every other prefix uses the postfix grammar.
     let legacy = symbol.starts_with(b"_T") && !symbol.starts_with(b"_T0");
-    let root = if legacy {
-        legacy::parse(rest, state, limits, nodes).map_err(|at| failure(state, at))?
+    let (tree, envelope, root) = if legacy {
+        legacy::parse(rest, state, limits, nodes, pool).map_err(|at| failure(state, at))?
     } else {
-        let (parsed, failed, at) = {
-            let input = Cursor::new(rest, 0, state)?;
-            let mut parser = Parser::new(input, symbol.starts_with(b"_T"), limits);
-            let parsed = parser.parse();
-            let (used, failed) = parser.node_usage();
-            *nodes = used;
-            if failed {
-                parser.exhaust(BudgetKind::Nodes);
-            }
-            (parsed, failed, parser.failure_offset())
-        };
+        let input = Cursor::new(rest, 0, state)?;
+        let mut parser = Parser::new(input, rest, symbol.starts_with(b"_T"), limits, pool);
+        let parsed = parser.parse();
+        let (used, failed) = parser.node_usage();
+        *nodes = used;
+        let at = parser.failure_offset();
         if failed {
+            parser.exhaust(BudgetKind::Nodes);
             return Err(ParseError::at(
                 ParseErrorKind::Budget(BudgetKind::Nodes),
                 prefix + at,
             ));
         }
-        parsed.map_err(|_| failure(state, at))?
+        if let Ok(root) = parsed {
+            let (tree, envelope) = parser.context.finish(root);
+            (tree, envelope, root)
+        } else {
+            drop(parser);
+            return Err(failure(state, at));
+        }
     };
     Ok(Ast {
         encoding: if legacy {
@@ -438,7 +471,9 @@ fn parse_counted<'a>(
         } else {
             Encoding::Stable
         },
+        tree,
         root,
+        envelope,
     })
 }
 
@@ -495,22 +530,24 @@ pub(crate) fn parse_bytes_with_budget(
     symbol: &[u8],
     budget: EffectiveBudget,
 ) -> Result<Ast<'_>, ParseError> {
+    parse_pooled(symbol, budget, None)
+}
+
+/// [`parse_bytes_with_budget`] in memory from `pool`, to which the tree returns
+/// it.
+pub(crate) fn parse_pooled<'a>(
+    symbol: &'a [u8],
+    budget: EffectiveBudget,
+    pool: Option<&Rc<Pool>>,
+) -> Result<Ast<'a>, ParseError> {
     let limits = ParseLimits::from_effective(budget);
-    let parsed = parse_inner(symbol, limits)?;
-    let root = parsed.root();
+    let parsed = parse_inner(symbol, limits, pool)?;
     // The printer has no caps, so the parser is the only place that can reject
     // a tree it could not render: the two expansion gates bound a DAG's
     // expanded output and the fixed ceiling bounds the printer's recursion.
-    if root.print_visits() > limits.expansion_visits() {
-        return Err(ParseError::budget(BudgetKind::ExpansionVisits));
-    }
-    if root.print_bytes() > limits.expansion_bytes() {
-        return Err(ParseError::budget(BudgetKind::ExpansionBytes));
-    }
-    if root.print_depth() > MAX_PRINT_DEPTH {
-        return Err(ParseError::budget(BudgetKind::ParseDepth));
-    }
-    Ok(parsed)
+    limits
+        .excess(parsed.envelope)
+        .map_or(Ok(parsed), |kind| Err(ParseError::budget(kind)))
 }
 
 /// What remains of the containing parse's budget for one payload symbol.
@@ -565,6 +602,7 @@ pub(crate) fn demangle_payload(
     symbol: &[u8],
     limits: ParseLimits,
     allowance: PayloadAllowance,
+    pool: Option<&Rc<Pool>>,
 ) -> PayloadOutcome {
     let nested = ParseLimits {
         depth: allowance.depth,
@@ -576,7 +614,7 @@ pub(crate) fn demangle_payload(
     };
     let mut state = State::new(nested.cursor());
     let mut nodes = 0;
-    let parsed = parse_counted(symbol, nested, &mut state, &mut nodes);
+    let parsed = parse_counted(symbol, nested, &mut state, &mut nodes, pool);
     let mut outcome = PayloadOutcome {
         text: PayloadText::Verbatim,
         work: state.work() as usize,
@@ -592,19 +630,9 @@ pub(crate) fn demangle_payload(
         }
         return outcome;
     };
-    let root = ast.root();
-    outcome.expansion_visits = root.print_visits();
-    outcome.expansion_bytes = root.print_bytes();
-    let exhausted = if outcome.expansion_visits > nested.expansion_visits {
-        Some(BudgetKind::ExpansionVisits)
-    } else if outcome.expansion_bytes > nested.expansion_bytes {
-        Some(BudgetKind::ExpansionBytes)
-    } else if root.print_depth() > MAX_PRINT_DEPTH {
-        Some(BudgetKind::ParseDepth)
-    } else {
-        None
-    };
-    if let Some(kind) = exhausted {
+    outcome.expansion_visits = ast.envelope.visits;
+    outcome.expansion_bytes = ast.envelope.bytes;
+    if let Some(kind) = nested.excess(ast.envelope) {
         outcome.text = PayloadText::Exhausted(kind);
         return outcome;
     }

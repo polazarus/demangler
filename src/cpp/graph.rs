@@ -5,11 +5,12 @@ use alloc::borrow::Cow;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::fmt::{self, Write as _};
+use core::fmt;
 
 use super::decode;
 use super::node::{Kind, NodeRef};
-use crate::arena::{self, Loan, NodeId, Range, Room, child_list, position};
+pub use crate::arena::List;
+use crate::arena::{self, Links, Loan, NodeId, Range, Room, Source, child_list};
 
 /// The C++ backend's [`Storage`](arena::Storage).
 #[derive(Debug, Clone, Copy, Default)]
@@ -31,17 +32,6 @@ child_list!(Cpp);
 /// Conservative fixed output bytes charged for every node, covering printer
 /// labels, separators and escaping. C++ printers have many short literals.
 const PRINT_NODE_OVERHEAD: usize = 256;
-
-/// Where a node's text is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Source {
-    /// The node has none.
-    None,
-    /// In the symbol.
-    Symbol,
-    /// In the arena, where the parser wrote it.
-    Generated,
-}
 
 /// One stored node.
 #[derive(Debug, Clone, Copy)]
@@ -69,8 +59,8 @@ const NO_SPAN: (u32, u32) = (u32::MAX, u32::MAX);
 pub struct Scratch {
     /// Nodes a back-reference may name, in order.
     pub(super) backrefs: Vec<NodeId>,
-    /// The elements of every [`List`], each with the position of the next.
-    links: Vec<(NodeId, u32)>,
+    /// The elements of every [`List`].
+    links: Links,
     /// Array dimensions read before their element type.
     #[cfg(feature = "cpp-msvc")]
     pub(super) dimensions: Vec<u64>,
@@ -86,7 +76,7 @@ impl Room for Scratch {
         let room = self
             .backrefs
             .capacity()
-            .max(self.links.capacity())
+            .max(self.links.room())
             .max(self.envelopes.capacity());
         #[cfg(feature = "cpp-msvc")]
         let room = room
@@ -110,50 +100,6 @@ pub struct Envelope {
     pub(super) bytes: usize,
 }
 
-/// A list of nodes under construction.
-///
-/// Its elements are linked in the graph's working memory, so several lists may
-/// grow at once and one may be abandoned at any point.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct List {
-    first: u32,
-    last: u32,
-    len: u32,
-}
-
-impl List {
-    pub(super) const fn new() -> Self {
-        Self {
-            first: 0,
-            last: 0,
-            len: 0,
-        }
-    }
-
-    #[cfg(feature = "cpp-itanium")]
-    pub(super) const fn is_empty(self) -> bool {
-        self.len == 0
-    }
-}
-
-/// Iterator over a [`List`].
-struct ListIter<'g> {
-    links: &'g [(NodeId, u32)],
-    next: u32,
-    left: u32,
-}
-
-impl Iterator for ListIter<'_> {
-    type Item = NodeId;
-
-    fn next(&mut self) -> Option<NodeId> {
-        self.left = self.left.checked_sub(1)?;
-        let (node, next) = *self.links.get(self.next as usize)?;
-        self.next = next;
-        Some(node)
-    }
-}
-
 /// The children a parser gives a new node.
 pub trait ChildIds {
     /// Store them in `tree`.
@@ -168,11 +114,7 @@ impl<const N: usize> ChildIds for [NodeId; N] {
 
 impl ChildIds for List {
     fn link(self, tree: &mut Tree<'_>, scratch: &Scratch) -> Range {
-        tree.arena_mut().link(ListIter {
-            links: &scratch.links,
-            next: self.first,
-            left: self.len,
-        })
+        tree.arena_mut().link(scratch.links.iter(self))
     }
 }
 
@@ -240,37 +182,18 @@ impl<'a> Graph<'a> {
     /// Add `node` at the start of `list`.
     #[cfg(any(feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
     pub(super) fn prepend(&mut self, list: &mut List, node: NodeId) {
-        let links = &mut self.loan.scratch.links;
-        let index = position(links.len());
-        links.push((node, list.first));
-        if list.len == 0 {
-            list.last = index;
-        }
-        list.first = index;
-        list.len += 1;
+        self.loan.scratch.links.prepend(list, node);
     }
 
     /// Take the first node out of `list`.
     #[cfg(any(feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
     pub(super) fn pop_first(&self, list: &mut List) -> Option<NodeId> {
-        let (node, next) = *self.loan.scratch.links.get(list.first as usize)?;
-        list.len = list.len.checked_sub(1)?;
-        list.first = next;
-        Some(node)
+        self.loan.scratch.links.pop_first(list)
     }
 
     /// Add `node` at the end of `list`.
     pub(super) fn append(&mut self, list: &mut List, node: NodeId) {
-        let links = &mut self.loan.scratch.links;
-        let index = position(links.len());
-        links.push((node, 0));
-        if list.len == 0 {
-            list.first = index;
-        } else if let Some(last) = links.get_mut(list.last as usize) {
-            last.1 = index;
-        }
-        list.last = index;
-        list.len += 1;
+        self.loan.scratch.links.append(list, node);
     }
 
     /// A list that starts with `nodes`.
@@ -337,10 +260,10 @@ impl<'a> Graph<'a> {
 
     fn store_text(&mut self, text: Text<'_>) -> (Source, Range) {
         match text {
-            Text::Plain(text) => self.store_str(text),
+            Text::Plain(text) => self.tree.store_str(text),
             Text::Bytes(bytes) => match decode(bytes) {
-                Cow::Borrowed(text) => self.store_str(text),
-                Cow::Owned(text) => self.store_str(&text),
+                Cow::Borrowed(text) => self.tree.store_str(text),
+                Cow::Owned(text) => self.tree.store_str(&text),
             },
             Text::Join(pieces) => {
                 let out = self.tree.arena_mut().text_mut();
@@ -348,36 +271,15 @@ impl<'a> Graph<'a> {
                 out.extend(pieces);
                 (Source::Generated, Range::new(start, out.len() - start))
             }
-            Text::Format(text) => self.store_formatted(text),
+            Text::Format(text) => self.tree.store_formatted(text),
             #[cfg(any(feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
-            Text::Show(text) => self.store_formatted(format_args!("{text}")),
+            Text::Show(text) => self.tree.store_formatted(format_args!("{text}")),
             #[cfg(feature = "cpp-msvc")]
             Text::Same(node) => {
                 let node = self.tree.arena().node(node);
                 (node.source, node.text)
             }
         }
-    }
-
-    fn store_formatted(&mut self, text: fmt::Arguments<'_>) -> (Source, Range) {
-        let out = self.tree.arena_mut().text_mut();
-        let start = out.len();
-        // A `String` never fails to grow.
-        let _ = out.write_fmt(text);
-        (Source::Generated, Range::new(start, out.len() - start))
-    }
-
-    /// Store `text`: where it is if that is in the symbol, else as a copy.
-    fn store_str(&mut self, text: &str) -> (Source, Range) {
-        let symbol = self.tree.symbol();
-        let start = text.as_ptr().addr().wrapping_sub(symbol.as_ptr().addr());
-        if start <= symbol.len() && text.len() <= symbol.len() - start {
-            return (Source::Symbol, Range::new(start, text.len()));
-        }
-        let out = self.tree.arena_mut().text_mut();
-        let start = out.len();
-        out.push_str(text);
-        (Source::Generated, Range::new(start, text.len()))
     }
 
     /// The finished tree, and what printing `root` costs at most.
@@ -427,11 +329,7 @@ impl<'t> NodeRef<'t> {
 
     pub(super) fn stored_text(self) -> Option<&'t str> {
         let node = self.stored();
-        match node.source {
-            Source::None => None,
-            Source::Symbol => self.tree.symbol().get(node.text.bounds()),
-            Source::Generated => self.tree.arena().text().get(node.text.bounds()),
-        }
+        self.tree.text_at(node.source, node.text)
     }
 
     pub(super) fn stored_span(self) -> Option<core::ops::Range<u32>> {

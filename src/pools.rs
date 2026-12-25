@@ -7,6 +7,8 @@ pub struct Pools {
     pub(crate) cpp: crate::arena::SharedPool<crate::cpp::Storage>,
     #[cfg(feature = "rust")]
     pub(crate) rust: crate::arena::SharedPool<crate::rust::Storage>,
+    #[cfg(feature = "swift")]
+    pub(crate) swift: crate::arena::SharedPool<crate::swift::Storage>,
 }
 
 impl Pools {
@@ -16,6 +18,8 @@ impl Pools {
             cpp: crate::arena::SharedPool::new(),
             #[cfg(feature = "rust")]
             rust: crate::arena::SharedPool::new(),
+            #[cfg(feature = "swift")]
+            swift: crate::arena::SharedPool::new(),
         }
     }
 }

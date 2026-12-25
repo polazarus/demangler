@@ -2,8 +2,7 @@
 //!
 //! Walks the node graph produced by [`crate::swift::parser`] and writes
 //! readable text into a [`core::fmt::Write`] sink. The printer borrows node
-//! storage; only a few printers collect short-lived child-handle vectors, and
-//! none allocates text.
+//! storage and allocates nothing.
 //!
 //! The printer has no limits: no recursion cap, no visit cap and no output cap.
 //! Shared nodes make the graph a DAG, so the parser charges the expanded
@@ -11,14 +10,7 @@
 //! and rejects a symbol outside the resolved expansion gates; a tree that
 //! passed that gate prints completely into any working sink. The counters this
 //! module keeps are measurements for those tests, not limits.
-#![expect(
-    clippy::needless_pass_by_value,
-    reason = "the printer passes `Rc` node handles by value through `print`'s \
-              `Into<Option<NodeRef>>` entry point; borrowing them is a separate refactor"
-)]
 
-use alloc::rc::Rc;
-use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::marker::PhantomData;
 
@@ -114,7 +106,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
 
     fn write_text(&mut self, id: impl Into<Option<NodeRef<'a>>>) -> fmt::Result {
         if let Some(id) = id.into() {
-            id.write_text(&mut self.out)?;
+            self.write(id.text().unwrap_or_default())?;
         }
         Ok(())
     }
@@ -128,7 +120,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             if index > 0 {
                 self.write(separator)?;
             }
-            self.print(child.clone())?;
+            self.print(child)?;
         }
         Ok(())
     }
@@ -147,7 +139,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             Kind::Module | Kind::Identifier | Kind::BuiltinTypeName => self.write_text(id),
             Kind::LocalDeclName => {
                 let name = id.child(1);
-                self.print(name.clone())?;
+                self.print(name)?;
                 self.write(" #")?;
                 let number = required(id.child(0))?;
                 write_number(&mut self.out, number.number_value().saturating_add(1))
@@ -158,7 +150,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 self.write("(")?;
                 if count > 1 {
                     let name = id.child(1);
-                    self.print(name.clone())?;
+                    self.print(name)?;
                     self.write(" in ")?;
                 } else {
                     self.write("in ")?;
@@ -172,12 +164,12 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 self.write("related decl '")?;
                 self.write_text(kind)?;
                 self.write("' for ")?;
-                self.print(name.clone())
+                self.print(name)
             }
             Kind::Number | Kind::Integer => write_number(&mut self.out, id.number_value()),
             Kind::Pack => {
                 self.write("Pack{")?;
-                self.children(id.clone(), ", ")?;
+                self.children(id, ", ")?;
                 self.write("}")
             }
             Kind::ConstrainedExistential => {
@@ -187,7 +179,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 self.print(id.child(1))?;
                 self.write(">")
             }
-            Kind::ConstrainedExistentialRequirementList => self.children(id.clone(), ", "),
+            Kind::ConstrainedExistentialRequirementList => self.children(id, ", "),
             Kind::OpaqueType => {
                 self.print(id.child(0))?;
                 self.write(".")?;
@@ -197,7 +189,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             Kind::OpaqueReturnType => self.write("some"),
             Kind::OpaqueReturnTypeOf => {
                 self.write("<<opaque return type of ")?;
-                self.children(id.clone(), "")?;
+                self.children(id, "")?;
                 self.write(">>")
             }
             Kind::OpaqueReturnTypeIndex => Ok(()),
@@ -211,9 +203,9 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                     discriminator.number_value().saturating_add(1),
                 )?;
                 self.write(" of ")?;
-                self.print(name.clone())?;
+                self.print(name)?;
                 self.write(" in ")?;
-                self.print(context.clone())
+                self.print(context)
             }
             Kind::AttachedMacroExpansion => {
                 let context = id.child(0);
@@ -222,16 +214,16 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 let discriminator = required(id.child(3))?;
                 self.write(id.macro_role().map_or("attached", MacroRole::name))?;
                 self.write(" macro @")?;
-                self.print(name.clone())?;
+                self.print(name)?;
                 self.write(" expansion #")?;
                 write_number(
                     &mut self.out,
                     discriminator.number_value().saturating_add(1),
                 )?;
                 self.write(" of ")?;
-                self.print(attached.clone())?;
+                self.print(attached)?;
                 self.write(" in ")?;
-                self.print(context.clone())
+                self.print(context)
             }
             Kind::MacroExpansionUniqueName => {
                 let context = id.child(0);
@@ -243,9 +235,9 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                     discriminator.number_value().saturating_add(1),
                 )?;
                 self.write(" of ")?;
-                self.print(name.clone())?;
+                self.print(name)?;
                 self.write(" in ")?;
-                self.print(context.clone())
+                self.print(context)
             }
             Kind::MacroExpansionLoc => {
                 let module = id.child(0);
@@ -253,9 +245,9 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 let line = required(id.child(2))?;
                 let column = required(id.child(3))?;
                 self.write("module ")?;
-                self.print(module.clone())?;
+                self.print(module)?;
                 self.write(" file ")?;
-                self.print(buffer.clone())?;
+                self.print(buffer)?;
                 self.write(" line ")?;
                 write_number(&mut self.out, line.number_value())?;
                 self.write(" column ")?;
@@ -281,13 +273,13 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 let name = id.child(0);
                 let parent = id.child(1);
                 let types = id.child(2);
-                self.print(parent.clone())?;
+                self.print(parent)?;
                 self.write(".(unknown context at ")?;
-                self.print(name.clone())?;
+                self.print(name)?;
                 self.write(")")?;
-                if types.as_ref().is_some_and(|types| types.child_count() > 0) {
+                if types.is_some_and(|types| types.child_count() > 0) {
                     self.write("<")?;
-                    self.print(types.clone())?;
+                    self.print(types)?;
                     self.write(">")?;
                 }
                 Ok(())
@@ -296,33 +288,33 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 let ty = id.child(0);
                 let protocol = id.child(1);
                 let module = id.child(2);
-                self.print(ty.clone())?;
+                self.print(ty)?;
                 self.write(" : ")?;
-                self.print(protocol.clone())?;
+                self.print(protocol)?;
                 self.write(" in ")?;
-                self.print(module.clone())
+                self.print(module)
             }
             Kind::DependentAssociatedTypeRef => {
                 if id.child_count() > 1 {
                     let protocol = id.child(1);
-                    self.print(protocol.clone())?;
+                    self.print(protocol)?;
                     self.write(".")?;
                 }
                 let name = id.child(0);
-                self.print(name.clone())
+                self.print(name)
             }
-            Kind::AssocTypePath => self.children(id.clone(), "."),
+            Kind::AssocTypePath => self.children(id, "."),
             Kind::ProtocolConformanceRefInTypeModule => {
                 self.write("protocol conformance ref (type's module) ")?;
-                self.children(id.clone(), "")
+                self.children(id, "")
             }
             Kind::ProtocolConformanceRefInProtocolModule => {
                 self.write("protocol conformance ref (protocol's module) ")?;
-                self.children(id.clone(), "")
+                self.children(id, "")
             }
             Kind::ProtocolConformanceRefInOtherModule => {
                 self.write("protocol conformance ref (retroactive) ")?;
-                self.children(id.clone(), "")
+                self.children(id, "")
             }
             Kind::ConcreteProtocolConformance => {
                 self.write("concrete protocol conformance ")?;
@@ -330,12 +322,9 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 self.write(" to ")?;
                 self.print(id.child(1))?;
                 let conditionals = id.child(2);
-                if conditionals
-                    .as_ref()
-                    .is_some_and(|node| node.child_count() > 0)
-                {
+                if conditionals.is_some_and(|node| node.child_count() > 0) {
                     self.write(" with conditional requirements: ")?;
-                    self.print(conditionals.clone())?;
+                    self.print(conditionals)?;
                 }
                 Ok(())
             }
@@ -344,31 +333,31 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                     return Ok(());
                 }
                 self.write("(")?;
-                self.children(id.clone(), ", ")?;
+                self.children(id, ", ")?;
                 self.write(")")
             }
             Kind::PackProtocolConformance => {
                 self.write("pack protocol conformance ")?;
-                self.children(id.clone(), "")
+                self.children(id, "")
             }
             Kind::RetroactiveConformance => self.print(id.child(1)),
             Kind::DependentProtocolConformanceRoot => {
                 self.write("dependent root protocol conformance ")?;
-                self.print_dependent_index(id.clone())?;
+                self.print_dependent_index(id)?;
                 self.print(id.child(0))?;
                 self.write(" to ")?;
                 self.print(id.child(1))
             }
             Kind::DependentProtocolConformanceInherited => {
                 self.write("dependent inherited protocol conformance ")?;
-                self.print_dependent_index(id.clone())?;
+                self.print_dependent_index(id)?;
                 self.print(id.child(0))?;
                 self.write(" to ")?;
                 self.print(id.child(1))
             }
             Kind::DependentProtocolConformanceAssociated => {
                 self.write("dependent associated protocol conformance ")?;
-                self.print_dependent_index(id.clone())?;
+                self.print_dependent_index(id)?;
                 self.print(id.child(0))?;
                 self.write(" to ")?;
                 self.print(id.child(1))
@@ -381,7 +370,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             }
             Kind::DependentAssociatedConformance => {
                 self.write("dependent associated conformance ")?;
-                self.children(id.clone(), "")
+                self.children(id, "")
             }
             Kind::InfixOperator | Kind::PrefixOperator | Kind::PostfixOperator => {
                 self.write_text(id)?;
@@ -393,17 +382,17 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             }
             Kind::Type | Kind::TypeMangling => {
                 let child = id.child(0);
-                self.print(child.clone())
+                self.print(child)
             }
             Kind::Class
             | Kind::Structure
             | Kind::Enum
             | Kind::Protocol
             | Kind::TypeAlias
-            | Kind::OtherNominal => self.print_nominal(id.clone()),
+            | Kind::OtherNominal => self.print_nominal(id),
             Kind::Extension => self.print_extension(id),
-            Kind::Tuple => self.print_tuple(id.clone()),
-            Kind::TupleElement => self.print_tuple_element(id.clone()),
+            Kind::Tuple => self.print_tuple(id),
+            Kind::TupleElement => self.print_tuple_element(id),
             Kind::TupleElementName => self.write_text(id),
             Kind::FunctionType
             | Kind::NoEscapeFunctionType
@@ -414,21 +403,21 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             | Kind::CalledOnceFunctionType
             | Kind::CalledAtMostOnceFunctionType
             | Kind::AutoClosureType
-            | Kind::EscapingAutoClosureType => self.print_function_type(id.clone()),
-            Kind::ArgumentTuple => self.print_argument_tuple(id.clone(), None),
+            | Kind::EscapingAutoClosureType => self.print_function_type(id),
+            Kind::ArgumentTuple => self.print_argument_tuple(id, None),
             Kind::ReturnType => {
                 let child = id.child(0);
-                self.print(child.clone())
+                self.print(child)
             }
-            Kind::Function => self.print_function(id.clone()),
-            Kind::Variable => self.print_variable(id.clone()),
-            Kind::Subscript => self.print_subscript(id.clone()),
+            Kind::Function => self.print_function(id),
+            Kind::Variable => self.print_variable(id),
+            Kind::Subscript => self.print_subscript(id),
             Kind::Initializer => {
                 self.write("variable initialization expression of ")?;
                 self.print(id.child(0))
             }
             Kind::Deinitializer => self.print_deinitializer(id),
-            Kind::Allocator | Kind::Constructor => self.print_constructor(id.clone(), kind),
+            Kind::Allocator | Kind::Constructor => self.print_constructor(id, kind),
             Kind::PropertyWrapperBackingInitializer => {
                 self.write("property wrapper backing initializer of ")?;
                 self.print(id.child(0))
@@ -444,18 +433,18 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             Kind::GenericTypeParamDecl => {
                 let context = id.child(0);
                 let name = id.child(1);
-                self.print(context.clone())?;
+                self.print(context)?;
                 self.write(".")?;
-                self.print(name.clone())
+                self.print(name)
             }
-            Kind::Macro => self.print_macro(id.clone()),
+            Kind::Macro => self.print_macro(id),
             Kind::ExplicitClosure | Kind::ImplicitClosure => self.print_closure(id, kind),
             Kind::DefaultArgumentInitializer => self.print_default_argument(id),
             Kind::Accessor => self.print_accessor(id),
             Kind::Static => {
                 self.write("static ")?;
                 let child = id.child(0);
-                self.print(child.clone())
+                self.print(child)
             }
             Kind::BoundGenericClass
             | Kind::BoundGenericStructure
@@ -463,60 +452,58 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             | Kind::BoundGenericProtocol
             | Kind::BoundGenericOtherNominal => self.print_bound_generic(id),
             Kind::BoundGenericFunction => self.print_bound_generic_function(id),
-            Kind::TypeList => self.children(id.clone(), ", "),
+            Kind::TypeList => self.children(id, ", "),
             Kind::DependentGenericParamType => self.print_generic_param(id),
             Kind::ConstrainedExistentialSelf => self.write("Self"),
             Kind::DependentMemberType => {
                 let base = id.child(0);
                 let name = id.child(1);
                 if base.is_some() {
-                    self.print(base.clone())?;
+                    self.print(base)?;
                     self.write(".")?;
                 }
-                self.print(name.clone())
+                self.print(name)
             }
             Kind::DependentGenericType => {
                 let signature = id.child(0);
                 let ty = id.child(1);
-                self.print(signature.clone())?;
-                if Self::need_space_before_type(ty.clone()) {
+                self.print(signature)?;
+                if Self::need_space_before_type(ty) {
                     self.write(" ")?;
                 }
-                self.print(ty.clone())
+                self.print(ty)
             }
-            Kind::DependentGenericSignature => self.print_generic_signature(id.clone()),
+            Kind::DependentGenericSignature => self.print_generic_signature(id),
             Kind::DependentGenericConformanceRequirement
             | Kind::DependentGenericSameTypeRequirement
             | Kind::DependentGenericBaseClassRequirement
             | Kind::DependentGenericLayoutRequirement
-            | Kind::DependentGenericInverseConformanceRequirement => {
-                self.print_requirement(id.clone())
-            }
+            | Kind::DependentGenericInverseConformanceRequirement => self.print_requirement(id),
             Kind::DependentGenericParamCount => Ok(()),
             Kind::Metatype => {
                 let child = id.child(0);
-                self.print_with_parens(child.clone())?;
+                self.print_with_parens(child)?;
                 self.write(Self::metatype_suffix(child))
             }
             Kind::ExistentialMetatype => {
                 self.print(id.child(0))?;
                 self.write(".Type")
             }
-            Kind::InOut => self.print_prefixed(id.clone(), "inout "),
-            Kind::Shared => self.print_prefixed(id.clone(), "__shared "),
-            Kind::Owned => self.print_prefixed(id.clone(), "__owned "),
-            Kind::Unowned => self.print_prefixed(id.clone(), "unowned "),
-            Kind::Unmanaged => self.print_prefixed(id.clone(), "unowned(unsafe) "),
-            Kind::Weak => self.print_prefixed(id.clone(), "weak "),
-            Kind::NoDerivative => self.print_prefixed(id.clone(), "@noDerivative "),
-            Kind::Sending => self.print_prefixed(id.clone(), "sending "),
-            Kind::Isolated => self.print_prefixed(id.clone(), "isolated "),
-            Kind::CompileTimeLiteral => self.print_prefixed(id.clone(), "_const "),
-            Kind::ConstValue => self.print_prefixed(id.clone(), "@const "),
+            Kind::InOut => self.print_prefixed(id, "inout "),
+            Kind::Shared => self.print_prefixed(id, "__shared "),
+            Kind::Owned => self.print_prefixed(id, "__owned "),
+            Kind::Unowned => self.print_prefixed(id, "unowned "),
+            Kind::Unmanaged => self.print_prefixed(id, "unowned(unsafe) "),
+            Kind::Weak => self.print_prefixed(id, "weak "),
+            Kind::NoDerivative => self.print_prefixed(id, "@noDerivative "),
+            Kind::Sending => self.print_prefixed(id, "sending "),
+            Kind::Isolated => self.print_prefixed(id, "isolated "),
+            Kind::CompileTimeLiteral => self.print_prefixed(id, "_const "),
+            Kind::ConstValue => self.print_prefixed(id, "@const "),
             Kind::ProtocolListWithAnyObject => {
                 let list = required(id.child(0))?;
                 if list.child_count() > 0 {
-                    self.children(list.clone(), " & ")?;
+                    self.children(list, " & ")?;
                     self.write(" & ")?;
                 }
                 self.write("Swift.AnyObject")
@@ -526,17 +513,17 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 if list.child_count() == 0 {
                     self.write("Any")
                 } else {
-                    self.children(list.clone(), " & ")
+                    self.children(list, " & ")
                 }
             }
-            Kind::ProtocolList => self.children(id.clone(), " & "),
+            Kind::ProtocolList => self.children(id, " & "),
             Kind::Suffix => {
                 self.write(" with unmangled suffix \"")?;
                 self.write_text(id)?;
                 self.write("\"")
             }
             Kind::BuiltinVector => self.print_builtin_vector(id),
-            Kind::ImplFunctionType => self.print_impl_function_type(id.clone()),
+            Kind::ImplFunctionType => self.print_impl_function_type(id),
             Kind::ImplParameter | Kind::ImplResult | Kind::ImplYield | Kind::ImplErrorResult => {
                 self.print_impl_entry(id)
             }
@@ -596,7 +583,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             Kind::ImplSendable => self.write("@Sendable"),
             Kind::ImplAsync => self.write("@async"),
             Kind::ImplSendingResult => self.write("sending"),
-            Kind::TopLevel => self.children(id.clone(), ""),
+            Kind::TopLevel => self.children(id, ""),
             Kind::Attribute => {
                 let text = match id.attribute_kind() {
                     AttributeKind::Objc => "@objc ",
@@ -608,12 +595,12 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 self.write(text)
             }
             Kind::GenericSpecialization => self.print_generic_specialization(id),
-            Kind::FunctionSignatureSpecialization => self.print_function_specialization(id.clone()),
-            Kind::FuncSpecParam => self.print_func_spec_param(id.clone()),
+            Kind::FunctionSignatureSpecialization => self.print_function_specialization(id),
+            Kind::FuncSpecParam => self.print_func_spec_param(id),
             Kind::FuncSpecKind | Kind::FuncSpecNumber => Ok(()),
             Kind::GenericSpecializationParam => {
                 let child = id.child(0);
-                self.print(child.clone())?;
+                self.print(child)?;
                 // A legacy specialization parameter carries the conformances
                 // it was bound with; the modern grammar does not.
                 for index in 1..id.child_count() {
@@ -657,13 +644,13 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 let signature = id.child(1);
                 let args = id.child(2);
                 if signature.is_some() {
-                    self.print(signature.clone())?;
+                    self.print(signature)?;
                     self.write(" ")?;
                 }
-                self.print(layout.clone())?;
+                self.print(layout)?;
                 if args.is_some() {
                     self.write(" <")?;
-                    self.children(args.clone(), ", ")?;
+                    self.children(args, ", ")?;
                     self.write(">")?;
                 }
                 Ok(())
@@ -676,7 +663,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                         self.write(",")?;
                     }
                     self.write(" ")?;
-                    self.print(child.clone())?;
+                    self.print(child)?;
                 }
                 self.write(" }")
             }
@@ -724,20 +711,20 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                     return self.print(id.child(0));
                 }
                 self.write("(")?;
-                self.children(id.clone(), ", ")?;
+                self.children(id, ", ")?;
                 self.write(")")
             }
             Kind::CoroutineContinuationPrototype => {
                 self.write("coroutine continuation prototype for ")?;
                 let ty = id.child(0);
-                self.print(ty.clone())
+                self.print(ty)
             }
             Kind::EnumCase => {
                 self.write("enum case for ")?;
                 self.print(id.child(0))
             }
             Kind::ValueWitness => {
-                self.write_text(id.clone())?;
+                self.write_text(id)?;
                 self.write(" value witness for ")?;
                 self.print(id.child(0))
             }
@@ -767,7 +754,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
     }
 
     fn print_builtin_vector(&mut self, id: NodeRef<'a>) -> fmt::Result {
-        self.write_text(id.clone())?;
+        self.write_text(id)?;
         self.write("x")?;
         let element = id.child(0);
         if element.is_none() {
@@ -793,7 +780,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
     fn print_prefixed(&mut self, id: NodeRef<'a>, prefix: &str) -> fmt::Result {
         let child = id.child(0);
         self.write(prefix)?;
-        self.print(child.clone())
+        self.print(child)
     }
 
     fn print_nominal(&mut self, id: NodeRef<'a>) -> fmt::Result {
@@ -802,16 +789,15 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             return Ok(());
         };
         let name_kind = name.kind();
-        let multi_word =
-            name_kind == Kind::LocalDeclName || Self::context_prints_type(context.clone());
+        let multi_word = name_kind == Kind::LocalDeclName || Self::context_prints_type(context);
         if context.is_some() && !multi_word {
-            self.print(context.clone())?;
+            self.print(context)?;
             self.write(".")?;
         }
-        self.print(name.clone())?;
+        self.print(name)?;
         if context.is_some() && multi_word {
             self.write(" in ")?;
-            self.print(context.clone())?;
+            self.print(context)?;
         }
         Ok(())
     }
@@ -822,7 +808,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
     /// not an existential.
     fn metatype_suffix(ty: Option<NodeRef<'a>>) -> &'static str {
         let mut node = ty;
-        while let Some(current) = node.clone().filter(|node| node.kind() == Kind::Type) {
+        while let Some(current) = node.filter(|node| node.kind() == Kind::Type) {
             node = current.child(0);
         }
         let existential = node.is_some_and(|node| {
@@ -919,36 +905,27 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         let module = id.child(0);
         let ty = id.child(1);
         self.write("(extension in ")?;
-        self.print(module.clone())?;
+        self.print(module)?;
         self.write("):")?;
-        self.print(ty.clone())?;
+        self.print(ty)?;
         let signature = id.child(2);
         if signature.is_some() {
-            self.print(signature.clone())?;
+            self.print(signature)?;
         }
         Ok(())
     }
 
     fn print_generic_signature(&mut self, id: NodeRef<'a>) -> fmt::Result {
-        let mut counts = Vec::new();
-        let mut requirements = Vec::new();
-        for child in id.children() {
-            match child.kind() {
-                Kind::DependentGenericParamCount => {
-                    let depth = u32::try_from(counts.len()).map_err(|_| fmt::Error)?;
-                    counts.push((depth, child.number_value()));
-                }
-                _ => requirements.push(child.clone()),
-            }
-        }
+        let is_count = |child: &NodeRef<'a>| child.kind() == Kind::DependentGenericParamCount;
         self.write("<")?;
         let mut first = true;
-        for (position, &(depth, count)) in counts.iter().enumerate() {
-            if position > 0 {
+        for (depth, count) in id.children().iter().filter(is_count).enumerate() {
+            if depth > 0 {
                 self.write("><")?;
                 first = true;
             }
-            for index in 0..count {
+            let depth = u32::try_from(depth).map_err(|_| fmt::Error)?;
+            for index in 0..count.number_value() {
                 if !first {
                     self.write(", ")?;
                 }
@@ -956,16 +933,11 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 generic_param_name(&mut self.out, depth, index)?;
             }
         }
-        if !requirements.is_empty() {
-            self.write(" where ")?;
-            let mut first = true;
-            for requirement in requirements {
-                if !first {
-                    self.write(", ")?;
-                }
-                first = false;
-                self.print_requirement(requirement)?;
-            }
+        let mut separator = " where ";
+        for requirement in id.children().iter().filter(|child| !is_count(child)) {
+            self.write(separator)?;
+            separator = ", ";
+            self.print_requirement(requirement)?;
         }
         self.write(">")
     }
@@ -974,11 +946,11 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         let kind = id.kind();
         let subject = id.child(0);
         let other = id.child(1);
-        self.print(subject.clone())?;
+        self.print(subject)?;
         match kind {
             Kind::DependentGenericSameTypeRequirement => {
                 self.write(" == ")?;
-                self.print(other.clone())
+                self.print(other)
             }
             Kind::DependentGenericInverseConformanceRequirement => {
                 let index = required(id.child(1))?;
@@ -1020,7 +992,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 if other.is_none() {
                     self.write("AnyObject")
                 } else {
-                    self.print(other.clone())
+                    self.print(other)
                 }
             }
         }
@@ -1032,7 +1004,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
 
     fn print_tuple(&mut self, id: NodeRef<'a>) -> fmt::Result {
         self.write("(")?;
-        self.children(id.clone(), ", ")?;
+        self.children(id, ", ")?;
         self.write(")")
     }
 
@@ -1043,7 +1015,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         }
         for child in id.children() {
             if !matches!(child.kind(), Kind::VariadicMarker | Kind::TupleElementName) {
-                self.print(child.clone())?;
+                self.print(child)?;
             }
         }
         if id
@@ -1061,11 +1033,11 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             match kind {
                 Kind::VariadicMarker => {}
                 Kind::TupleElementName => {
-                    self.print(child.clone())?;
+                    self.print(child)?;
                     self.write(": ")?;
                 }
                 _ => {
-                    self.print(child.clone())?;
+                    self.print(child)?;
                 }
             }
         }
@@ -1078,11 +1050,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
     }
 
     fn find_child(parent: NodeRef<'a>, kind: Kind) -> Option<NodeRef<'a>> {
-        parent
-            .children()
-            .iter()
-            .find(|child| child.kind() == kind)
-            .cloned()
+        parent.children().iter().find(|child| child.kind() == kind)
     }
 
     fn find_child_of(parent: NodeRef<'a>, kinds: &[Kind]) -> Option<NodeRef<'a>> {
@@ -1090,7 +1058,6 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             .children()
             .iter()
             .find(|child| kinds.contains(&child.kind()))
-            .cloned()
     }
 
     fn print_argument_tuple(
@@ -1099,28 +1066,20 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         labels: Option<NodeRef<'a>>,
     ) -> fmt::Result {
         let child = id.child(0);
-        let inner = match child.clone() {
+        let inner = match child {
             Some(inner) if inner.kind() == Kind::Type => inner.child(0),
             other => other,
         };
-        if inner
-            .as_ref()
-            .is_some_and(|inner| inner.kind() == Kind::Tuple)
-        {
+        if let Some(inner) = inner.filter(|inner| inner.kind() == Kind::Tuple) {
             self.write("(")?;
-            let has_labels = labels
-                .as_ref()
-                .is_some_and(|labels| labels.child_count() > 0);
-            let elements = inner
-                .map(|inner| inner.children().to_vec())
-                .unwrap_or_default();
-            for (index, element) in elements.into_iter().enumerate() {
+            let has_labels = labels.is_some_and(|labels| labels.child_count() > 0);
+            for (index, element) in inner.children().iter().enumerate() {
                 if index > 0 {
                     self.write(", ")?;
                 }
                 if has_labels {
-                    let label = labels.as_ref().and_then(|labels| labels.child(index));
-                    match label.as_ref().map(|label| label.kind()) {
+                    let label = labels.and_then(|labels| labels.child(index));
+                    match label.map(NodeRef::kind) {
                         Some(Kind::Identifier) => {
                             self.write_text(label)?;
                             self.write(": ")?;
@@ -1159,29 +1118,27 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             }
             _ => {}
         }
-        self.print_signature(id.clone(), None)
+        self.print_signature(id, None)
     }
 
     /// Print the signature part of a function type: parameters, effects, result.
     fn print_signature(&mut self, func: NodeRef<'a>, labels: Option<NodeRef<'a>>) -> fmt::Result {
         let isolated = Self::find_child_of(
-            func.clone(),
+            func,
             &[
                 Kind::IsolatedAnyFunctionType,
                 Kind::NonIsolatedCallerFunctionType,
                 Kind::GlobalActorFunctionType,
             ],
         );
-        let differentiable = Self::find_child(func.clone(), Kind::DifferentiableFunctionType);
-        let sendable = Self::find_child(func.clone(), Kind::ConcurrentFunctionType);
-        let sending_result = Self::find_child(func.clone(), Kind::SendingResultFunctionType);
-        let args = Self::find_child(func.clone(), Kind::ArgumentTuple);
-        let ret = Self::find_child(func.clone(), Kind::ReturnType);
-        let throws = Self::find_child_of(
-            func.clone(),
-            &[Kind::ThrowsAnnotation, Kind::TypedThrowsAnnotation],
-        );
-        let is_async = Self::find_child(func.clone(), Kind::AsyncAnnotation);
+        let differentiable = Self::find_child(func, Kind::DifferentiableFunctionType);
+        let sendable = Self::find_child(func, Kind::ConcurrentFunctionType);
+        let sending_result = Self::find_child(func, Kind::SendingResultFunctionType);
+        let args = Self::find_child(func, Kind::ArgumentTuple);
+        let ret = Self::find_child(func, Kind::ReturnType);
+        let throws =
+            Self::find_child_of(func, &[Kind::ThrowsAnnotation, Kind::TypedThrowsAnnotation]);
+        let is_async = Self::find_child(func, Kind::AsyncAnnotation);
 
         if let Some(node) = isolated {
             match node.kind() {
@@ -1190,7 +1147,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 Kind::GlobalActorFunctionType => {
                     let actor = node.child(0);
                     self.write("@")?;
-                    self.print(actor.clone())?;
+                    self.print(actor)?;
                     self.write(" ")?;
                 }
                 _ => {}
@@ -1221,7 +1178,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             if node.kind() == Kind::TypedThrowsAnnotation {
                 let ty = node.child(0);
                 self.write(" throws(")?;
-                self.print(ty.clone())?;
+                self.print(ty)?;
                 self.write(")")?;
             } else {
                 self.write(" throws")?;
@@ -1232,7 +1189,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             self.write("sending ")?;
         }
         match ret {
-            Some(ret) => self.print(ret.clone()),
+            Some(ret) => self.print(ret),
             None => self.write("()"),
         }
     }
@@ -1242,10 +1199,9 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             .children()
             .iter()
             .rev()
-            .find(|child| child.kind() == Kind::Type)?
-            .clone();
+            .find(|child| child.kind() == Kind::Type)?;
         let mut func = ty.child(0);
-        while let Some(node) = func.clone() {
+        while let Some(node) = func {
             if node.kind() == Kind::FunctionType {
                 return Some(node);
             }
@@ -1254,9 +1210,6 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             } else {
                 node.child(0)
             };
-            if next.as_ref().is_some_and(|next| Rc::ptr_eq(next, &node)) {
-                break;
-            }
             func = next;
         }
         None
@@ -1265,19 +1218,17 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
     fn print_function(&mut self, id: NodeRef<'a>) -> fmt::Result {
         let context = id.child(0);
         let name = id.child(1);
-        let local_name = name
-            .as_ref()
-            .is_some_and(|name| name.kind() == Kind::LocalDeclName);
-        let suffix = local_name || Self::is_multi_word_context(context.clone());
+        let local_name = name.is_some_and(|name| name.kind() == Kind::LocalDeclName);
+        let suffix = local_name || Self::is_multi_word_context(context);
         if context.is_some() && !suffix {
-            self.print(context.clone())?;
+            self.print(context)?;
             self.write(".")?;
         }
-        self.print(name.clone())?;
-        self.print_entity_signature(id.clone(), local_name)?;
+        self.print(name)?;
+        self.print_entity_signature(id, local_name)?;
         if context.is_some() && suffix {
             self.write(" in ")?;
-            self.print(context.clone())?;
+            self.print(context)?;
         }
         Ok(())
     }
@@ -1288,8 +1239,8 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
     /// a space when `spaced` (a local name) is set; a C or thin function
     /// pointer prints after a space; any other type prints as ` : <type>`.
     fn print_entity_signature(&mut self, id: NodeRef<'a>, spaced: bool) -> fmt::Result {
-        let labels = Self::find_child(id.clone(), Kind::LabelList);
-        if let Some(func) = Self::function_node(id.clone()) {
+        let labels = Self::find_child(id, Kind::LabelList);
+        if let Some(func) = Self::function_node(id) {
             if spaced {
                 self.write(" ")?;
             }
@@ -1302,9 +1253,8 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             .children()
             .iter()
             .rev()
-            .find(|child| child.kind() == Kind::Type)
-            .cloned();
-        let pointer = ty.as_ref().and_then(|ty| ty.child(0)).is_some_and(|inner| {
+            .find(|child| child.kind() == Kind::Type);
+        let pointer = ty.and_then(|ty| ty.child(0)).is_some_and(|inner| {
             matches!(
                 inner.kind(),
                 Kind::CFunctionPointer | Kind::ThinFunctionType
@@ -1322,10 +1272,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         for child in id.children() {
             if child.kind() == Kind::Type {
                 let inner = child.child(0);
-                if inner
-                    .as_ref()
-                    .is_some_and(|inner| inner.kind() == Kind::DependentGenericType)
-                {
+                if inner.is_some_and(|inner| inner.kind() == Kind::DependentGenericType) {
                     return inner.and_then(|inner| inner.child(0));
                 }
             }
@@ -1336,26 +1283,24 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
     fn print_variable(&mut self, id: NodeRef<'a>) -> fmt::Result {
         let context = id.child(0);
         let name = id.child(1);
-        let multi_word = name
-            .as_ref()
-            .is_some_and(|name| name.kind() == Kind::LocalDeclName)
-            || Self::is_multi_word_context(context.clone());
+        let multi_word = name.is_some_and(|name| name.kind() == Kind::LocalDeclName)
+            || Self::is_multi_word_context(context);
         if context.is_some() && !multi_word {
-            self.print(context.clone())?;
+            self.print(context)?;
             self.write(".")?;
         }
-        self.print(name.clone())?;
+        self.print(name)?;
         if let Some(code) = id.accessor_code() {
             self.write(accessor_name(code))?;
         }
         let ty = id.child(2);
         if ty.is_some() {
             self.write(" : ")?;
-            self.print(ty.clone())?;
+            self.print(ty)?;
         }
         if context.is_some() && multi_word {
             self.write(" in ")?;
-            self.print(context.clone())?;
+            self.print(context)?;
         }
         Ok(())
     }
@@ -1363,7 +1308,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
     fn print_subscript(&mut self, id: NodeRef<'a>) -> fmt::Result {
         let context = id.child(0);
         if context.is_some() {
-            self.print(context.clone())?;
+            self.print(context)?;
             self.write(".")?;
         }
         self.write("subscript")?;
@@ -1371,17 +1316,16 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         if let Some(code) = code {
             self.write(accessor_name(code))?;
         }
-        let labels = Self::find_child(id.clone(), Kind::LabelList);
+        let labels = Self::find_child(id, Kind::LabelList);
         let Some(ty) = id
             .children()
             .iter()
             .rev()
             .find(|child| child.kind() == Kind::Type)
-            .cloned()
         else {
             return Ok(());
         };
-        let mut outer = ty.clone();
+        let mut outer = ty;
         if outer.kind() == Kind::Type
             && let Some(child) = outer.child(0)
         {
@@ -1404,21 +1348,21 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 self.write(" : ")?;
             }
             if signature.is_some() {
-                self.print(signature.clone())?;
+                self.print(signature)?;
             }
-            self.print_signature(inner.clone(), labels)?;
+            self.print_signature(inner, labels)?;
             Ok(())
         } else {
             self.write(" : ")?;
-            self.print(ty.clone())
+            self.print(ty)
         }
     }
 
     fn print_deinitializer(&mut self, id: NodeRef<'a>) -> fmt::Result {
         let context = id.child(0);
-        self.print(context.clone())?;
+        self.print(context)?;
         let is_class = matches!(
-            context.as_ref().map(|context| context.kind()),
+            context.map(NodeRef::kind),
             Some(Kind::Class | Kind::BoundGenericClass)
         );
         match (id.deinitializer_kind(), is_class) {
@@ -1432,18 +1376,18 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
 
     fn print_constructor(&mut self, id: NodeRef<'a>, kind: Kind) -> fmt::Result {
         let context = id.child(0);
-        let private = Self::find_child(id.clone(), Kind::PrivateDeclName);
-        let suffix = Self::is_multi_word_context(context.clone());
+        let private = Self::find_child(id, Kind::PrivateDeclName);
+        let suffix = Self::is_multi_word_context(context);
         if !suffix {
-            self.print(context.clone())?;
+            self.print(context)?;
             self.write(".")?;
         }
         if private.is_some() {
-            self.print(private.clone())?;
+            self.print(private)?;
             self.write(".")?;
         }
         let is_class = matches!(
-            context.as_ref().map(|context| context.kind()),
+            context.map(NodeRef::kind),
             Some(Kind::Class | Kind::BoundGenericClass)
         );
         if kind == Kind::Allocator && is_class {
@@ -1451,10 +1395,10 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         } else {
             self.write("init")?;
         }
-        self.print_entity_signature(id.clone(), false)?;
+        self.print_entity_signature(id, false)?;
         if suffix {
             self.write(" in ")?;
-            self.print(context.clone())?;
+            self.print(context)?;
         }
         Ok(())
     }
@@ -1463,21 +1407,20 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         let context = id.child(0);
         let name = id.child(1);
         let labels = id.child(2);
-        self.print(context.clone())?;
+        self.print(context)?;
         self.write(".")?;
-        self.print(name.clone())?;
-        if let Some(func) = Self::function_node(id.clone()) {
-            return self.print_signature(func.clone(), labels);
+        self.print(name)?;
+        if let Some(func) = Self::function_node(id) {
+            return self.print_signature(func, labels);
         }
         let ty = id
             .children()
             .iter()
             .rev()
-            .find(|child| child.kind() == Kind::Type)
-            .cloned();
+            .find(|child| child.kind() == Kind::Type);
         if ty.is_some() {
             self.write(" : ")?;
-            self.print(ty.clone())?;
+            self.print(ty)?;
         }
         Ok(())
     }
@@ -1495,16 +1438,16 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         if ty.is_some() {
             // A closure's type prints in function style only when it is a
             // function type; other types use the entity colon form.
-            if Self::is_function_style(ty.clone()) {
+            if Self::is_function_style(ty) {
                 self.write(" ")?;
             } else {
                 self.write(" : ")?;
             }
-            self.print(ty.clone())?;
+            self.print(ty)?;
         }
         self.write(" in ")?;
         if context.is_some() {
-            self.print(context.clone())?;
+            self.print(context)?;
         }
         Ok(())
     }
@@ -1549,7 +1492,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         self.write("default argument ")?;
         write_number(&mut self.out, index)?;
         self.write(" of ")?;
-        self.print(context.clone())
+        self.print(context)
     }
 
     fn print_accessor(&mut self, id: NodeRef<'a>) -> fmt::Result {
@@ -1558,7 +1501,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         if let Some(code) = code {
             self.write(accessor_name(code))?;
         }
-        self.print(inner.clone())
+        self.print(inner)
     }
 
     fn print_bound_generic_function(&mut self, id: NodeRef<'a>) -> fmt::Result {
@@ -1568,15 +1511,15 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             Kind::Constructor | Kind::Allocator => {
                 let context = nominal.child(0);
                 let labels = nominal.child(1);
-                let private = Self::find_child(nominal.clone(), Kind::PrivateDeclName);
-                self.print(context.clone())?;
+                let private = Self::find_child(nominal, Kind::PrivateDeclName);
+                self.print(context)?;
                 self.write(".")?;
                 if private.is_some() {
-                    self.print(private.clone())?;
+                    self.print(private)?;
                     self.write(".")?;
                 }
                 let is_class = matches!(
-                    context.as_ref().map(|context| context.kind()),
+                    context.map(NodeRef::kind),
                     Some(Kind::Class | Kind::BoundGenericClass)
                 );
                 if nominal.kind() == Kind::Allocator {
@@ -1587,10 +1530,10 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                     }
                 }
                 self.write("<")?;
-                self.children(args.clone(), ", ")?;
+                self.children(args, ", ")?;
                 self.write(">")?;
-                match Self::function_node(nominal.clone()) {
-                    Some(func) => self.print_signature(func.clone(), labels),
+                match Self::function_node(nominal) {
+                    Some(func) => self.print_signature(func, labels),
                     None => self.write("() -> ()"),
                 }
             }
@@ -1598,16 +1541,16 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 let context = nominal.child(0);
                 let name = nominal.child(1);
                 if context.is_some() {
-                    self.print(context.clone())?;
+                    self.print(context)?;
                     self.write(".")?;
                 }
-                self.print(name.clone())?;
+                self.print(name)?;
                 self.write("<")?;
-                self.children(args.clone(), ", ")?;
+                self.children(args, ", ")?;
                 self.write(">")?;
-                let labels = Self::find_child(nominal.clone(), Kind::LabelList);
-                Self::function_node(nominal.clone())
-                    .map_or(Ok(()), |func| self.print_signature(func.clone(), labels))
+                let labels = Self::find_child(nominal, Kind::LabelList);
+                Self::function_node(nominal)
+                    .map_or(Ok(()), |func| self.print_signature(func, labels))
             }
         }
     }
@@ -1616,45 +1559,45 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         let nominal = required(id.child(0))?;
         let args = required(id.child(1))?;
         if args.child_count() == 0 {
-            return self.print(nominal.clone());
+            return self.print(nominal);
         }
         if id.kind() == Kind::BoundGenericProtocol {
-            self.children(args.clone(), ", ")?;
+            self.children(args, ", ")?;
             self.write(" as ")?;
-            return self.print(nominal.clone());
+            return self.print(nominal);
         }
-        if Self::is_sugar(nominal.clone(), "Optional") && args.child_count() == 1 {
+        if Self::is_sugar(nominal, "Optional") && args.child_count() == 1 {
             let arg = args.child(0);
             self.print_with_parens(arg)?;
             return self.write("?");
         }
-        if Self::is_sugar(nominal.clone(), "Array") && args.child_count() == 1 {
+        if Self::is_sugar(nominal, "Array") && args.child_count() == 1 {
             let arg = args.child(0);
             self.write("[")?;
-            self.print(arg.clone())?;
+            self.print(arg)?;
             return self.write("]");
         }
-        if Self::is_sugar(nominal.clone(), "Dictionary") && args.child_count() == 2 {
+        if Self::is_sugar(nominal, "Dictionary") && args.child_count() == 2 {
             let key = args.child(0);
             let value = args.child(1);
             self.write("[")?;
-            self.print(key.clone())?;
+            self.print(key)?;
             self.write(" : ")?;
-            self.print(value.clone())?;
+            self.print(value)?;
             return self.write("]");
         }
-        self.print(nominal.clone())?;
+        self.print(nominal)?;
         self.write("<")?;
-        self.children(args.clone(), ", ")?;
+        self.children(args, ", ")?;
         self.write(">")
     }
 
     fn print_with_parens(&mut self, id: Option<NodeRef<'a>>) -> fmt::Result {
-        if Self::is_simple_type(id.clone()) {
-            return self.print(id.clone());
+        if Self::is_simple_type(id) {
+            return self.print(id);
         }
         self.write("(")?;
-        self.print(id.clone())?;
+        self.print(id)?;
         self.write(")")
     }
 
@@ -1670,7 +1613,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         }
         // A protocol list is simple with at most one protocol; with
         // `AnyObject`, only when it has none.
-        let protocols = |list: Option<NodeRef<'a>>| list.map_or(0, |list| list.child_count());
+        let protocols = |list: Option<NodeRef<'a>>| list.map_or(0, NodeRef::child_count);
         match node.kind() {
             Kind::ProtocolListType => return protocols(node.child(0)) <= 1,
             Kind::ProtocolListWithAnyObject => return protocols(node.child(0)) == 0,
@@ -1725,7 +1668,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                     self.write(", ")?;
                 }
                 first = false;
-                self.print(child.clone())?;
+                self.print(child)?;
                 continue;
             }
             if child.kind() != Kind::FuncSpecParam {
@@ -1743,7 +1686,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                     write_number(&mut self.out, argument)?;
                     self.write("] = ")?;
                 }
-                self.print_func_spec_param(child.clone())?;
+                self.print_func_spec_param(child)?;
             }
             // An empty parameter still occupies its argument slot.
             argument = argument.saturating_add(1);
@@ -1756,10 +1699,10 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         reason = "one match arm per node kind the printer renders"
     )]
     fn print_func_spec_param(&mut self, id: NodeRef<'a>) -> fmt::Result {
-        let children = id.children().to_vec();
+        let children = id.children();
         let mut index = 0_usize;
         while index < children.len() {
-            let child = children[index].clone();
+            let child = required(children.get(index))?;
             if child.kind() != Kind::FuncSpecKind {
                 index += 1;
                 continue;
@@ -1778,20 +1721,20 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             }
             self.write("[")?;
             self.write(func_spec_kind_text(raw))?;
-            let next = children.get(index + 1).cloned();
+            let next = children.get(index + 1);
             let mut close = true;
             match raw {
                 0 | 1 | 2 | 3 | 10 => {
-                    if let Some(next) = &next {
+                    if let Some(next) = next {
                         self.write(" : ")?;
-                        self.print(next.clone())?;
+                        self.print(next)?;
                     }
                     index += if next.is_some() { 2 } else { 1 };
                 }
                 4 => {
-                    if let Some(next) = &next {
+                    if let Some(next) = next {
                         self.write(" : ")?;
-                        self.write_text(next.clone())?;
+                        self.write_text(next)?;
                         if let Some(string) = children.get(index + 2) {
                             self.write("'")?;
                             let text = string.text().unwrap_or("");
@@ -1802,9 +1745,9 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                     index = children.len();
                 }
                 5 | 12 => {
-                    if let Some(next) = &next {
+                    if let Some(next) = next {
                         self.write(" : ")?;
-                        self.print(next.clone())?;
+                        self.print(next)?;
                     }
                     self.write(", Argument Types : [")?;
                     let mut position = index + 1;
@@ -1817,7 +1760,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                             self.write(", ")?;
                         }
                         first = false;
-                        self.print(ty.clone())?;
+                        self.print(ty)?;
                         position += 1;
                     }
                     self.write("]")?;
@@ -1834,7 +1777,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                         let Some(node) = children.get(position) else {
                             break;
                         };
-                        self.print(node.clone())?;
+                        self.print(node)?;
                         position += 1;
                     }
                     index = position;
@@ -1849,11 +1792,11 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                         let Some(node) = children.get(position) else {
                             break;
                         };
-                        self.print(node.clone())?;
+                        self.print(node)?;
                         self.write(" : ")?;
                         position += 1;
                         if let Some(node) = children.get(position) {
-                            self.print(node.clone())?;
+                            self.print(node)?;
                             position += 1;
                         }
                     }
@@ -1863,11 +1806,11 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 }
                 11 => {
                     self.write(" ")?;
-                    if let Some(next) = &next {
+                    if let Some(next) = next {
                         if next.kind() == Kind::FuncSpecNumber {
                             write_number(&mut self.out, next.number_value())?;
                         } else {
-                            self.print(next.clone())?;
+                            self.print(next)?;
                         }
                     }
                     index += if next.is_some() { 2 } else { 1 };
@@ -1929,21 +1872,19 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 self.write(", ")?;
             }
             first = false;
-            self.print(child.clone())?;
+            self.print(child)?;
         }
         self.write("> of ")
     }
 
     fn print_impl_function_type(&mut self, id: NodeRef<'a>) -> fmt::Result {
-        let children = id.children().to_vec();
+        let children = id.children();
         let pattern_subs = children
             .iter()
-            .find(|child| child.kind() == Kind::ImplPatternSubstitutions)
-            .cloned();
+            .find(|child| child.kind() == Kind::ImplPatternSubstitutions);
         let invocation_subs = children
             .iter()
-            .find(|child| child.kind() == Kind::ImplInvocationSubstitutions)
-            .cloned();
+            .find(|child| child.kind() == Kind::ImplInvocationSubstitutions);
         let mut first_attr = true;
         let mut sending_result = false;
         let mut index = 0_usize;
@@ -1972,13 +1913,13 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 self.write(" ")?;
             }
             first_attr = false;
-            self.print(child.clone())?;
+            self.print(child)?;
             index += 1;
         }
         if !first_attr {
             self.write(" ")?;
         }
-        if let Some(pattern_subs) = &pattern_subs {
+        if let Some(pattern_subs) = pattern_subs {
             self.write("@substituted ")?;
             self.print(pattern_subs.child(0))?;
             self.write(" ")?;
@@ -1991,7 +1932,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                     self.write(", ")?;
                 }
                 first = false;
-                self.print(child.clone())?;
+                self.print(child)?;
             }
             index += 1;
         }
@@ -2001,7 +1942,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         }
         self.write("(")?;
         let mut first = true;
-        for child in &children {
+        for child in children {
             if matches!(
                 child.kind(),
                 Kind::ImplResult | Kind::ImplYield | Kind::ImplErrorResult
@@ -2010,15 +1951,15 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                     self.write(", ")?;
                 }
                 first = false;
-                self.print(child.clone())?;
+                self.print(child)?;
             }
         }
         self.write(")")?;
-        if let Some(pattern_subs) = &pattern_subs {
+        if let Some(pattern_subs) = pattern_subs {
             self.write(" for <")?;
             self.children(pattern_subs.child(1), "")?;
             self.write(">")?;
-        } else if let Some(invocation_subs) = &invocation_subs {
+        } else if let Some(invocation_subs) = invocation_subs {
             self.write(" for <")?;
             self.print(invocation_subs.child(0))?;
             self.write(">")?;
@@ -2033,16 +1974,14 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             self.write("@yields ")?;
         }
         let convention = id.child(0);
-        self.print(convention.clone())?;
+        self.print(convention)?;
         self.write(" ")?;
         for child in id.children() {
-            let is_convention = convention
-                .as_ref()
-                .is_some_and(|convention| Rc::ptr_eq(convention, child));
+            let is_convention = convention == Some(child);
             if !is_convention
                 && !matches!(child.kind(), Kind::ImplIsolated | Kind::ImplImplicitLeading)
             {
-                self.print(child.clone())?;
+                self.print(child)?;
             }
         }
         Ok(())
@@ -2088,7 +2027,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             if child.kind() == Kind::IsSerialized {
                 self.write(", ")?;
             }
-            self.print(child.clone())?;
+            self.print(child)?;
         }
         Ok(())
     }
@@ -2103,7 +2042,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
     }
 
     fn print_auto_diff_function(&mut self, id: NodeRef<'a>, kind: Kind) -> fmt::Result {
-        let children = id.children().to_vec();
+        let children = id.children();
         let Some(prefix_end) = children
             .iter()
             .position(|child| child.kind() == Kind::AutoDiffFunctionKind)
@@ -2113,20 +2052,20 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         if kind == Kind::AutoDiffDerivativeVTableThunk {
             self.write("vtable thunk for ")?;
         }
-        self.print(children[prefix_end].clone())?;
+        self.print(required(children.get(prefix_end))?)?;
         self.write(" of ")?;
         let mut signature = None;
         for (index, child) in children.iter().take(prefix_end).enumerate() {
             if index + 1 == prefix_end && child.kind() == Kind::DependentGenericSignature {
-                signature = Some(child.clone());
+                signature = Some(child);
                 break;
             }
-            self.print(child.clone())?;
+            self.print(child)?;
         }
         self.write(" with respect to parameters ")?;
-        self.print(children.get(prefix_end + 1).cloned())?;
+        self.print(children.get(prefix_end + 1))?;
         self.write(" and results ")?;
-        self.print(children.get(prefix_end + 2).cloned())?;
+        self.print(children.get(prefix_end + 2))?;
         if signature.is_some() {
             self.write(" with ")?;
             self.print(signature)?;
@@ -2337,41 +2276,41 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             Global::EnumTagIndex => self.with_child("resilient enum tag index for ", child),
             Global::LazyProtocolWitnessTableCache => {
                 self.write("lazy protocol witness table cache variable for type ")?;
-                self.print(child.clone())?;
+                self.print(child)?;
                 self.write(" and conformance ")?;
                 let conformance = id.child(1);
-                self.print(conformance.clone())
+                self.print(conformance)
             }
             Global::LazyProtocolWitnessTableAccessor => {
                 self.write("lazy protocol witness table accessor for type ")?;
-                self.print(child.clone())?;
+                self.print(child)?;
                 self.write(" and conformance ")?;
                 let conformance = id.child(1);
-                self.print(conformance.clone())
+                self.print(conformance)
             }
             Global::AssociatedTypeMetadataAccessor => {
                 let name = id.child(1);
                 self.write("associated type metadata accessor for ")?;
-                self.print(name.clone())?;
+                self.print(name)?;
                 self.write(" in ")?;
-                self.print(child.clone())
+                self.print(child)
             }
             Global::AssociatedTypeWitnessTableAccessor => {
                 let associated = id.child(1);
                 let protocol = id.child(2);
                 self.write("associated type witness table accessor for ")?;
-                self.print(associated.clone())?;
+                self.print(associated)?;
                 self.write(" : ")?;
-                self.print(protocol.clone())?;
+                self.print(protocol)?;
                 self.write(" in ")?;
-                self.print(child.clone())
+                self.print(child)
             }
             Global::BaseProtocolWitnessTableAccessor => {
                 let protocol = id.child(1);
                 self.write("base witness table accessor for ")?;
-                self.print(protocol.clone())?;
+                self.print(protocol)?;
                 self.write(" in ")?;
-                self.print(child.clone())
+                self.print(child)
             }
             Global::OutlinedCopy => self.with_child("outlined copy of ", child),
             Global::OutlinedConsume => self.with_child("outlined consume of ", child),
@@ -2395,25 +2334,25 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 self.write("outlined bridged method (")?;
                 self.write_text(id)?;
                 self.write(") of ")?;
-                self.print(child.clone())
+                self.print(child)
             }
             Global::OutlinedVariable => {
                 self.write("outlined variable #")?;
                 write_number(&mut self.out, index)?;
                 self.write(" of ")?;
-                self.print(child.clone())
+                self.print(child)
             }
             Global::OutlinedReadOnlyObject => {
                 self.write("outlined read-only object #")?;
                 write_number(&mut self.out, index)?;
                 self.write(" of ")?;
-                self.print(child.clone())
+                self.print(child)
             }
             Global::PartialApplyForwarder => {
                 self.write("partial apply forwarder")?;
                 if id.child_count() > 0 {
                     self.write(" for ")?;
-                    self.children(id.clone(), "")?;
+                    self.children(id, "")?;
                 }
                 Ok(())
             }
@@ -2421,7 +2360,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 self.write("partial apply ObjC forwarder")?;
                 if id.child_count() > 0 {
                     self.write(" for ")?;
-                    self.children(id.clone(), "")?;
+                    self.children(id, "")?;
                 }
                 Ok(())
             }
@@ -2433,7 +2372,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 let count = id.child_count();
                 let index = if count == 3 {
                     let signature = id.child(0);
-                    self.print(signature.clone())?;
+                    self.print(signature)?;
                     self.write(" ")?;
                     1
                 } else {
@@ -2533,7 +2472,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                     self.write("await")?;
                 }
                 self.write(" resume partial function for ")?;
-                self.print(child.clone())
+                self.print(child)
             }
             // The context is not printed: Swift names only the variables.
             Global::GlobalVariableOnceFunction => {

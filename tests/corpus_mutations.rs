@@ -68,7 +68,10 @@ fn exercise(demangler: &Demangler, symbol: &str, scheme: Scheme, out: &mut Strin
         );
     }
     // Memory reused from earlier symbols, failed ones included, changes nothing.
-    if matches!(scheme.language(), Language::Cpp | Language::Rust) {
+    if matches!(
+        scheme.language(),
+        Language::Cpp | Language::Rust | Language::Swift
+    ) {
         match (warm, Demangler::new().demangle_with_scheme(scheme, symbol)) {
             (Ok(_), Ok(fresh)) => assert_eq!(*out, fresh.to_string(), "{symbol:?}"),
             (Err(warm), Err(fresh)) => assert_eq!(warm, fresh, "{symbol:?}"),

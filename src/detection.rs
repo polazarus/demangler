@@ -138,7 +138,7 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
     }
 
     #[cfg(feature = "swift")]
-    if let Some((scheme, parsed)) = swift_scheme_bytes(parse_symbol, budget) {
+    if let Some((scheme, parsed)) = swift_scheme_bytes(parse_symbol, budget, pools) {
         let detection = plain(scheme, name, parse_symbol);
         return match parsed {
             Some(parsed) => with_parsed(detection, parsed),
@@ -302,13 +302,17 @@ fn with_parsed<'a>(mut detection: Detection<'a>, parsed: Parsed<'a>) -> Detectio
 }
 
 #[cfg(feature = "swift")]
-fn swift_scheme_bytes(name: &[u8], budget: Budget) -> Option<(Scheme, Option<Parsed<'_>>)> {
+fn swift_scheme_bytes<'a>(
+    name: &'a [u8],
+    budget: Budget,
+    pools: &Pools,
+) -> Option<(Scheme, Option<Parsed<'a>>)> {
     let prefix = crate::swift::prefix_len_bytes(name)?;
     if prefix == 2 && name.starts_with(b"_T") {
         if let Some(ast) = probe(
             budget.effective(Scheme::SwiftLegacy),
             crate::swift::DEFAULT_BUDGET,
-            |limits| crate::swift::parse_legacy_if_with(name, limits),
+            |limits| crate::swift::parse_legacy_if_with(name, limits, Some(pools.swift.get())),
         ) {
             return Some((Scheme::SwiftLegacy, Some(Parsed::Swift(ast))));
         }

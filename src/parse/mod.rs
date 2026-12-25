@@ -47,9 +47,6 @@
     allow(dead_code)
 )]
 
-// The child list is for the backend whose graphs are reference-counted.
-#[cfg(feature = "swift")]
-mod children;
 mod combinator;
 mod cursor;
 mod error;
@@ -71,9 +68,6 @@ mod span;
     feature = "kotlin-native"
 ))]
 mod text;
-
-#[cfg(feature = "swift")]
-pub use children::Children;
 
 // Backends are feature-gated, so any given feature subset leaves some of these
 // re-exports unused; the core-only build is covered by the module attribute.

@@ -126,11 +126,12 @@ The byte twins are `demangle_bytes_with_language` and
 
 ## Reuse
 
-Keep one `Demangler` for many symbols. It reuses the memory of dropped C++ and
-Rust results, so once warm it demangles their symbols without allocating; only
-some Itanium templates still allocate, to check that they print. Results do not
-borrow it: they may be kept, dropped in any order, or outlive it. It is
-neither `Copy` nor `Send` nor `Sync`, so give each thread its own.
+Keep one `Demangler` for many symbols. It reuses the memory of dropped C++,
+Rust and Swift results, so once warm it demangles their symbols without
+allocating, with three exceptions: some Itanium templates, to check that they
+print; function names inside legacy Swift specializations; and Swift text that
+needs escapes. Results do not borrow it: they may be kept, dropped in any order,
+or outlive it. It is neither `Copy` nor `Send` nor `Sync`, so give each thread its own.
 
 ## Selection
 

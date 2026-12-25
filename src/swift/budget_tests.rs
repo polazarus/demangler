@@ -118,11 +118,11 @@ fn expansion_gates_accept_the_estimate_and_reject_one_unit_below() {
     ] {
         let ast = parse_with(symbol.as_bytes(), Budget::new(), scheme)
             .unwrap_or_else(|error| panic!("{symbol}: {error:?}"));
-        let root = ast.root();
-        assert_expansion_boundary(symbol, scheme, "visits", root.print_visits(), |value| {
+        let envelope = ast.envelope;
+        assert_expansion_boundary(symbol, scheme, "visits", envelope.visits, |value| {
             Budget::new().with_expansion_visits(value)
         });
-        assert_expansion_boundary(symbol, scheme, "bytes", root.print_bytes(), |value| {
+        assert_expansion_boundary(symbol, scheme, "bytes", envelope.bytes, |value| {
             Budget::new().with_expansion_bytes(value)
         });
     }

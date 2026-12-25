@@ -15,6 +15,36 @@ use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
 use core::fmt::Debug;
 
+#[cfg(any(
+    feature = "cpp-itanium",
+    feature = "cpp-msvc",
+    feature = "cpp-gnu-v2",
+    feature = "swift"
+))]
+mod list;
+#[cfg(any(
+    feature = "cpp-itanium",
+    feature = "cpp-msvc",
+    feature = "cpp-gnu-v2",
+    feature = "swift"
+))]
+mod text;
+
+#[cfg(any(
+    feature = "cpp-itanium",
+    feature = "cpp-msvc",
+    feature = "cpp-gnu-v2",
+    feature = "swift"
+))]
+pub use list::{Links, List};
+#[cfg(any(
+    feature = "cpp-itanium",
+    feature = "cpp-msvc",
+    feature = "cpp-gnu-v2",
+    feature = "swift"
+))]
+pub use text::Source;
+
 /// Arenas a [`Pool`] keeps. A caller seldom has more results alive at once, and
 /// one that kept thousands must not leave all their memory behind.
 pub const MAX_POOLED: usize = 4;
@@ -110,7 +140,12 @@ impl Range {
         }
     }
 
-    #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+    #[cfg(any(
+        feature = "cpp-itanium",
+        feature = "cpp-msvc",
+        feature = "cpp-gnu-v2",
+        feature = "swift"
+    ))]
     pub(crate) const fn len(self) -> usize {
         self.len as usize
     }

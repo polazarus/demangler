@@ -2,7 +2,8 @@ use alloc::format;
 use alloc::string::String;
 
 use super::Printer;
-use crate::swift::node::{Context, Global, GlobalOperand, Kind, MAX_NODES};
+use crate::swift::graph::Context;
+use crate::swift::node::{Global, GlobalOperand, Kind, MAX_NODES};
 
 /// Print `node` and return the printer counters.
 fn stats_for(out: &mut String, node: crate::swift::node::NodeRef<'_>) -> (usize, u16, usize) {
@@ -13,14 +14,15 @@ fn stats_for(out: &mut String, node: crate::swift::node::NodeRef<'_>) -> (usize,
 }
 
 fn render_global(code: Global) -> String {
-    let mut context = Context::new(MAX_NODES);
-    let child = context.builder_text(Kind::Identifier, "Foo").build();
+    let mut context = Context::new(b"", MAX_NODES, None);
+    let child = context.builder_text(Kind::Identifier, "Foo");
+    let child = context.build(child);
     let mut global = context.builder_global(code, GlobalOperand::None);
-    global.push(child);
-    let node = global.build();
+    context.push(&mut global, child);
+    let node = context.build(global);
 
     let mut out = String::new();
-    Printer::new(&mut out).print(node).unwrap();
+    Printer::new(&mut out).print(context.node(node)).unwrap();
     out
 }
 
@@ -100,19 +102,20 @@ fn global_symbol_families_render() {
 fn shared_graph_prints_completely() {
     // Nineteen doublings expand to 2^20 - 1 visits, far past the old visit
     // cap. The printer has no visit limit, so the whole graph prints.
-    let mut context = Context::new(MAX_NODES);
-    let mut current = context.builder_text(Kind::Identifier, "a").build();
+    let mut context = Context::new(b"", MAX_NODES, None);
+    let leaf = context.builder_text(Kind::Identifier, "a");
+    let mut current = context.build(leaf);
     for _ in 0..19 {
         let mut node = context.builder(Kind::Tuple);
-        node.push(current.clone());
-        node.push(current.clone());
-        current = node.build();
+        context.push(&mut node, current);
+        context.push(&mut node, current);
+        current = context.build(node);
     }
-    let visits = current.print_visits();
 
     let mut out = String::new();
-    let (printed, _, bytes) = stats_for(&mut out, current);
-    assert_eq!(printed, visits, "every expanded visit must print");
+    let (printed, _, bytes) = stats_for(&mut out, context.node(current));
+    let (_, envelope) = context.finish(current);
+    assert_eq!(printed, envelope.visits, "every expanded visit must print");
     assert_eq!(out.len(), bytes);
     assert!(out.len() > 1 << 20, "{} bytes rendered", out.len());
 }
@@ -127,11 +130,12 @@ impl core::fmt::Write for FailingSink {
 
 #[test]
 fn failing_sink_returns_error() {
-    let mut context = Context::new(MAX_NODES);
-    let node = context.builder_text(Kind::Identifier, "main").build();
+    let mut context = Context::new(b"", MAX_NODES, None);
+    let node = context.builder_text(Kind::Identifier, "main");
+    let node = context.build(node);
 
     let mut sink = FailingSink;
-    assert!(Printer::new(&mut sink).print(node).is_err());
+    assert!(Printer::new(&mut sink).print(context.node(node)).is_err());
 }
 
 #[test]
@@ -139,11 +143,14 @@ fn long_text_prints_completely() {
     // One byte past the old output cap: the printer has no output limit, so
     // the text is written in full instead of being truncated or refused.
     let text = "a".repeat((1 << 20) + 1);
-    let mut context = Context::new(MAX_NODES);
-    let node = context.builder_owned(Kind::Identifier, &text).build();
+    let mut context = Context::new(b"", MAX_NODES, None);
+    let node = context.builder_text(Kind::Identifier, &text);
+    let node = context.build(node);
 
     let mut out = String::new();
-    Printer::new(&mut out).print(node).expect("no output cap");
+    Printer::new(&mut out)
+        .print(context.node(node))
+        .expect("no output cap");
     assert_eq!(out.len(), text.len());
 }
 

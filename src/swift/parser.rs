@@ -6,16 +6,18 @@
 //! owns the work and depth budgets; identifier text borrows the input bytes or
 //! is stored as escaped `Cow` text.
 
-use alloc::{borrow::Cow, vec::Vec};
+use alloc::rc::Rc;
 
 use crate::BudgetKind;
+use crate::arena::NodeId;
 use crate::parse::Parser as _;
 use crate::parse::{Cursor, Escape, decimal_length};
 use crate::swift::ParseLimits;
+use crate::swift::graph::{Builder, Context, List, Param, Pool};
 use crate::swift::node::{
-    Accessor, AttributeKind, AutoDiffCode, Builder, Context, DeinitializerKind,
-    GenericSpecializationKind, Global, GlobalOperand, KeyPathKind, Kind, LayoutCode, MacroRole,
-    NodeData, NodeRef, ResumeStyle, accessor_code,
+    Accessor, AttributeKind, AutoDiffCode, DeinitializerKind, GenericSpecializationKind, Global,
+    GlobalOperand, KeyPathKind, Kind, LayoutCode, MacroRole, NodeData, NodeRef, ResumeStyle,
+    accessor_code,
 };
 use crate::swift::text;
 
@@ -45,23 +47,13 @@ enum ReqType {
     Substitution,
 }
 
-/// One function-signature specialization parameter under construction.
-///
-/// The parameter's payloads are popped from the operand stack only after every
-/// parameter has been read, so the node is built once, in `func_spec_attach`.
-struct ParamBuilder<'a> {
-    is_return: bool,
-    children: Vec<NodeRef<'a>>,
-}
-
 /// Result alias for the parser.
-pub type PResult<'a, T = NodeRef<'a>> = Result<T, Failure>;
+pub type PResult<T = NodeId> = Result<T, Failure>;
 
 /// Swift demangling parser over a mangled name (prefix already stripped).
 pub struct Parser<'a, 's> {
     input: Cursor<'a, 's>,
     pub(crate) context: Context<'a>,
-    stack: Vec<NodeRef<'a>>,
     /// The budget this parse enforces.
     limits: ParseLimits,
     /// Start of the furthest operator that failed: the innermost one on the
@@ -77,16 +69,18 @@ pub struct Parser<'a, 's> {
 }
 
 impl<'a, 's> Parser<'a, 's> {
-    /// Create a parser for the bytes after the mangling prefix.
-    pub(crate) const fn new(
+    /// Create a parser for the bytes after the mangling prefix, `input` over
+    /// `rest`, in memory from `pool` when there is one.
+    pub(crate) fn new(
         input: Cursor<'a, 's>,
+        rest: &'a [u8],
         old_function_type: bool,
         limits: ParseLimits,
+        pool: Option<&Rc<Pool>>,
     ) -> Self {
         Self {
             input,
-            context: Context::new(limits.nodes()),
-            stack: Vec::new(),
+            context: Context::new(rest, limits.nodes(), pool),
             limits,
             fail_pos: None,
             old_function_type,
@@ -112,7 +106,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.fail_pos.unwrap_or_else(|| self.input.pos())
     }
 
-    pub(crate) fn parse(&mut self) -> PResult<'a> {
+    pub(crate) fn parse(&mut self) -> PResult {
         let mut last_pos = usize::MAX;
         let mut stalled = 0_u8;
         while !self.input.remaining().is_empty() {
@@ -128,17 +122,15 @@ impl<'a, 's> Parser<'a, 's> {
             }
             if self.peek() == Some(b'.') {
                 // Trailing text is an unmangled compiler suffix.
-                let node = self.alloc_cow(
-                    Kind::Suffix,
-                    text::cow(self.input.remaining(), Escape::Verbatim),
-                )?;
-                self.push(node.clone());
+                let suffix = text::cow(self.input.remaining(), Escape::Verbatim);
+                let node = self.alloc_text(Kind::Suffix, &suffix)?;
+                self.push(node);
                 let rest = self.input.remaining().len();
                 self.advance(rest)?;
                 break;
             }
             let node = self.operator()?;
-            self.push(node.clone());
+            self.push(node);
         }
         let root = self.finish()?;
         if self.context.failed() {
@@ -153,60 +145,61 @@ impl<'a, 's> Parser<'a, 's> {
     /// becomes the parent of everything after it, so the attribute list is
     /// rebuilt from the innermost forwarder outwards: the shared forwarder is
     /// copied with its children instead of being mutated.
-    fn finish(&mut self) -> PResult<'a> {
+    fn finish(&mut self) -> PResult {
         let suffix = self.pop_kind(Kind::Suffix);
-        let mut attributes = Vec::new();
-        while let Some(id) = self.stack.last().cloned() {
-            let kind = id.kind();
-            let is_attribute = kind == Kind::Attribute
-                || kind == Kind::GenericSpecialization
-                || kind == Kind::FunctionSignatureSpecialization;
-            if !is_attribute && !Self::is_function_attr(&id) {
+        // Innermost first.
+        let mut attributes = List::new();
+        while let Some(id) = self.top() {
+            let node = self.context.node(id);
+            let is_attribute = matches!(
+                node.kind(),
+                Kind::Attribute
+                    | Kind::GenericSpecialization
+                    | Kind::FunctionSignatureSpecialization
+            );
+            if !is_attribute && !Self::is_function_attr(node) {
                 break;
             }
-            let _ = self.stack.pop();
-            attributes.push(id);
+            let _ = self.pop_any();
+            self.context.prepend(&mut attributes, id);
         }
-        if self.old_function_type && self.stack.len() > 1 {
+        if self.old_function_type && self.context.stack().len() > 1 {
             return Err(Failure);
         }
         // Operands attach to the innermost forwarder, or to the top level.
-        let mut children = Vec::new();
-        for node in core::mem::take(&mut self.stack) {
-            if node.kind() == Kind::Type {
-                if let Some(child) = node.child(0) {
-                    children.push(child);
-                }
+        let mut children = List::new();
+        while let Some(id) = self.pop_any() {
+            let node = if self.context.node(id).kind() == Kind::Type {
+                self.context.child(id, 0)
             } else {
-                children.push(node);
+                Some(id)
+            };
+            if let Some(node) = node {
+                self.context.prepend(&mut children, node);
             }
         }
-        for attribute in attributes.into_iter().rev() {
-            if Self::is_forwarder(&attribute) {
-                let kind = attribute.kind();
-                let forwarder = self
-                    .context
-                    .rebuild_with_children(&attribute, kind, children);
-                children = alloc::vec![forwarder];
+        while let Some(attribute) = self.context.pop_first(&mut attributes) {
+            if Self::is_forwarder(self.context.node(attribute)) {
+                let forwarder = self.context.rebuild_with_children(attribute, children);
+                children = List::new();
+                self.context.append(&mut children, forwarder);
             } else {
-                children.insert(0, attribute);
+                self.context.prepend(&mut children, attribute);
             }
         }
         if let Some(suffix) = suffix {
-            children.push(suffix);
+            self.context.append(&mut children, suffix);
         }
         if children.is_empty() {
             return Err(Failure);
         }
         let mut top = self.builder(Kind::TopLevel)?;
-        for child in children {
-            top.push(child);
-        }
-        Ok(top.build())
+        self.context.push_list(&mut top, children);
+        Ok(self.context.build(top))
     }
 
     /// True for the global wrappers that print as a prefix of their child.
-    fn is_forwarder(id: &NodeRef<'a>) -> bool {
+    fn is_forwarder(id: NodeRef<'_>) -> bool {
         matches!(
             id.global_code(),
             Some(Global::PartialApplyForwarder | Global::PartialApplyObjcForwarder)
@@ -214,7 +207,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// True for nodes that print as prefixes of the symbol that follows them.
-    fn is_function_attr(id: &NodeRef<'a>) -> bool {
+    fn is_function_attr(id: NodeRef<'_>) -> bool {
         match id.kind() {
             Kind::Attribute
             | Kind::GenericSpecialization
@@ -269,12 +262,12 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// Consume `len` bytes.
-    fn advance(&mut self, len: usize) -> PResult<'a, ()> {
+    fn advance(&mut self, len: usize) -> PResult<()> {
         self.input.advance(len).map(|_| ()).map_err(|_| Failure)
     }
 
     /// Read a decimal number, or fail on an absent or overflowing number.
-    fn decimal(&mut self) -> PResult<'a, u32> {
+    fn decimal(&mut self) -> PResult<u32> {
         let value = decimal_length()
             .parse(&mut self.input)
             .map_err(|_| Failure)?;
@@ -319,104 +312,123 @@ impl<'a, 's> Parser<'a, 's> {
     /// Push an operand. Every operand is a node the parse charged or a
     /// substitution reference consuming input, so the node and input budgets
     /// bound the stack.
-    fn push(&mut self, id: NodeRef<'a>) {
-        self.stack.push(id);
+    fn push(&mut self, id: NodeId) {
+        self.context.scratch().stack.push(id);
     }
 
-    fn pop_any(&mut self) -> Option<NodeRef<'a>> {
-        self.stack.pop()
+    fn pop_any(&mut self) -> Option<NodeId> {
+        self.context.scratch().stack.pop()
     }
 
-    fn pop_kind(&mut self, kind: Kind) -> Option<NodeRef<'a>> {
-        let id = self.stack.last()?.clone();
-        if id.kind() == kind {
-            let _ = self.stack.pop();
-            Some(id)
+    /// The operand on top of the stack.
+    fn top(&self) -> Option<NodeId> {
+        self.context.stack().last().copied()
+    }
+
+    /// Pop the operand on top of the stack if its kind passes `test`.
+    fn pop_if(&mut self, test: impl FnOnce(Kind) -> bool) -> Option<NodeId> {
+        let id = self.top()?;
+        if test(self.context.node(id).kind()) {
+            self.pop_any()
         } else {
             None
         }
     }
 
-    fn pop_type(&mut self) -> Option<NodeRef<'a>> {
+    fn pop_kind(&mut self, kind: Kind) -> Option<NodeId> {
+        self.pop_if(|top| top == kind)
+    }
+
+    fn pop_type(&mut self) -> Option<NodeId> {
         self.pop_kind(Kind::Type)
     }
 
-    fn pop_type_child(&mut self) -> Option<NodeRef<'a>> {
+    fn pop_type_child(&mut self) -> Option<NodeId> {
         let ty = self.pop_type()?;
-        ty.child(0)
+        self.context.child(ty, 0)
     }
 
-    fn pop_any_generic(&mut self) -> Option<NodeRef<'a>> {
+    fn pop_any_generic(&mut self) -> Option<NodeId> {
         let ty = self.pop_type()?;
-        let child = ty.child(0)?;
-        child.kind().is_any_generic().then_some(child)
+        let child = self.context.child(ty, 0)?;
+        self.context
+            .node(child)
+            .kind()
+            .is_any_generic()
+            .then_some(child)
     }
 
-    fn pop_module(&mut self) -> Option<NodeRef<'a>> {
+    fn pop_module(&mut self) -> Option<NodeId> {
         if let Some(id) = self.pop_kind(Kind::Identifier) {
-            return Some(self.context.relabel(&id, Kind::Module));
+            return Some(self.context.relabel(id, Kind::Module));
         }
         self.pop_kind(Kind::Module)
     }
 
     fn peek_context(&self) -> Option<Kind> {
-        let id = self.stack.last()?;
-        Some(id.kind())
+        let id = self.top()?;
+        Some(self.context.kind(id))
     }
 
-    fn pop_context_any(&mut self) -> Option<NodeRef<'a>> {
+    fn pop_context_any(&mut self) -> Option<NodeId> {
         if let Some(module) = self.pop_module() {
             return Some(module);
         }
         if let Some(id) = self.pop_any() {
-            let kind = id.kind();
+            let kind = self.context.kind(id);
             if kind == Kind::Type {
-                if let Some(child) = id.child(0)
-                    && child.kind().is_context()
+                if let Some(child) = self.context.child(id, 0)
+                    && self.context.kind(child).is_context()
                 {
                     return Some(child);
                 }
-                self.stack.push(id);
+                self.push(id);
                 return None;
             }
             if kind.is_context() {
                 return Some(id);
             }
-            self.stack.push(id);
+            self.push(id);
         }
         None
     }
 
-    /// Pop a `FirstElementMarker`-terminated list through `pop`, in the order
-    /// the elements were popped (the reverse of the list's logical order).
-    /// Callers attach the result with `into_iter().rev()`.
-    fn pop_reverse_list(
-        &mut self,
-        pop: fn(&mut Self) -> Option<NodeRef<'a>>,
-    ) -> Option<Vec<NodeRef<'a>>> {
-        let mut elements = Vec::new();
+    /// Pop a `FirstElementMarker`-terminated list through `pop`. The elements
+    /// are popped last first; the list has them in their logical order.
+    fn pop_list(&mut self, pop: fn(&mut Self) -> Option<NodeId>) -> Option<List> {
+        let mut elements = List::new();
         loop {
             let first = self.pop_kind(Kind::FirstElementMarker).is_some();
             let element = pop(self)?;
-            elements.push(element);
+            self.context.prepend(&mut elements, element);
             if first {
-                break;
+                return Some(elements);
             }
         }
-        Some(elements)
+    }
+
+    /// Pop every type on top of the stack, into their logical order.
+    fn pop_types(&mut self) -> List {
+        self.pop_while(|kind| kind == Kind::Type)
+    }
+
+    /// Pop operands while their kind passes `test`, into their logical order.
+    fn pop_while(&mut self, test: fn(Kind) -> bool) -> List {
+        let mut elements = List::new();
+        while let Some(element) = self.pop_if(test) {
+            self.context.prepend(&mut elements, element);
+        }
+        elements
     }
 
     /// Pop an associated type name (`<protocol>.<name>` or bare name).
-    fn pop_assoc_type_name(&mut self) -> Option<NodeRef<'a>> {
+    fn pop_assoc_type_name(&mut self) -> Option<NodeId> {
         let protocol = if let Some(ty) = self.pop_type() {
-            let child = ty.child(0);
-            if child
-                .as_ref()
-                .is_some_and(|child| child.kind() == Kind::Protocol)
-            {
+            let child = self.context.child(ty, 0);
+            if child.is_some_and(|child| self.context.kind(child) == Kind::Protocol) {
                 Some(ty)
             } else {
-                self.stack.push(ty);
+                self.push(ty);
                 None
             }
         } else {
@@ -427,44 +439,40 @@ impl<'a, 's> Parser<'a, 's> {
             .ok()
     }
 
-    fn pop_assoc_type_path(&mut self) -> Option<NodeRef<'a>> {
+    fn pop_assoc_type_path(&mut self) -> Option<NodeId> {
         let mut path = self.builder(Kind::AssocTypePath).ok()?;
-        let elements = self.pop_reverse_list(Self::pop_assoc_type_name)?;
-        for element in elements.into_iter().rev() {
-            path.push(element);
-        }
-        Some(path.build())
+        let elements = self.pop_list(Self::pop_assoc_type_name)?;
+        self.context.push_list(&mut path, elements);
+        Some(self.context.build(path))
     }
 
-    fn pop_assoc_conformance_subject(&mut self) -> Option<NodeRef<'a>> {
+    fn pop_assoc_conformance_subject(&mut self) -> Option<NodeId> {
         if let Some(ty) = self.pop_type() {
-            let child = ty.child(0);
-            if child.as_ref().is_some_and(|child| {
+            let child = self.context.child(ty, 0);
+            if child.is_some_and(|child| {
                 matches!(
-                    child.kind(),
+                    self.context.kind(child),
                     Kind::DependentGenericParamType | Kind::DependentMemberType
                 )
             }) {
                 return Some(ty);
             }
-            self.stack.push(ty);
+            self.push(ty);
         }
         self.pop_assoc_type_path()
     }
 
-    fn pop_any_protocol_conformance_list(&mut self) -> Option<NodeRef<'a>> {
+    fn pop_any_protocol_conformance_list(&mut self) -> Option<NodeId> {
         let mut list = self.builder(Kind::AnyProtocolConformanceList).ok()?;
         if self.pop_kind(Kind::EmptyList).is_some() {
-            return Some(list.build());
+            return Some(self.context.build(list));
         }
-        let elements = self.pop_reverse_list(Self::pop_any)?;
-        for element in elements.into_iter().rev() {
-            list.push(element);
-        }
-        Some(list.build())
+        let elements = self.pop_list(Self::pop_any)?;
+        self.context.push_list(&mut list, elements);
+        Some(self.context.build(list))
     }
 
-    fn pop_retroactive_protocol_conformance_ref(&mut self) -> Option<NodeRef<'a>> {
+    fn pop_retroactive_protocol_conformance_ref(&mut self) -> Option<NodeId> {
         let module = self.pop_module()?;
         let protocol = self.pop_protocol()?;
         self.node_with(
@@ -474,17 +482,17 @@ impl<'a, 's> Parser<'a, 's> {
         .ok()
     }
 
-    fn pop_concrete_protocol_conformance(&mut self) -> Option<NodeRef<'a>> {
+    fn pop_concrete_protocol_conformance(&mut self) -> Option<NodeId> {
         let conditionals = self.pop_any_protocol_conformance_list()?;
         let reference = if let Some(id) = self.pop_any() {
             if matches!(
-                id.kind(),
+                self.context.kind(id),
                 Kind::ProtocolConformanceRefInTypeModule
                     | Kind::ProtocolConformanceRefInProtocolModule
             ) {
                 id
             } else {
-                self.stack.push(id);
+                self.push(id);
                 self.pop_retroactive_protocol_conformance_ref()?
             }
         } else {
@@ -499,23 +507,20 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// Pop a protocol nominally, accepting an already-built protocol type.
-    fn pop_protocol(&mut self) -> Option<NodeRef<'a>> {
+    fn pop_protocol(&mut self) -> Option<NodeId> {
         if let Some(id) = self.pop_any() {
-            if id.kind() == Kind::Type {
-                let child = id.child(0);
-                if child
-                    .as_ref()
-                    .is_some_and(|child| child.kind() == Kind::Protocol)
-                {
+            if self.context.kind(id) == Kind::Type {
+                let child = self.context.child(id, 0);
+                if child.is_some_and(|child| self.context.kind(child) == Kind::Protocol) {
                     return Some(id);
                 }
-                self.stack.push(id);
+                self.push(id);
                 return None;
             }
-            if id.kind().is_nominal() {
+            if self.context.kind(id).is_nominal() {
                 return Some(id);
             }
-            self.stack.push(id);
+            self.push(id);
         }
         let name = self.pop_decl_name()?;
         let context = self.pop_context_any()?;
@@ -524,7 +529,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// Pop a protocol conformance record.
-    fn pop_protocol_conformance(&mut self) -> Option<NodeRef<'a>> {
+    fn pop_protocol_conformance(&mut self) -> Option<NodeId> {
         let signature = self.pop_kind(Kind::DependentGenericSignature);
         let module = self.pop_module()?;
         let protocol = self.pop_protocol()?;
@@ -534,49 +539,44 @@ impl<'a, 's> Parser<'a, 's> {
             let signature = self
                 .typed(Kind::DependentGenericType, &[signature, ty])
                 .ok()?;
-            node.push(signature);
+            self.context.push(&mut node, signature);
         } else {
-            node.push(ty);
+            self.context.push(&mut node, ty);
         }
-        node.push(protocol);
-        node.push(module);
-        Some(node.build())
+        self.context.push(&mut node, protocol);
+        self.context.push(&mut node, module);
+        Some(self.context.build(node))
     }
 
-    fn wrap_type(&mut self, child: NodeRef<'a>) -> PResult<'a> {
+    fn wrap_type(&mut self, child: NodeId) -> PResult {
         let mut ty = self.builder(Kind::Type)?;
-        ty.push(child);
-        Ok(ty.build())
+        self.context.push(&mut ty, child);
+        Ok(self.context.build(ty))
     }
 
     /// Start a node; the caller pushes children and calls `Builder::build`.
-    fn builder(&mut self, kind: Kind) -> PResult<'a, Builder<'a>> {
+    fn builder(&mut self, kind: Kind) -> PResult<Builder> {
         let builder = self.context.builder(kind);
         self.check_budget(builder)
     }
 
-    fn alloc(&mut self, kind: Kind) -> PResult<'a> {
+    fn alloc(&mut self, kind: Kind) -> PResult {
         let builder = self.builder(kind)?;
-        Ok(builder.build())
+        Ok(self.context.build(builder))
     }
 
-    fn alloc_text(&mut self, kind: Kind, text: &'a str) -> PResult<'a> {
+    fn alloc_text(&mut self, kind: Kind, text: &str) -> PResult {
         let builder = self.context.builder_text(kind, text);
-        Ok(self.check_budget(builder)?.build())
+        self.finish_builder(builder)
     }
 
-    /// Allocate a text node from borrowed or escaped identifier text.
-    fn alloc_cow(&mut self, kind: Kind, text: Cow<'a, str>) -> PResult<'a> {
-        let builder = self.context.builder_text_cow(kind, text);
-        Ok(self.check_budget(builder)?.build())
+    /// Store a node that needs no children.
+    fn finish_builder(&mut self, builder: Builder) -> PResult {
+        self.check_budget(())?;
+        Ok(self.context.build(builder))
     }
 
-    fn alloc_owned(&mut self, kind: Kind, text: &str) -> PResult<'a> {
-        let builder = self.context.builder_owned(kind, text);
-        Ok(self.check_budget(builder)?.build())
-    }
-
-    fn check_budget<T>(&self, value: T) -> PResult<'a, T> {
+    const fn check_budget<T: Copy>(&self, value: T) -> PResult<T> {
         if self.context.failed() {
             Err(Failure)
         } else {
@@ -585,51 +585,51 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// Build a numeric node, charging it against the node budget.
-    fn alloc_value(&mut self, kind: Kind, value: u32) -> PResult<'a> {
+    fn alloc_value(&mut self, kind: Kind, value: u32) -> PResult {
         let builder = self.context.builder_value(kind, value);
-        Ok(self.check_budget(builder)?.build())
+        self.finish_builder(builder)
     }
 
     /// Start a global wrapper; the caller pushes children and builds it.
-    fn global_builder(&mut self, code: Global, operand: GlobalOperand) -> PResult<'a, Builder<'a>> {
+    fn global_builder(&mut self, code: Global, operand: GlobalOperand) -> PResult<Builder> {
         let builder = self.context.builder_global(code, operand);
         self.check_budget(builder)
     }
 
-    fn node_with(&mut self, kind: Kind, children: &[NodeRef<'a>]) -> PResult<'a> {
+    fn node_with(&mut self, kind: Kind, children: &[NodeId]) -> PResult {
         let mut node = self.builder(kind)?;
-        for child in children {
-            node.push(child.clone());
+        for &child in children {
+            self.context.push(&mut node, child);
         }
-        Ok(node.build())
+        Ok(self.context.build(node))
     }
 
     /// Like [`Self::node_with`], but absent children keep their position.
-    fn node_with_opt(&mut self, kind: Kind, children: &[Option<NodeRef<'a>>]) -> PResult<'a> {
+    fn node_with_opt(&mut self, kind: Kind, children: &[Option<NodeId>]) -> PResult {
         let mut node = self.builder(kind)?;
-        for child in children.iter().flatten() {
-            node.push(child.clone());
+        for &child in children.iter().flatten() {
+            self.context.push(&mut node, child);
         }
-        Ok(node.build())
+        Ok(self.context.build(node))
     }
 
-    fn typed(&mut self, kind: Kind, children: &[NodeRef<'a>]) -> PResult<'a> {
+    fn typed(&mut self, kind: Kind, children: &[NodeId]) -> PResult {
         let node = self.node_with(kind, children)?;
         self.wrap_type(node)
     }
 
-    fn with_children(&mut self, kind: Kind, children: &[NodeRef<'a>]) -> PResult<'a> {
+    fn with_children(&mut self, kind: Kind, children: &[NodeId]) -> PResult {
         self.node_with(kind, children)
     }
 
     /// Like [`Self::with_children`], but absent children keep their position.
-    fn with_children_opt(&mut self, kind: Kind, children: &[Option<NodeRef<'a>>]) -> PResult<'a> {
+    fn with_children_opt(&mut self, kind: Kind, children: &[Option<NodeId>]) -> PResult {
         self.node_with_opt(kind, children)
     }
 
     // ---- operators -----------------------------------------------------
 
-    fn enter(&mut self) -> PResult<'a, ()> {
+    fn enter(&mut self) -> PResult<()> {
         self.input.enter().map_err(|_| Failure)
     }
 
@@ -637,7 +637,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.input.leave();
     }
 
-    fn operator(&mut self) -> PResult<'a> {
+    fn operator(&mut self) -> PResult {
         self.enter()?;
         let start = self.input.pos();
         let result = self.operator_inner();
@@ -648,7 +648,7 @@ impl<'a, 's> Parser<'a, 's> {
         result
     }
 
-    fn operator_inner(&mut self) -> PResult<'a> {
+    fn operator_inner(&mut self) -> PResult {
         let checkpoint = self.input.checkpoint();
         let Some(byte) = self.next_byte() else {
             return Err(Failure);
@@ -709,7 +709,7 @@ impl<'a, 's> Parser<'a, 's> {
         }
     }
 
-    fn identifier(&mut self) -> PResult<'a> {
+    fn identifier(&mut self) -> PResult {
         let first = self.peek().ok_or(Failure)?;
         if !first.is_ascii_digit() {
             return Err(Failure);
@@ -733,8 +733,8 @@ impl<'a, 's> Parser<'a, 's> {
             self.collect_words(slice);
             // Identifier bytes: a length can split a UTF-8 sequence, so text
             // is escaped rather than decoded.
-            let node = self.alloc_cow(Kind::Identifier, text::cow(slice, Escape::Identifier))?;
-            self.context.add_sub(node.clone());
+            let node = self.alloc_text(Kind::Identifier, &text::cow(slice, Escape::Identifier))?;
+            self.context.add_sub(node);
             return Ok(node);
         }
         let mut assembled: [u8; 512] = [0; 512];
@@ -751,10 +751,7 @@ impl<'a, 's> Parser<'a, 's> {
                 } else {
                     (usize::from(byte - b'A'), true)
                 };
-                if index >= self.context.word_count() {
-                    return Err(Failure);
-                }
-                let bytes = self.context.word(index);
+                let bytes = self.context.word(index).ok_or(Failure)?;
                 let end = len.checked_add(bytes.len()).ok_or(Failure)?;
                 if end > assembled.len() {
                     return Err(Failure);
@@ -806,17 +803,19 @@ impl<'a, 's> Parser<'a, 's> {
         if len == 0 {
             return Err(Failure);
         }
-        let text = text::owned(&assembled[..len], Escape::Identifier);
-        let node = self.alloc_cow(Kind::Identifier, Cow::Owned(text))?;
-        self.context.add_sub(node.clone());
+        let text = text::cow(&assembled[..len], Escape::Identifier);
+        let node = self.alloc_text(Kind::Identifier, &text)?;
+        self.context.add_sub(node);
         Ok(node)
     }
 
-    /// Record the word-substitution table for one identifier's bytes.
+    /// Record the word-substitution table for one identifier's bytes, the last
+    /// that were read.
     ///
     /// Words stay raw bytes: substitution rebuilds the original identifier
     /// bytes, which are escaped once when the node's text is created.
-    fn collect_words(&mut self, slice: &'a [u8]) {
+    fn collect_words(&mut self, slice: &[u8]) {
+        let input = self.input.pos() - slice.len();
         // Mirrors the reference demangler: a word starts at a non-digit,
         // non-underscore character and ends at `_`, end-of-slice, or an
         // uppercase letter that follows a non-uppercase one.
@@ -830,7 +829,7 @@ impl<'a, 's> Parser<'a, 's> {
                     || (!previous.is_ascii_uppercase() && byte.is_ascii_uppercase());
                 if ends {
                     if index - begin >= 2 {
-                        self.context.add_word(&slice[begin..index]);
+                        self.context.add_word(input + begin, index - begin);
                     }
                     start = None;
                 }
@@ -841,7 +840,7 @@ impl<'a, 's> Parser<'a, 's> {
         }
     }
 
-    fn multi_substitutions(&mut self) -> PResult<'a> {
+    fn multi_substitutions(&mut self) -> PResult {
         let mut repeat: Option<u32> = None;
         loop {
             let checkpoint = self.input.checkpoint();
@@ -853,7 +852,7 @@ impl<'a, 's> Parser<'a, 's> {
                     Some(count) if count > 1 => count,
                     _ => 1,
                 };
-                self.push_repeated(&node, times)?;
+                self.push_repeated(node, times)?;
                 continue;
             }
             if byte.is_ascii_uppercase() {
@@ -865,7 +864,7 @@ impl<'a, 's> Parser<'a, 's> {
                     Some(count) if count > 1 => count - 1,
                     _ => 0,
                 };
-                self.push_repeated(&node, times)?;
+                self.push_repeated(node, times)?;
                 return Ok(node);
             }
             if byte == b'_' {
@@ -883,7 +882,7 @@ impl<'a, 's> Parser<'a, 's> {
     ///
     /// The repeat count comes from the input, so the pushes are charged to the
     /// work budget: a short substitution cannot grow the stack without bound.
-    fn push_repeated(&mut self, node: &NodeRef<'a>, times: u32) -> PResult<'a, ()> {
+    fn push_repeated(&mut self, node: NodeId, times: u32) -> PResult<()> {
         if self
             .input
             .charge(usize::try_from(times).unwrap_or(usize::MAX))
@@ -892,16 +891,16 @@ impl<'a, 's> Parser<'a, 's> {
             return Err(Failure);
         }
         for _ in 0..times {
-            self.push(node.clone());
+            self.push(node);
         }
         Ok(())
     }
 
-    fn substitution(&self, index: usize) -> PResult<'a> {
+    fn substitution(&self, index: usize) -> PResult {
         self.context.sub(index).ok_or(Failure)
     }
 
-    fn standard_substitution(&mut self) -> PResult<'a> {
+    fn standard_substitution(&mut self) -> PResult {
         let checkpoint = self.input.checkpoint();
         match self.next_byte().ok_or(Failure)? {
             b'o' => self.alloc_text(Kind::Module, "__C"),
@@ -909,7 +908,7 @@ impl<'a, 's> Parser<'a, 's> {
             b'g' => {
                 // Each optional layer becomes a nested AST node. Count all
                 // `Sg` layers so a long chain cannot build a tree deep enough
-                // to overflow the stack while being dropped or printed.
+                // to overflow the stack while it is printed.
                 self.optional_layers = self.optional_layers.saturating_add(1);
                 if self.optional_layers > self.limits.depth() {
                     self.input.exhaust(BudgetKind::ParseDepth);
@@ -918,11 +917,12 @@ impl<'a, 's> Parser<'a, 's> {
                 let optional = self.swift_type(Kind::BoundGenericEnum, "Optional")?;
                 let mut list = self.builder(Kind::TypeList)?;
                 if let Some(ty) = self.pop_type() {
-                    list.push(ty);
+                    self.context.push(&mut list, ty);
                 }
-                let node = self.with_children(Kind::BoundGenericEnum, &[optional, list.build()])?;
+                let list = self.context.build(list);
+                let node = self.with_children(Kind::BoundGenericEnum, &[optional, list])?;
                 let ty = self.wrap_type(node)?;
-                self.context.add_sub(ty.clone());
+                self.context.add_sub(ty);
                 Ok(ty)
             }
             _ => {
@@ -935,20 +935,20 @@ impl<'a, 's> Parser<'a, 's> {
                 let node = self.swift_type(kind, name)?;
                 let ty = self.wrap_type(node)?;
                 for _ in 1..repeat {
-                    self.push(ty.clone());
+                    self.push(ty);
                 }
                 Ok(ty)
             }
         }
     }
 
-    fn swift_type(&mut self, kind: Kind, name: &'static str) -> PResult<'a> {
+    fn swift_type(&mut self, kind: Kind, name: &'static str) -> PResult {
         let module = self.alloc_text(Kind::Module, "Swift")?;
         let ident = self.alloc_text(Kind::Identifier, name)?;
         self.with_children(kind, &[module, ident])
     }
 
-    fn builtin_type(&mut self) -> PResult<'a> {
+    fn builtin_type(&mut self) -> PResult {
         let code = self.next_byte().ok_or(Failure)?;
         match code {
             b'f' | b'i' => {
@@ -960,14 +960,15 @@ impl<'a, 's> Parser<'a, 's> {
                 if width == 0 {
                     return Err(Failure);
                 }
-                let mut buf = [0_u8; 40];
                 let prefix = if code == b'f' {
                     "Builtin.FPIEEE"
                 } else {
                     "Builtin.Int"
                 };
-                let text = format_builtin(&mut buf, prefix, width);
-                let node = self.alloc_owned(Kind::BuiltinTypeName, text)?;
+                let builder = self
+                    .context
+                    .builder_format(Kind::BuiltinTypeName, format_args!("{prefix}{width}"));
+                let node = self.finish_builder(builder)?;
                 self.wrap_type(node)
             }
             b'v' => {
@@ -979,26 +980,29 @@ impl<'a, 's> Parser<'a, 's> {
                     return Err(Failure);
                 }
                 let element = self.pop_type_child().ok_or(Failure)?;
-                let mut buf = [0_u8; 40];
-                let text = format_builtin(&mut buf, "Builtin.Vec", count);
-                let builder = self.context.builder_owned(Kind::BuiltinVector, text);
+                let builder = self
+                    .context
+                    .builder_format(Kind::BuiltinVector, format_args!("Builtin.Vec{count}"));
                 let mut node = self.check_budget(builder)?;
-                node.push(element);
-                self.wrap_type(node.build())
+                self.context.push(&mut node, element);
+                let node = self.context.build(node);
+                self.wrap_type(node)
             }
             b'V' => {
                 let element = self.pop_type().ok_or(Failure)?;
                 let size = self.pop_type().ok_or(Failure)?;
                 let mut node = self.builder(Kind::BuiltinFixedArray)?;
-                node.push(size);
-                node.push(element);
-                self.wrap_type(node.build())
+                self.context.push(&mut node, size);
+                self.context.push(&mut node, element);
+                let node = self.context.build(node);
+                self.wrap_type(node)
             }
             b'W' => {
                 let referent = self.pop_type().ok_or(Failure)?;
                 let mut node = self.builder(Kind::BuiltinBorrow)?;
-                node.push(referent);
-                self.wrap_type(node.build())
+                self.context.push(&mut node, referent);
+                let node = self.context.build(node);
+                self.wrap_type(node)
             }
             _ => {
                 let name = builtin_name(code).ok_or(Failure)?;
@@ -1008,51 +1012,32 @@ impl<'a, 's> Parser<'a, 's> {
         }
     }
 
-    fn any_generic_type(&mut self, kind: Kind) -> PResult<'a> {
+    fn any_generic_type(&mut self, kind: Kind) -> PResult {
         let name = self.pop_decl_name().ok_or(Failure)?;
         let context = self.pop_context_any().ok_or(Failure)?;
         let node = self.typed(kind, &[context, name])?;
-        self.context.add_sub(node.clone());
+        self.context.add_sub(node);
         Ok(node)
     }
 
-    fn type_mangling(&mut self) -> PResult<'a> {
+    fn type_mangling(&mut self) -> PResult {
         let ty = self.pop_type().ok_or(Failure)?;
         let node = self.node_with(Kind::TypeMangling, &[ty])?;
         Ok(node)
     }
 
-    fn bound_generic_type(&mut self) -> PResult<'a> {
-        let mut conformances = Vec::new();
-        while let Some(id) = self.stack.last().cloned() {
-            if id.kind() != Kind::RetroactiveConformance {
-                break;
-            }
-            let _ = self.stack.pop();
-            conformances.push(id);
-        }
-        let retroactive = if conformances.is_empty() {
-            None
-        } else {
-            let mut list = self.builder(Kind::TypeList)?;
-            for conformance in conformances.into_iter().rev() {
-                list.push(conformance);
-            }
-            Some(list.build())
-        };
+    fn bound_generic_type(&mut self) -> PResult {
+        let retroactive = self.pop_retroactive_conformances()?;
         // Collect type lists: 'y' terminates a level; '_' separates levels.
-        let mut lists: Vec<NodeRef<'a>> = Vec::new();
+        let mut lists = List::new();
+        let mut has_args = false;
         loop {
             let mut list = self.builder(Kind::TypeList)?;
-            let mut elements: Vec<NodeRef<'a>> = Vec::new();
-            while let Some(ty) = self.pop_type() {
-                elements.push(ty);
-            }
-            // Elements were popped in reverse order; append reversed.
-            for element in elements.into_iter().rev() {
-                list.push(element);
-            }
-            lists.push(list.build());
+            let types = self.pop_types();
+            has_args |= !types.is_empty();
+            self.context.push_list(&mut list, types);
+            let list = self.context.build(list);
+            self.context.append(&mut lists, list);
             if self.pop_kind(Kind::EmptyList).is_some() {
                 break;
             }
@@ -1061,18 +1046,18 @@ impl<'a, 's> Parser<'a, 's> {
             }
         }
         let nominal = self.pop_any_generic().ok_or(Failure)?;
-        if lists.is_empty() || lists.iter().all(|list| list.child_count() == 0) {
+        if !has_args {
             return Err(Failure);
         }
-        let bound = self.bind_generic_args(nominal, &lists, 0)?;
+        let bound = self.bind_generic_args(nominal, lists)?;
         // The nominal may be shared through a substitution, so the retroactive
         // conformance is attached to a copy.
         let bound = match retroactive {
-            Some(retroactive) => self.context.append(&bound, retroactive),
+            Some(retroactive) => self.context.append_child(bound, retroactive),
             None => bound,
         };
         let ty = self.wrap_type(bound)?;
-        self.context.add_sub(ty.clone());
+        self.context.add_sub(ty);
         Ok(ty)
     }
 
@@ -1080,16 +1065,10 @@ impl<'a, 's> Parser<'a, 's> {
     ///
     /// Arguments for the outermost type come first; each list is attached to
     /// the nominal it belongs to, rebuilding contexts from the outside in.
-    fn bind_generic_args(
-        &mut self,
-        nominal: NodeRef<'a>,
-        lists: &[NodeRef<'a>],
-        index: usize,
-    ) -> PResult<'a> {
-        if index >= lists.len() {
-            return Err(Failure);
-        }
-        let kind = nominal.kind();
+    fn bind_generic_args(&mut self, nominal: NodeId, lists: List) -> PResult {
+        let mut inner_lists = lists;
+        let args = self.context.pop_first(&mut inner_lists).ok_or(Failure)?;
+        let kind = self.context.kind(nominal);
         let consumes = !matches!(
             kind,
             Kind::Variable
@@ -1103,40 +1082,41 @@ impl<'a, 's> Parser<'a, 's> {
                 | Kind::PropertyWrapperInitFromProjectedValue
                 | Kind::Static
         );
-        let args = lists[index].clone();
-        let mut next = if consumes { index + 1 } else { index };
+        let mut next = if consumes { inner_lists } else { lists };
         if kind == Kind::Subscript {
-            while next < lists.len() && lists[next].child_count() == 0 {
-                next += 1;
+            let mut rest = next;
+            while let Some(list) = self.context.pop_first(&mut rest)
+                && self.context.node(list).is_leaf()
+            {
+                next = rest;
             }
         }
-        let context = nominal.child(0);
-        let current = if next < lists.len() {
+        let context = self.context.child(nominal, 0);
+        let current = if next.is_empty() {
+            nominal
+        } else {
             let Some(context) = context else {
                 return Err(Failure);
             };
-            let parent = if context.kind() == Kind::Extension {
-                let module = context.child(0);
-                let inner = context.child(1).ok_or(Failure)?;
-                let signature = context.child(2);
-                let bound_inner = self.bind_generic_args(inner, lists, next)?;
+            let parent = if self.context.kind(context) == Kind::Extension {
+                let module = self.context.child(context, 0);
+                let inner = self.context.child(context, 1).ok_or(Failure)?;
+                let signature = self.context.child(context, 2);
+                let bound_inner = self.bind_generic_args(inner, next)?;
                 let mut extension = self.builder(Kind::Extension)?;
-                extension.push_opt(module);
-                extension.push(bound_inner);
-                extension.push_opt(signature);
-                extension.build()
+                self.context.push_opt(&mut extension, module);
+                self.context.push(&mut extension, bound_inner);
+                self.context.push_opt(&mut extension, signature);
+                self.context.build(extension)
             } else {
-                self.bind_generic_args(context, lists, next)?
+                self.bind_generic_args(context, next)?
             };
-            let mut children = Vec::with_capacity(nominal.child_count());
-            children.push(parent);
-            children.extend(nominal.children().iter().skip(1).cloned());
-            let rebuilt = self.context.rebuild_with_children(&nominal, kind, children);
+            let mut children = self.context.children_from(nominal, 1);
+            self.context.prepend(&mut children, parent);
+            let rebuilt = self.context.rebuild_with_children(nominal, children);
             self.check_budget(rebuilt)?
-        } else {
-            nominal
         };
-        if !consumes || args.child_count() == 0 {
+        if !consumes || self.context.child_count(args) == 0 {
             return Ok(current);
         }
         let bound_kind = match kind {
@@ -1150,11 +1130,11 @@ impl<'a, 's> Parser<'a, 's> {
         self.with_children(bound_kind, &[current, args])
     }
 
-    fn function_type(&mut self, kind: Kind) -> PResult<'a> {
+    fn function_type(&mut self, kind: Kind) -> PResult {
         self.function_type_node(kind)
     }
 
-    fn function_type_node(&mut self, kind: Kind) -> PResult<'a> {
+    fn function_type_node(&mut self, kind: Kind) -> PResult {
         // Components are pushed in the reverse of the mangling order.
         let sending = self.pop_kind(Kind::SendingResultFunctionType);
         let isolated = self.pop_any_of(&[
@@ -1184,7 +1164,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.wrap_type(node)
     }
 
-    fn function_params(&mut self, kind: Kind) -> PResult<'a> {
+    fn function_params(&mut self, kind: Kind) -> PResult {
         let param = if self.pop_kind(Kind::EmptyList).is_some() {
             let tuple = self.alloc(Kind::Tuple)?;
             self.wrap_type(tuple)?
@@ -1194,21 +1174,14 @@ impl<'a, 's> Parser<'a, 's> {
         self.node_with(kind, &[param])
     }
 
-    fn pop_any_of(&mut self, kinds: &[Kind]) -> Option<NodeRef<'a>> {
-        let id = self.stack.last()?.clone();
-        let kind = id.kind();
-        if kinds.contains(&kind) {
-            let _ = self.stack.pop();
-            Some(id)
-        } else {
-            None
-        }
+    fn pop_any_of(&mut self, kinds: &[Kind]) -> Option<NodeId> {
+        self.pop_if(|kind| kinds.contains(&kind))
     }
 
-    fn plain_function(&mut self) -> PResult<'a> {
+    fn plain_function(&mut self) -> PResult {
         let generic = self.pop_kind(Kind::DependentGenericSignature);
         let ty = self.function_type_node(Kind::FunctionType)?;
-        let labels = self.pop_function_param_labels(&ty)?;
+        let labels = self.pop_function_param_labels(ty)?;
         let ty = if let Some(generic) = generic {
             self.typed(Kind::DependentGenericType, &[generic, ty])?
         } else {
@@ -1227,33 +1200,39 @@ impl<'a, 's> Parser<'a, 's> {
     /// New-style manglings encode labels as operands pushed before the type;
     /// they are popped here and stored in a [`Kind::LabelList`]. Old-style
     /// (`_T`) manglings embed the labels in the tuple elements instead.
-    fn pop_function_param_labels(&mut self, ty: &NodeRef<'a>) -> PResult<'a, Option<NodeRef<'a>>> {
+    fn pop_function_param_labels(&mut self, ty: NodeId) -> PResult<Option<NodeId>> {
         if !self.old_function_type && self.pop_kind(Kind::EmptyList).is_some() {
             return Ok(Some(self.alloc(Kind::LabelList)?));
         }
-        let mut func = ty.child(0);
-        if let Some(node) = func.clone()
-            && node.kind() == Kind::DependentGenericType
+        let mut func = self.context.child(ty, 0);
+        if let Some(node) = func
+            && self.context.kind(node) == Kind::DependentGenericType
         {
-            let inner = node.child(1);
+            let inner = self.context.child(node, 1);
             func = match inner {
-                Some(inner) if inner.kind() == Kind::Type => inner.child(0),
+                Some(inner) if self.context.kind(inner) == Kind::Type => {
+                    self.context.child(inner, 0)
+                }
                 other => other,
             };
         }
         let Some(func) = func else {
             return Ok(None);
         };
-        let Some(args) = Self::find_child(&func, Kind::ArgumentTuple) else {
+        let Some(args) = self.context.find_child(func, Kind::ArgumentTuple) else {
             return Ok(None);
         };
-        let params = args.child(0);
+        let params = self.context.child(args, 0);
         let params = match params {
-            Some(params) if params.kind() == Kind::Type => params.child(0),
+            Some(params) if self.context.kind(params) == Kind::Type => {
+                self.context.child(params, 0)
+            }
             other => other,
         };
-        let count = match &params {
-            Some(params) if params.kind() == Kind::Tuple => params.child_count(),
+        let count = match params {
+            Some(params) if self.context.kind(params) == Kind::Tuple => {
+                self.context.child_count(params)
+            }
             _ => 1,
         };
         if count == 0 {
@@ -1262,24 +1241,22 @@ impl<'a, 's> Parser<'a, 's> {
         if self.old_function_type {
             return self.old_function_param_labels(params);
         }
-        let mut labels = Vec::new();
-        while labels.len() < count {
+        let mut labels = List::new();
+        let mut has_labels = false;
+        for _ in 0..count {
             let label = self.pop_any().ok_or(Failure)?;
-            match label.kind() {
-                Kind::Identifier | Kind::FirstElementMarker => {}
+            match self.context.kind(label) {
+                Kind::Identifier => has_labels = true,
+                Kind::FirstElementMarker => {}
                 _ => return Err(Failure),
             }
-            labels.push(label);
+            self.context.prepend(&mut labels, label);
         }
         let mut list = self.builder(Kind::LabelList)?;
-        let has_labels = labels.iter().any(|label| label.kind() == Kind::Identifier);
-        if !has_labels {
-            return Ok(Some(list.build()));
+        if has_labels {
+            self.context.push_list(&mut list, labels);
         }
-        for label in labels.into_iter().rev() {
-            list.push(label);
-        }
-        Ok(Some(list.build()))
+        Ok(Some(self.context.build(list)))
     }
 
     /// The labels of an old-style (`_T0`) parameter tuple.
@@ -1288,52 +1265,43 @@ impl<'a, 's> Parser<'a, 's> {
     /// like the reference, they are collected into a label list in which an
     /// unlabeled element is a [`Kind::FirstElementMarker`], so it prints as
     /// `_:`. A tuple without any label gets an empty list.
-    fn old_function_param_labels(
-        &mut self,
-        params: Option<NodeRef<'a>>,
-    ) -> PResult<'a, Option<NodeRef<'a>>> {
-        let Some(params) = params.filter(|params| params.kind() == Kind::Tuple) else {
+    fn old_function_param_labels(&mut self, params: Option<NodeId>) -> PResult<Option<NodeId>> {
+        let Some(params) = params.filter(|&params| self.context.kind(params) == Kind::Tuple) else {
             return Ok(None);
         };
-        let mut labels = Vec::with_capacity(params.child_count());
-        for element in params.children() {
-            let name = element
-                .children()
-                .iter()
-                .find(|child| child.kind() == Kind::TupleElementName);
-            labels.push(match name.and_then(|name| name.text_cow()) {
-                Some(text) => self.alloc_cow(Kind::Identifier, text)?,
+        let mut labels = List::new();
+        let mut has_labels = false;
+        let mut index = 0;
+        while let Some(element) = self.context.child(params, index) {
+            index += 1;
+            let label = match self.context.find_child(element, Kind::TupleElementName) {
+                Some(name) => {
+                    has_labels = true;
+                    let label = self.context.relabel(name, Kind::Identifier);
+                    self.check_budget(label)?
+                }
                 None => self.alloc(Kind::FirstElementMarker)?,
-            });
+            };
+            self.context.append(&mut labels, label);
         }
         let mut list = self.builder(Kind::LabelList)?;
-        if labels.iter().any(|label| label.kind() == Kind::Identifier) {
-            for label in labels {
-                list.push(label);
-            }
+        if has_labels {
+            self.context.push_list(&mut list, labels);
         }
-        Ok(Some(list.build()))
+        Ok(Some(self.context.build(list)))
     }
 
-    fn find_child(parent: &NodeRef<'a>, kind: Kind) -> Option<NodeRef<'a>> {
-        parent
-            .children()
-            .iter()
-            .find(|child| child.kind() == kind)
-            .cloned()
-    }
-
-    fn pop_decl_name(&mut self) -> Option<NodeRef<'a>> {
+    fn pop_decl_name(&mut self) -> Option<NodeId> {
         let id = self.pop_any()?;
-        if id.kind().is_decl_name() {
+        if self.context.kind(id).is_decl_name() {
             Some(id)
         } else {
-            self.stack.push(id);
+            self.push(id);
             None
         }
     }
 
-    fn extension_context(&mut self) -> PResult<'a> {
+    fn extension_context(&mut self) -> PResult {
         let generic = self.pop_kind(Kind::DependentGenericSignature);
         let module = self.pop_module().ok_or(Failure)?;
         let ty = self.pop_any_generic().ok_or(Failure)?;
@@ -1345,7 +1313,7 @@ impl<'a, 's> Parser<'a, 's> {
         Ok(node)
     }
 
-    fn generic_type(&mut self) -> PResult<'a> {
+    fn generic_type(&mut self) -> PResult {
         let signature = self
             .pop_kind(Kind::DependentGenericSignature)
             .ok_or(Failure)?;
@@ -1354,7 +1322,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.wrap_type(node)
     }
 
-    fn generic_signature(&mut self, has_counts: bool) -> PResult<'a> {
+    fn generic_signature(&mut self, has_counts: bool) -> PResult {
         let mut sig = self.builder(Kind::DependentGenericSignature)?;
         if has_counts {
             while !self.next_if(b'l') {
@@ -1364,42 +1332,20 @@ impl<'a, 's> Parser<'a, 's> {
                     self.index().ok_or(Failure)?.saturating_add(1)
                 };
                 let node = self.alloc_value(Kind::DependentGenericParamCount, count)?;
-                sig.push(node);
+                self.context.push(&mut sig, node);
             }
         } else {
             let node = self.alloc_value(Kind::DependentGenericParamCount, 1)?;
-            sig.push(node);
+            self.context.push(&mut sig, node);
         }
         // Requirements are already on the stack in mangling order; move them
         // into the signature in reverse to restore source order.
-        let mut requirements = Vec::new();
-        while let Some(node) = self.pop_requirement() {
-            requirements.push(node);
-        }
-        for requirement in requirements.into_iter().rev() {
-            sig.push(requirement);
-        }
-        Ok(sig.build())
+        let requirements = self.pop_while(is_requirement);
+        self.context.push_list(&mut sig, requirements);
+        Ok(self.context.build(sig))
     }
 
-    fn pop_requirement(&mut self) -> Option<NodeRef<'a>> {
-        let id = self.stack.last()?.clone();
-        if matches!(
-            id.kind(),
-            Kind::DependentGenericConformanceRequirement
-                | Kind::DependentGenericSameTypeRequirement
-                | Kind::DependentGenericBaseClassRequirement
-                | Kind::DependentGenericLayoutRequirement
-                | Kind::DependentGenericInverseConformanceRequirement
-        ) {
-            let _ = self.stack.pop();
-            Some(id)
-        } else {
-            None
-        }
-    }
-
-    fn generic_requirement(&mut self) -> PResult<'a> {
+    fn generic_requirement(&mut self) -> PResult {
         let checkpoint = self.input.checkpoint();
         let code = self.next_byte().ok_or(Failure)?;
         let (constraint, subject_kind) = match code {
@@ -1441,13 +1387,13 @@ impl<'a, 's> Parser<'a, 's> {
             ReqType::Assoc => {
                 let base = self.generic_param()?;
                 let ty = self.assoc_type_simple(Some(base))?;
-                self.context.add_sub(ty.clone());
+                self.context.add_sub(ty);
                 ty
             }
             ReqType::CompoundAssoc => {
                 let base = self.generic_param()?;
                 let ty = self.assoc_type_compound(Some(base))?;
-                self.context.add_sub(ty.clone());
+                self.context.add_sub(ty);
                 ty
             }
             ReqType::Substitution => self.pop_type().ok_or(Failure)?,
@@ -1479,19 +1425,19 @@ impl<'a, 's> Parser<'a, 's> {
                 let code = LayoutCode::from_byte(byte).ok_or(Failure)?;
                 let builder = self.context.builder_layout(byte).ok_or(Failure)?;
                 let mut node = self.check_budget(builder)?;
-                node.push(subject);
+                self.context.push(&mut node, subject);
                 // `E`/`M` carry a size and an alignment, `e`/`m`/`S` a size.
                 if code.takes_size() {
                     let size = self.index().ok_or(Failure)?;
                     let size = self.alloc_value(Kind::Number, size)?;
-                    node.push(size);
+                    self.context.push(&mut node, size);
                     if code.takes_alignment() {
                         let alignment = self.index().ok_or(Failure)?;
                         let alignment = self.alloc_value(Kind::Number, alignment)?;
-                        node.push(alignment);
+                        self.context.push(&mut node, alignment);
                     }
                 }
-                Ok(node.build())
+                Ok(self.context.build(node))
             }
             ReqConstraint::Inverse => self.with_children_opt(
                 Kind::DependentGenericInverseConformanceRequirement,
@@ -1500,12 +1446,12 @@ impl<'a, 's> Parser<'a, 's> {
         }
     }
 
-    fn generic_param_typed(&mut self) -> PResult<'a> {
+    fn generic_param_typed(&mut self) -> PResult {
         let node = self.generic_param()?;
         self.wrap_type(node)
     }
 
-    fn generic_param(&mut self) -> PResult<'a> {
+    fn generic_param(&mut self) -> PResult {
         if self.next_if(b'd') {
             let depth = self.index().ok_or(Failure)?.saturating_add(1);
             let index = self.index().ok_or(Failure)?;
@@ -1522,73 +1468,68 @@ impl<'a, 's> Parser<'a, 's> {
         self.builtin_generic_param(0, index)
     }
 
-    fn builtin_generic_param(&mut self, depth: u32, index: u32) -> PResult<'a> {
+    fn builtin_generic_param(&mut self, depth: u32, index: u32) -> PResult {
         let mut node = self.builder(Kind::DependentGenericParamType)?;
-        node.set_value(depth);
-        node.set_len(index);
-        self.wrap_type(node.build())
+        node.set_data(NodeData::Number {
+            value: depth,
+            len: index,
+        });
+        let node = self.context.build(node);
+        self.wrap_type(node)
     }
 
-    fn tuple_type(&mut self) -> PResult<'a> {
+    fn tuple_type(&mut self) -> PResult {
         let mut root = self.builder(Kind::Tuple)?;
         if self.pop_kind(Kind::EmptyList).is_none() {
-            let mut elements: Vec<NodeRef<'a>> = Vec::new();
+            let mut elements = List::new();
             loop {
                 let first = self.pop_kind(Kind::FirstElementMarker).is_some();
                 let mut element = self.builder(Kind::TupleElement)?;
                 if let Some(variadic) = self.pop_kind(Kind::VariadicMarker) {
-                    element.push(variadic);
+                    self.context.push(&mut element, variadic);
                 }
                 if let Some(name) = self.pop_kind(Kind::Identifier) {
-                    let name_node = self.context.relabel(&name, Kind::TupleElementName);
-                    element.push(name_node);
+                    let name_node = self.context.relabel(name, Kind::TupleElementName);
+                    self.context.push(&mut element, name_node);
                 }
                 let ty = self.pop_type().ok_or(Failure)?;
-                element.push(ty);
-                elements.push(element.build());
+                self.context.push(&mut element, ty);
+                let element = self.context.build(element);
+                self.context.prepend(&mut elements, element);
                 if first {
                     break;
                 }
             }
-            for element in elements.into_iter().rev() {
-                root.push(element);
-            }
+            self.context.push_list(&mut root, elements);
         }
-        self.wrap_type(root.build())
+        let node = self.context.build(root);
+        self.wrap_type(node)
     }
 
-    fn protocol_list(&mut self) -> PResult<'a, NodeRef<'a>> {
+    fn protocol_list(&mut self) -> PResult {
         let mut list = self.builder(Kind::ProtocolList)?;
         if self.pop_kind(Kind::EmptyList).is_none() {
-            let elements = self.pop_reverse_list(Self::pop_protocol).ok_or(Failure)?;
-            for element in elements.into_iter().rev() {
-                list.push(element);
-            }
+            let elements = self.pop_list(Self::pop_protocol).ok_or(Failure)?;
+            self.context.push_list(&mut list, elements);
         }
-        Ok(list.build())
+        Ok(self.context.build(list))
     }
 
-    fn protocol_list_type(&mut self) -> PResult<'a> {
-        let mut list = self.builder(Kind::ProtocolList)?;
-        if self.pop_kind(Kind::EmptyList).is_none() {
-            let elements = self.pop_reverse_list(Self::pop_protocol).ok_or(Failure)?;
-            for element in elements.into_iter().rev() {
-                list.push(element);
-            }
-        }
-        self.typed(Kind::ProtocolListType, &[list.build()])
+    fn protocol_list_type(&mut self) -> PResult {
+        let list = self.protocol_list()?;
+        self.typed(Kind::ProtocolListType, &[list])
     }
 
-    fn metatype_type(&mut self) -> PResult<'a> {
+    fn metatype_type(&mut self) -> PResult {
         let ty = self.pop_type().ok_or(Failure)?;
         let node = self.typed(Kind::Metatype, &[ty])?;
         Ok(node)
     }
 
-    fn type_wrapper(&mut self, kind: Kind) -> PResult<'a> {
+    fn type_wrapper(&mut self, kind: Kind) -> PResult {
         // These wrappers are built iteratively, so the cursor depth budget does
         // not grow. Count them explicitly: a rejected tree must not be deep
-        // enough to overflow the stack while `Rc` teardown runs.
+        // enough to overflow the stack while it is printed.
         self.wrapper_layers = self.wrapper_layers.saturating_add(1);
         if self.wrapper_layers > self.limits.depth() {
             self.input.exhaust(BudgetKind::ParseDepth);
@@ -1599,13 +1540,13 @@ impl<'a, 's> Parser<'a, 's> {
         Ok(node)
     }
 
-    fn static_entity(&mut self) -> PResult<'a> {
+    fn static_entity(&mut self) -> PResult {
         let entity = self.pop_any().ok_or(Failure)?;
         let node = self.with_children(Kind::Static, &[entity])?;
         Ok(node)
     }
 
-    fn local_identifier(&mut self) -> PResult<'a> {
+    fn local_identifier(&mut self) -> PResult {
         if self.next_if(b'L') {
             let discriminator = self.pop_kind(Kind::Identifier).ok_or(Failure)?;
             let name = self.pop_decl_name().ok_or(Failure)?;
@@ -1622,7 +1563,7 @@ impl<'a, 's> Parser<'a, 's> {
             self.advance(1)?;
             // One ASCII letter: the conversion cannot fail.
             let text = core::str::from_utf8(&related).map_err(|_| Failure)?;
-            let kind = self.alloc_owned(Kind::Identifier, text)?;
+            let kind = self.alloc_text(Kind::Identifier, text)?;
             let name = self.pop_any().ok_or(Failure)?;
             return self.with_children(Kind::RelatedEntityDeclName, &[kind, name]);
         }
@@ -1632,7 +1573,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.with_children(Kind::LocalDeclName, &[number, name])
     }
 
-    fn variable(&mut self) -> PResult<'a> {
+    fn variable(&mut self) -> PResult {
         let ty = self.pop_type().ok_or(Failure)?;
         let _labels = self.pop_kind(Kind::EmptyList);
         let name = self.pop_decl_name().ok_or(Failure)?;
@@ -1646,10 +1587,10 @@ impl<'a, 's> Parser<'a, 's> {
             }
             None => self.builder(Kind::Variable)?,
         };
-        node.push(context);
-        node.push(name);
-        node.push(ty);
-        Ok(node.build())
+        self.context.push(&mut node, context);
+        self.context.push(&mut node, name);
+        self.context.push(&mut node, ty);
+        Ok(self.context.build(node))
     }
 
     fn next_accessor(&mut self) -> Option<u8> {
@@ -1669,9 +1610,9 @@ impl<'a, 's> Parser<'a, 's> {
         }
     }
 
-    fn subscript(&mut self) -> PResult<'a> {
+    fn subscript(&mut self) -> PResult {
         let ty = self.pop_type().ok_or(Failure)?;
-        let labels = self.pop_function_param_labels(&ty)?;
+        let labels = self.pop_function_param_labels(ty)?;
         let accessor = self.next_accessor();
         let context = self.pop_context_any().ok_or(Failure)?;
         let mut node = match accessor {
@@ -1682,19 +1623,19 @@ impl<'a, 's> Parser<'a, 's> {
             }
             None => self.builder(Kind::Subscript)?,
         };
-        node.push(context);
-        node.push_opt(labels);
-        node.push(ty);
-        Ok(node.build())
+        self.context.push(&mut node, context);
+        self.context.push_opt(&mut node, labels);
+        self.context.push(&mut node, ty);
+        Ok(self.context.build(node))
     }
 
-    fn function_entity(&mut self) -> PResult<'a> {
+    fn function_entity(&mut self) -> PResult {
         let code = self.next_byte().ok_or(Failure)?;
         match code {
             b'C' | b'c' => {
                 let private = self.pop_kind(Kind::PrivateDeclName);
                 let ty = self.pop_type().ok_or(Failure)?;
-                let labels = self.pop_function_param_labels(&ty)?;
+                let labels = self.pop_function_param_labels(ty)?;
                 let context = self.pop_context_any().ok_or(Failure)?;
                 let kind = if code == b'C' {
                     Kind::Allocator
@@ -1712,8 +1653,8 @@ impl<'a, 's> Parser<'a, 's> {
                 };
                 let builder = self.context.builder_deinit(kind);
                 let mut node = self.check_budget(builder)?;
-                node.push(context);
-                Ok(node.build())
+                self.context.push(&mut node, context);
+                Ok(self.context.build(node))
             }
             b'U' | b'u' => {
                 let index = self.index().ok_or(Failure)?;
@@ -1726,9 +1667,9 @@ impl<'a, 's> Parser<'a, 's> {
                 };
                 let builder = self.context.builder_index(kind, index);
                 let mut node = self.check_budget(builder)?;
-                node.push(context);
-                node.push(ty);
-                Ok(node.build())
+                self.context.push(&mut node, context);
+                self.context.push(&mut node, ty);
+                Ok(self.context.build(node))
             }
             b'A' => {
                 let index = self.index().ok_or(Failure)?;
@@ -1737,8 +1678,8 @@ impl<'a, 's> Parser<'a, 's> {
                     .context
                     .builder_index(Kind::DefaultArgumentInitializer, index);
                 let mut node = self.check_budget(builder)?;
-                node.push(context);
-                Ok(node.build())
+                self.context.push(&mut node, context);
+                Ok(self.context.build(node))
             }
             b'i' => {
                 let context = self.pop_context_any().ok_or(Failure)?;
@@ -1763,7 +1704,7 @@ impl<'a, 's> Parser<'a, 's> {
             }
             b'm' => {
                 let ty = self.pop_type().ok_or(Failure)?;
-                let labels = self.pop_function_param_labels(&ty)?;
+                let labels = self.pop_function_param_labels(ty)?;
                 let name = self.pop_decl_name().ok_or(Failure)?;
                 let context = self.pop_context_any().ok_or(Failure)?;
                 self.with_children_opt(Kind::Macro, &[Some(context), Some(name), labels, Some(ty)])
@@ -1773,7 +1714,7 @@ impl<'a, 's> Parser<'a, 's> {
         }
     }
 
-    fn macro_expansion(&mut self) -> PResult<'a> {
+    fn macro_expansion(&mut self) -> PResult {
         let code = self.next_byte().ok_or(Failure)?;
         if code == b'X' {
             let line = self.index().ok_or(Failure)?;
@@ -1827,17 +1768,17 @@ impl<'a, 's> Parser<'a, 's> {
             }
             None => self.builder(kind)?,
         };
-        node.push(context);
+        self.context.push(&mut node, context);
         if let Some(attached_name) = attached_name {
-            node.push(attached_name);
+            self.context.push(&mut node, attached_name);
         }
-        node.push(macro_name);
-        node.push(discriminator);
-        node.push_opt(private);
-        Ok(node.build())
+        self.context.push(&mut node, macro_name);
+        self.context.push(&mut node, discriminator);
+        self.context.push_opt(&mut node, private);
+        Ok(self.context.build(node))
     }
 
-    fn dependent_conformance_index(&mut self) -> Option<NodeRef<'a>> {
+    fn dependent_conformance_index(&mut self) -> Option<NodeId> {
         let index = self.index()?;
         if index == 0 {
             return None;
@@ -1848,10 +1789,10 @@ impl<'a, 's> Parser<'a, 's> {
         self.alloc_value(Kind::Number, index - 2).ok()
     }
 
-    fn pop_dependent_conformance(&mut self) -> Option<NodeRef<'a>> {
+    fn pop_dependent_conformance(&mut self) -> Option<NodeId> {
         let id = self.pop_any()?;
         if matches!(
-            id.kind(),
+            self.context.kind(id),
             Kind::DependentProtocolConformanceRoot
                 | Kind::DependentProtocolConformanceInherited
                 | Kind::DependentProtocolConformanceAssociated
@@ -1859,19 +1800,19 @@ impl<'a, 's> Parser<'a, 's> {
         ) {
             Some(id)
         } else {
-            self.stack.push(id);
+            self.push(id);
             None
         }
     }
 
-    fn retroactive_conformance(&mut self) -> PResult<'a> {
+    fn retroactive_conformance(&mut self) -> PResult {
         let index = self.index().ok_or(Failure)?;
         let index = self.alloc_value(Kind::Number, index)?;
         let conformance = self.pop_any().ok_or(Failure)?;
         self.with_children(Kind::RetroactiveConformance, &[index, conformance])
     }
 
-    fn type_metadata(&mut self) -> PResult<'a> {
+    fn type_metadata(&mut self) -> PResult {
         let inner = self.pop_any().ok_or(Failure)?;
         self.global(Global::TypeMetadata, inner)
     }
@@ -1879,59 +1820,58 @@ impl<'a, 's> Parser<'a, 's> {
     /// `type protocol-conformance 'Wl'` or `'WL'`: a lazy witness table
     /// accessor or cache variable, whose children are the type and the
     /// conformance.
-    fn lazy_witness_table(&mut self, code: Global) -> PResult<'a> {
+    fn lazy_witness_table(&mut self, code: Global) -> PResult {
         let conformance = self.pop_protocol_conformance().ok_or(Failure)?;
         let ty = self.pop_type().ok_or(Failure)?;
         let mut node = self.global_builder(code, GlobalOperand::None)?;
-        node.push(ty);
-        node.push(conformance);
-        Ok(node.build())
+        self.context.push(&mut node, ty);
+        self.context.push(&mut node, conformance);
+        Ok(self.context.build(node))
     }
 
     /// `context (decl-name '_')+ 'WZ'` or `'Wz'`: a global one-time
     /// initialization function or token for the listed variables.
-    fn global_variable_once(&mut self, code: Global) -> PResult<'a> {
-        let mut names = Vec::new();
+    fn global_variable_once(&mut self, code: Global) -> PResult {
+        let mut names = List::new();
         while self.pop_kind(Kind::FirstElementMarker).is_some() {
-            names.push(self.pop_decl_name().ok_or(Failure)?);
+            let name = self.pop_decl_name().ok_or(Failure)?;
+            self.context.prepend(&mut names, name);
         }
         if names.is_empty() {
             return Err(Failure);
         }
         let mut list = self.builder(Kind::GlobalVariableOnceDeclList)?;
-        for name in names.into_iter().rev() {
-            list.push(name);
-        }
-        let list = list.build();
+        self.context.push_list(&mut list, names);
+        let list = self.context.build(list);
         let context = self.pop_context_any().ok_or(Failure)?;
         let mut node = self.global_builder(code, GlobalOperand::None)?;
-        node.push(context);
-        node.push(list);
-        Ok(node.build())
+        self.context.push(&mut node, context);
+        self.context.push(&mut node, list);
+        Ok(self.context.build(node))
     }
 
-    fn global(&mut self, code: Global, inner: impl Into<Option<NodeRef<'a>>>) -> PResult<'a> {
+    fn global(&mut self, code: Global, inner: impl Into<Option<NodeId>>) -> PResult {
         let mut node = self.global_builder(code, GlobalOperand::None)?;
-        node.push_opt(inner.into());
-        Ok(node.build())
+        self.context.push_opt(&mut node, inner.into());
+        Ok(self.context.build(node))
     }
 
     fn global_index(
         &mut self,
         code: Global,
-        inner: impl Into<Option<NodeRef<'a>>>,
+        inner: impl Into<Option<NodeId>>,
         index: u32,
-    ) -> PResult<'a> {
+    ) -> PResult {
         let mut node = self.global_builder(code, GlobalOperand::Index(index))?;
-        node.push_opt(inner.into());
-        Ok(node.build())
+        self.context.push_opt(&mut node, inner.into());
+        Ok(self.context.build(node))
     }
 
     #[expect(
         clippy::too_many_lines,
         reason = "one match arm per grammar production"
     )]
-    fn impl_function_type(&mut self) -> PResult<'a> {
+    fn impl_function_type(&mut self) -> PResult {
         let pattern = self.next_if(b's');
         let invocation = !pattern && self.next_if(b'I');
         let mut node = self.builder(Kind::ImplFunctionType)?;
@@ -1944,17 +1884,17 @@ impl<'a, 's> Parser<'a, 's> {
                     .ok_or(Failure)?;
                 let _pseudo = self.next_if(b'P');
                 let mut subs = self.builder(Kind::ImplPatternSubstitutions)?;
-                subs.push(signature);
-                subs.push(list);
-                subs.push_opt(retroactive);
-                let subs = subs.build();
-                node.push(subs);
+                self.context.push(&mut subs, signature);
+                self.context.push(&mut subs, list);
+                self.context.push_opt(&mut subs, retroactive);
+                let subs = self.context.build(subs);
+                self.context.push(&mut node, subs);
             } else {
                 let mut subs = self.builder(Kind::ImplInvocationSubstitutions)?;
-                subs.push(list);
-                subs.push_opt(retroactive);
-                let subs = subs.build();
-                node.push(subs);
+                self.context.push(&mut subs, list);
+                self.context.push_opt(&mut subs, retroactive);
+                let subs = self.context.build(subs);
+                self.context.push(&mut node, subs);
             }
         }
         let signature = self.pop_kind(Kind::DependentGenericSignature);
@@ -1964,29 +1904,32 @@ impl<'a, 's> Parser<'a, 's> {
 
         if self.next_if(b'e') {
             let child = self.alloc(Kind::ImplEscaping)?;
-            node.push(child);
+            self.context.push(&mut node, child);
         }
         if self.next_if(b'A') {
             let child = self.alloc(Kind::ImplErasedIsolation)?;
-            node.push(child);
+            self.context.push(&mut node, child);
         }
         if self.next_if(b'N') {
             let child = self.alloc(Kind::ImplNonisolatedNonsending)?;
-            node.push(child);
+            self.context.push(&mut node, child);
         }
         if self.next_if(b'O') {
             let callable = self.next_if(b'o');
-            node.push(self.impl_child(Kind::ImplCalledOnce, u8::from(callable))?);
+            let child = self.impl_child(Kind::ImplCalledOnce, u8::from(callable))?;
+            self.context.push(&mut node, child);
         }
         if matches!(self.peek(), Some(b'd' | b'l' | b'f' | b'r')) {
             let code = self.next_byte().ok_or(Failure)?;
-            node.push(self.impl_child(Kind::ImplDifferentiabilityKind, code)?);
+            let child = self.impl_child(Kind::ImplDifferentiabilityKind, code)?;
+            self.context.push(&mut node, child);
         }
         let callee = self.next_byte().ok_or(Failure)?;
         if !matches!(callee, b'y' | b'g' | b'x' | b't') {
             return Err(Failure);
         }
-        node.push(self.impl_child(Kind::ImplCalleeConvention, callee)?);
+        let child = self.impl_child(Kind::ImplCalleeConvention, callee)?;
+        self.context.push(&mut node, child);
 
         // Optional function representation.
         let representation_checkpoint = self.input.checkpoint();
@@ -2017,89 +1960,88 @@ impl<'a, 's> Parser<'a, 's> {
             if with_clang_type {
                 return Err(Failure);
             }
-            node.push(self.impl_child(Kind::ImplFunctionConvention, code)?);
+            let child = self.impl_child(Kind::ImplFunctionConvention, code)?;
+            self.context.push(&mut node, child);
         }
 
         if matches!(self.peek(), Some(b'A' | b'I' | b'G')) {
             let code = self.next_byte().ok_or(Failure)?;
-            node.push(self.impl_child(Kind::ImplCoroutineKind, code)?);
+            let child = self.impl_child(Kind::ImplCoroutineKind, code)?;
+            self.context.push(&mut node, child);
         }
         if self.next_if(b'h') {
             let child = self.alloc(Kind::ImplSendable)?;
-            node.push(child);
+            self.context.push(&mut node, child);
         }
         if self.next_if(b'H') {
             let child = self.alloc(Kind::ImplAsync)?;
-            node.push(child);
+            self.context.push(&mut node, child);
         }
         if self.next_if(b'T') {
             let child = self.alloc(Kind::ImplSendingResult)?;
-            node.push(child);
+            self.context.push(&mut node, child);
         }
         if let Some(signature) = signature {
-            node.push(signature);
+            self.context.push(&mut node, signature);
         }
 
-        let mut conventions = Vec::new();
+        // Entries that this production adds; it does not nest.
+        self.context.scratch().entries.clear();
         while let Some(code) = self.peek_param_convention() {
-            conventions.push(self.impl_entry(Kind::ImplParameter, code)?);
+            self.impl_entry(Kind::ImplParameter, code)?;
         }
         while let Some(code) = self.peek_result_convention() {
-            conventions.push(self.impl_entry(Kind::ImplResult, code)?);
+            self.impl_entry(Kind::ImplResult, code)?;
         }
         while self.next_if(b'Y') {
             let code = self.peek().ok_or(Failure)?;
-            conventions.push(self.impl_entry(Kind::ImplYield, code)?);
+            self.impl_entry(Kind::ImplYield, code)?;
         }
         if self.next_if(b'z') {
             let code = self.peek().ok_or(Failure)?;
-            conventions.push(self.impl_entry(Kind::ImplErrorResult, code)?);
+            self.impl_entry(Kind::ImplErrorResult, code)?;
         }
         if !self.next_if(b'_') {
             return Err(Failure);
         }
         // Attach the mangled types in reverse order.
-        for entry in conventions.iter_mut().rev() {
+        for index in (0..self.context.scratch().entries.len()).rev() {
             let ty = self.pop_type().ok_or(Failure)?;
-            entry.push(ty);
+            let mut entry = self.context.scratch().entries[index];
+            self.context.push(&mut entry, ty);
+            self.context.scratch().entries[index] = entry;
         }
-        for entry in conventions {
-            node.push(entry.build());
+        for index in 0..self.context.scratch().entries.len() {
+            let entry = self.context.scratch().entries[index];
+            let entry = self.context.build(entry);
+            self.context.push(&mut node, entry);
         }
-        self.wrap_type(node.build())
+        let node = self.context.build(node);
+        self.wrap_type(node)
     }
 
     /// A one-byte `Impl*` child.
-    fn impl_child(&mut self, kind: Kind, code: u8) -> PResult<'a> {
+    fn impl_child(&mut self, kind: Kind, code: u8) -> PResult {
         let builder = self.context.builder_impl(kind, code);
-        Ok(self.check_budget(builder)?.build())
+        self.finish_builder(builder)
     }
 
-    fn pop_retroactive_conformances(&mut self) -> PResult<'a, Option<NodeRef<'a>>> {
-        let mut conformances = Vec::new();
-        while let Some(id) = self.stack.last().cloned() {
-            if id.kind() != Kind::RetroactiveConformance {
-                break;
-            }
-            let _ = self.stack.pop();
-            conformances.push(id);
-        }
+    fn pop_retroactive_conformances(&mut self) -> PResult<Option<NodeId>> {
+        let conformances = self.pop_while(|kind| kind == Kind::RetroactiveConformance);
         if conformances.is_empty() {
             return Ok(None);
         }
         let mut list = self.builder(Kind::TypeList)?;
-        for conformance in conformances.into_iter().rev() {
-            list.push(conformance);
-        }
-        Ok(Some(list.build()))
+        self.context.push_list(&mut list, conformances);
+        Ok(Some(self.context.build(list)))
     }
 
-    fn pop_bound_type_list(&mut self) -> PResult<'a, NodeRef<'a>> {
+    fn pop_bound_type_list(&mut self) -> PResult {
         let mut list = self.builder(Kind::TypeList)?;
-        let mut types = Vec::new();
+        let mut types = List::new();
         loop {
             while let Some(ty) = self.pop_type() {
-                types.push(ty);
+                self.context.prepend(&mut types, ty);
             }
             if self.pop_kind(Kind::EmptyList).is_some() {
                 break;
@@ -2108,10 +2050,8 @@ impl<'a, 's> Parser<'a, 's> {
                 return Err(Failure);
             }
         }
-        for ty in types.into_iter().rev() {
-            list.push(ty);
-        }
-        Ok(list.build())
+        self.context.push_list(&mut list, types);
+        Ok(self.context.build(list))
     }
 
     fn peek_param_convention(&self) -> Option<u8> {
@@ -2143,10 +2083,11 @@ impl<'a, 's> Parser<'a, 's> {
         .then_some(byte)
     }
 
-    fn impl_entry(&mut self, kind: Kind, convention: u8) -> PResult<'a, Builder<'a>> {
+    fn impl_entry(&mut self, kind: Kind, convention: u8) -> PResult<()> {
         self.advance(1)?;
         let mut entry = self.builder(kind)?;
-        entry.push(self.impl_child(Kind::ImplConvention, convention)?);
+        let child = self.impl_child(Kind::ImplConvention, convention)?;
+        self.context.push(&mut entry, child);
         // Optional differentiability, sending, isolation and implicit-leading
         // markers, in that order.
         for marker in 0..4 {
@@ -2163,13 +2104,14 @@ impl<'a, 's> Parser<'a, 's> {
                     2 => Kind::ImplIsolated,
                     _ => Kind::ImplImplicitLeading,
                 })?;
-                entry.push(node);
+                self.context.push(&mut entry, node);
             }
         }
-        Ok(entry)
+        self.context.scratch().entries.push(entry);
+        Ok(())
     }
 
-    fn runtime_record(&mut self) -> PResult<'a> {
+    fn runtime_record(&mut self) -> PResult {
         let code = self.next_byte().ok_or(Failure)?;
         match code {
             b'n' => {
@@ -2248,7 +2190,7 @@ impl<'a, 's> Parser<'a, 's> {
         clippy::too_many_lines,
         reason = "one match arm per grammar production"
     )]
-    fn metatype_global(&mut self) -> PResult<'a> {
+    fn metatype_global(&mut self) -> PResult {
         let code = self.next_byte().ok_or(Failure)?;
         match code {
             b'f' => {
@@ -2362,7 +2304,7 @@ impl<'a, 's> Parser<'a, 's> {
         clippy::too_many_lines,
         reason = "one match arm per grammar production"
     )]
-    fn witness(&mut self) -> PResult<'a> {
+    fn witness(&mut self) -> PResult {
         let code = self.next_byte().ok_or(Failure)?;
         match code {
             b'P' => {
@@ -2399,10 +2341,10 @@ impl<'a, 's> Parser<'a, 's> {
                     Global::AssociatedTypeWitnessTableAccessor,
                     GlobalOperand::None,
                 )?;
-                node.push(conformance);
-                node.push(conforming);
-                node.push(protocol_ty);
-                Ok(node.build())
+                self.context.push(&mut node, conformance);
+                self.context.push(&mut node, conforming);
+                self.context.push(&mut node, protocol_ty);
+                Ok(self.context.build(node))
             }
             b'b' => {
                 let protocol_ty = self.pop_type().ok_or(Failure)?;
@@ -2411,9 +2353,9 @@ impl<'a, 's> Parser<'a, 's> {
                     Global::BaseProtocolWitnessTableAccessor,
                     GlobalOperand::None,
                 )?;
-                node.push(conformance);
-                node.push(protocol_ty);
-                Ok(node.build())
+                self.context.push(&mut node, conformance);
+                self.context.push(&mut node, protocol_ty);
+                Ok(self.context.build(node))
             }
             b'S' => {
                 let inner = self.pop_protocol().ok_or(Failure)?;
@@ -2432,8 +2374,8 @@ impl<'a, 's> Parser<'a, 's> {
                 let inner = self.pop_any().ok_or(Failure)?;
                 let mut node = self
                     .global_builder(Global::FieldOffset, GlobalOperand::Directness(directness))?;
-                node.push(inner);
-                Ok(node.build())
+                self.context.push(&mut node, inner);
+                Ok(self.context.build(node))
             }
             b'C' => {
                 let inner = self.pop_any().ok_or(Failure)?;
@@ -2470,7 +2412,7 @@ impl<'a, 's> Parser<'a, 's> {
         clippy::too_many_lines,
         reason = "one match arm per grammar production"
     )]
-    fn thunk_or_specialization(&mut self) -> PResult<'a> {
+    fn thunk_or_specialization(&mut self) -> PResult {
         let code = self.next_byte().ok_or(Failure)?;
         match code {
             b'o' => self.attribute(AttributeKind::Objc),
@@ -2501,10 +2443,10 @@ impl<'a, 's> Parser<'a, 's> {
                 let first = self.pop_type().ok_or(Failure)?;
                 let second = self.pop_type().ok_or(Failure)?;
                 let mut node = self.global_builder(code, GlobalOperand::None)?;
-                node.push_opt(signature);
-                node.push(first);
-                node.push(second);
-                Ok(node.build())
+                self.context.push_opt(&mut node, signature);
+                self.context.push(&mut node, first);
+                self.context.push(&mut node, second);
+                Ok(self.context.build(node))
             }
             b'j' => {
                 let inner = self.pop_any().ok_or(Failure)?;
@@ -2526,9 +2468,9 @@ impl<'a, 's> Parser<'a, 's> {
                 let conformance = self.pop_protocol_conformance().ok_or(Failure)?;
                 let mut node =
                     self.global_builder(Global::ProtocolWitnessThunk, GlobalOperand::None)?;
-                node.push(conformance);
-                node.push(entity);
-                Ok(node.build())
+                self.context.push(&mut node, conformance);
+                self.context.push(&mut node, entity);
+                Ok(self.context.build(node))
             }
             b'S' => {
                 let inner = self.pop_any().ok_or(Failure)?;
@@ -2556,7 +2498,7 @@ impl<'a, 's> Parser<'a, 's> {
                 };
                 let operand = GlobalOperand::IndexAndResume { index, style };
                 let node = self.global_builder(Global::ResumePartialFunction, operand)?;
-                Ok(node.build())
+                Ok(self.context.build(node))
             }
             b'v' => {
                 let index = self.index().ok_or(Failure)?;
@@ -2595,8 +2537,8 @@ impl<'a, 's> Parser<'a, 's> {
                 let text = core::str::from_utf8(&params[..len]).map_err(|_| Failure)?;
                 let mut node =
                     self.global_builder(Global::OutlinedBridgedMethod, GlobalOperand::None)?;
-                node.set_text(Some(Cow::Owned(text.into())));
-                Ok(node.build())
+                self.context.set_text(&mut node, text);
+                Ok(self.context.build(node))
             }
             b'l' => {
                 let assoc = self.pop_assoc_type_name().ok_or(Failure)?;
@@ -2620,19 +2562,19 @@ impl<'a, 's> Parser<'a, 's> {
                     Global::DefaultAssociatedConformanceAccessor
                 };
                 let mut node = self.global_builder(code, GlobalOperand::None)?;
-                node.push(proto_ty);
-                node.push(subject);
-                node.push(requirement);
-                Ok(node.build())
+                self.context.push(&mut node, proto_ty);
+                self.context.push(&mut node, subject);
+                self.context.push(&mut node, requirement);
+                Ok(self.context.build(node))
             }
             b'b' => {
                 let requirement = self.pop_protocol().ok_or(Failure)?;
                 let proto_ty = self.pop_type().ok_or(Failure)?;
                 let mut node =
                     self.global_builder(Global::BaseConformanceDescriptor, GlobalOperand::None)?;
-                node.push(proto_ty);
-                node.push(requirement);
-                Ok(node.build())
+                self.context.push(&mut node, proto_ty);
+                self.context.push(&mut node, requirement);
+                Ok(self.context.build(node))
             }
             b'J' => self.auto_diff_thunk(),
             b'K' | b'k' => self.keypath_thunk(code),
@@ -2641,14 +2583,13 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// Move every operand left on the stack into `builder`, preserving order.
-    fn drain_stack_into(&mut self, builder: &mut Builder<'a>) {
-        for id in core::mem::take(&mut self.stack) {
-            builder.push(id);
-        }
+    fn drain_stack_into(&mut self, builder: &mut Builder) {
+        let operands = self.pop_while(|_| true);
+        self.context.push_list(builder, operands);
     }
 
     /// `AutoDiffFunctionKind` (`f`, `r`, `d`, `p`).
-    fn auto_diff_kind(&mut self) -> PResult<'a> {
+    fn auto_diff_kind(&mut self) -> PResult {
         let code = AutoDiffCode::from_byte(self.next_byte().ok_or(Failure)?).ok_or(Failure)?;
         if !matches!(
             code,
@@ -2662,10 +2603,10 @@ impl<'a, 's> Parser<'a, 's> {
         let builder = self
             .context
             .builder_autodiff(Kind::AutoDiffFunctionKind, code);
-        Ok(self.check_budget(builder)?.build())
+        self.finish_builder(builder)
     }
 
-    fn index_subset(&mut self) -> PResult<'a, NodeRef<'a>> {
+    fn index_subset(&mut self) -> PResult {
         let mut text = [0_u8; 64];
         let mut len = 0_usize;
         while let Some(byte) = self.peek() {
@@ -2684,10 +2625,10 @@ impl<'a, 's> Parser<'a, 's> {
         }
         // `S`/`U` bytes only: the conversion cannot fail.
         let text = core::str::from_utf8(&text[..len]).map_err(|_| Failure)?;
-        self.alloc_owned(Kind::IndexSubset, text)
+        self.alloc_text(Kind::IndexSubset, text)
     }
 
-    fn keypath_thunk(&mut self, code: u8) -> PResult<'a> {
+    fn keypath_thunk(&mut self, code: u8) -> PResult {
         let mut flavor = 0_u8;
         if self.next_if(b'm') {
             if self.next_if(b'u') {
@@ -2699,12 +2640,9 @@ impl<'a, 's> Parser<'a, 's> {
             }
         }
         let serialized = self.next_if(b'q');
-        let mut types = Vec::new();
-        while let Some(ty) = self.pop_type() {
-            types.push(ty);
-        }
+        let types = self.pop_types();
         let mut first = self.pop_any().ok_or(Failure)?;
-        let signature = if first.kind() == Kind::DependentGenericSignature {
+        let signature = if self.context.kind(first) == Kind::DependentGenericSignature {
             let decl = self.pop_any().ok_or(Failure)?;
             let signature = first;
             first = decl;
@@ -2722,47 +2660,45 @@ impl<'a, 's> Parser<'a, 's> {
         };
         let builder = self.context.builder_keypath(kind);
         let mut node = self.check_budget(builder)?;
-        node.push(first);
-        node.push_opt(signature);
-        for ty in types.into_iter().rev() {
-            node.push(ty);
-        }
+        self.context.push(&mut node, first);
+        self.context.push_opt(&mut node, signature);
+        self.context.push_list(&mut node, types);
         if serialized {
             let marker = self.alloc(Kind::IsSerialized)?;
-            node.push(marker);
+            self.context.push(&mut node, marker);
         }
-        Ok(node.build())
+        Ok(self.context.build(node))
     }
 
-    fn auto_diff_thunk(&mut self) -> PResult<'a> {
+    fn auto_diff_thunk(&mut self) -> PResult {
         match self.peek() {
             Some(b'S') => {
                 self.advance(1)?;
                 let mut node = self.builder(Kind::AutoDiffSubsetParametersThunk)?;
-                if self.stack.is_empty() {
+                if self.context.stack().is_empty() {
                     // The printer requires at least one operand before the
                     // function kind; an empty prefix is not printable.
                     return Err(Failure);
                 }
                 self.drain_stack_into(&mut node);
                 let kind = self.auto_diff_kind()?;
-                node.push(kind);
+                self.context.push(&mut node, kind);
                 let params = self.index_subset()?;
-                node.push(params);
+                self.context.push(&mut node, params);
                 if !self.next_if(b'p') {
                     return Err(Failure);
                 }
                 let results = self.index_subset()?;
-                node.push(results);
+                self.context.push(&mut node, results);
                 if !self.next_if(b'r') {
                     return Err(Failure);
                 }
                 let to_params = self.index_subset()?;
-                node.push(to_params);
+                self.context.push(&mut node, to_params);
                 if !self.next_if(b'P') {
                     return Err(Failure);
                 }
-                Ok(node.build())
+                Ok(self.context.build(node))
             }
             Some(b'O') => {
                 self.advance(1)?;
@@ -2770,12 +2706,12 @@ impl<'a, 's> Parser<'a, 's> {
                 let signature = self.pop_kind(Kind::DependentGenericSignature);
                 let first = self.pop_type().ok_or(Failure)?;
                 let second = self.pop_type().ok_or(Failure)?;
-                node.push(second);
-                node.push(first);
-                node.push_opt(signature);
+                self.context.push(&mut node, second);
+                self.context.push(&mut node, first);
+                self.context.push_opt(&mut node, signature);
                 let kind = self.auto_diff_kind()?;
-                node.push(kind);
-                Ok(node.build())
+                self.context.push(&mut node, kind);
+                Ok(self.context.build(node))
             }
             _ => {
                 let vtable = self.next_if(b'V');
@@ -2787,23 +2723,23 @@ impl<'a, 's> Parser<'a, 's> {
                 let mut node = self.builder(kind)?;
                 self.drain_stack_into(&mut node);
                 let code = self.auto_diff_kind()?;
-                node.push(code);
+                self.context.push(&mut node, code);
                 let params = self.index_subset()?;
-                node.push(params);
+                self.context.push(&mut node, params);
                 if !self.next_if(b'p') {
                     return Err(Failure);
                 }
                 let results = self.index_subset()?;
-                node.push(results);
+                self.context.push(&mut node, results);
                 if !self.next_if(b'r') {
                     return Err(Failure);
                 }
-                Ok(node.build())
+                Ok(self.context.build(node))
             }
         }
     }
 
-    fn differentiability_witness(&mut self) -> PResult<'a> {
+    fn differentiability_witness(&mut self) -> PResult {
         let mut node = self.builder(Kind::DifferentiabilityWitness)?;
         let signature = self.pop_kind(Kind::DependentGenericSignature);
         self.drain_stack_into(&mut node);
@@ -2814,22 +2750,22 @@ impl<'a, 's> Parser<'a, 's> {
             _ => return Err(Failure),
         };
         let kind_node = self.alloc_value(Kind::Number, u32::from(raw_kind))?;
-        node.push(kind_node);
+        self.context.push(&mut node, kind_node);
         let params = self.index_subset()?;
-        node.push(params);
+        self.context.push(&mut node, params);
         if !self.next_if(b'p') {
             return Err(Failure);
         }
         let results = self.index_subset()?;
-        node.push(results);
+        self.context.push(&mut node, results);
         if !self.next_if(b'r') {
             return Err(Failure);
         }
-        node.push_opt(signature);
-        Ok(node.build())
+        self.context.push_opt(&mut node, signature);
+        Ok(self.context.build(node))
     }
 
-    fn function_specialization(&mut self) -> PResult<'a> {
+    fn function_specialization(&mut self) -> PResult {
         let _serialized = self.next_if(b'q');
         let _async_removed = self.next_if(b'a');
         let representation_changed = self.next_if(b'r');
@@ -2842,35 +2778,32 @@ impl<'a, 's> Parser<'a, 's> {
             .builder_function_signature_specialization(representation_changed);
         let mut spec = self.check_budget(builder)?;
         if representation_changed {
-            return Ok(spec.build());
+            return Ok(self.context.build(spec));
         }
-        let mut params = Vec::new();
+        // Parameters that this production adds; it does not nest.
+        self.context.scratch().params.clear();
         while self.peek().is_some_and(|b| b != b'_') {
-            params.push(self.func_spec_param(false)?);
+            self.func_spec_param(false)?;
         }
         if !self.next_if(b'_') {
             return Err(Failure);
         }
         if !self.next_if(b'n') {
-            params.push(self.func_spec_param(true)?);
+            self.func_spec_param(true)?;
         }
         // Attach payloads from the operand stack in reverse parameter order,
         // then store the parameters in source order.
-        let mut attached = Vec::with_capacity(params.len());
-        for param in params.into_iter().rev() {
-            attached.push(self.func_spec_attach(param)?);
+        let mut attached = List::new();
+        while let Some(param) = self.context.scratch().params.pop() {
+            let param = self.func_spec_attach(param)?;
+            self.context.prepend(&mut attached, param);
         }
-        for param in attached.into_iter().rev() {
-            spec.push(param);
-        }
-        Ok(spec.build())
+        self.context.push_list(&mut spec, attached);
+        Ok(self.context.build(spec))
     }
 
-    fn func_spec_param(&mut self, is_return: bool) -> PResult<'a, ParamBuilder<'a>> {
-        let mut param = ParamBuilder {
-            is_return,
-            children: Vec::new(),
-        };
+    fn func_spec_param(&mut self, is_return: bool) -> PResult<()> {
+        let mut param = List::new();
         let code = self.next_byte().ok_or(Failure)?;
         match code {
             b'n' => {}
@@ -2880,7 +2813,7 @@ impl<'a, 's> Parser<'a, 's> {
                 let index = self.natural().ok_or(Failure)?;
                 self.func_spec_kind(&mut param, 11)?;
                 let payload = self.alloc_value(Kind::FuncSpecNumber, index)?;
-                param.children.push(payload);
+                self.context.prepend(&mut param, payload);
             }
             b'p' => self.func_spec_propagation(&mut param)?,
             b'e' | b'd' | b'g' | b'o' => {
@@ -2908,16 +2841,20 @@ impl<'a, 's> Parser<'a, 's> {
             b'r' => self.func_spec_kind(&mut param, 8)?,
             _ => return Err(Failure),
         }
-        Ok(param)
-    }
-
-    fn func_spec_kind(&mut self, param: &mut ParamBuilder<'a>, code: u32) -> PResult<'a, ()> {
-        let node = self.alloc_value(Kind::FuncSpecKind, code)?;
-        param.children.push(node);
+        self.context.scratch().params.push(Param {
+            is_return,
+            reversed: param,
+        });
         Ok(())
     }
 
-    fn func_spec_propagation(&mut self, param: &mut ParamBuilder<'a>) -> PResult<'a, ()> {
+    fn func_spec_kind(&mut self, param: &mut List, code: u32) -> PResult<()> {
+        let node = self.alloc_value(Kind::FuncSpecKind, code)?;
+        self.context.prepend(param, node);
+        Ok(())
+    }
+
+    fn func_spec_propagation(&mut self, param: &mut List) -> PResult<()> {
         loop {
             let checkpoint = self.input.checkpoint();
             let Some(byte) = self.next_byte() else { break };
@@ -2939,8 +2876,8 @@ impl<'a, 's> Parser<'a, 's> {
                     let text =
                         core::str::from_utf8(self.input.bytes_between(start, end).ok_or(Failure)?)
                             .map_err(|_| Failure)?;
-                    let node = self.alloc_owned(Kind::Identifier, text)?;
-                    param.children.push(node);
+                    let node = self.alloc_text(Kind::Identifier, text)?;
+                    self.context.prepend(param, node);
                 }
                 b's' => {
                     let encoding = self.next_byte().ok_or(Failure)?;
@@ -2951,8 +2888,8 @@ impl<'a, 's> Parser<'a, 's> {
                         b'c' => "objc",
                         _ => return Err(Failure),
                     };
-                    let payload = self.alloc_owned(Kind::Identifier, text)?;
-                    param.children.push(payload);
+                    let payload = self.alloc_text(Kind::Identifier, text)?;
+                    self.context.prepend(param, payload);
                 }
                 b'k' => self.func_spec_kind(param, 9)?,
                 _ => {
@@ -2966,124 +2903,104 @@ impl<'a, 's> Parser<'a, 's> {
 
     /// Pop the payloads a parameter needs from the operand stack and insert
     /// them after their kind tags, in reference print order.
-    fn func_spec_attach(&mut self, param: ParamBuilder<'a>) -> PResult<'a> {
-        let mut kinds = Vec::new();
-        for child in &param.children {
-            if child.kind() == Kind::FuncSpecKind {
-                kinds.push(child.clone());
+    fn func_spec_attach(&mut self, param: Param) -> PResult {
+        let Param {
+            is_return,
+            mut reversed,
+        } = param;
+        let mut children = List::new();
+        // What follows the next kind tag.
+        let mut operands = List::new();
+        while let Some(child) = self.context.pop_first(&mut reversed) {
+            if self.context.kind(child) != Kind::FuncSpecKind {
+                self.context.prepend(&mut operands, child);
+                continue;
             }
+            let raw = self.context.node(child).number_value();
+            let payload = self.func_spec_payload(raw)?;
+            let mut group = List::new();
+            self.context.append(&mut group, child);
+            self.context.join(&mut group, operands);
+            self.context.join(&mut group, payload);
+            self.context.join(&mut group, children);
+            children = group;
+            operands = List::new();
         }
-        let mut payloads: Vec<Vec<NodeRef<'a>>> = Vec::new();
-        for kind in kinds.iter().rev() {
-            let raw = kind.number_value();
-            let mut buffer = Vec::new();
-            match raw {
-                5 | 12 => {
-                    let mut types = Vec::new();
-                    while let Some(ty) = self.pop_type() {
-                        types.push(ty);
-                    }
-                    let ident = self.pop_kind(Kind::Identifier).ok_or(Failure)?;
-                    buffer.push(ident);
-                    for ty in types.into_iter().rev() {
-                        buffer.push(ty);
-                    }
-                }
-                9 => {
-                    let first = self.pop_type().ok_or(Failure)?;
-                    let second = self.pop_type().ok_or(Failure)?;
-                    let ident = self.pop_kind(Kind::Identifier).ok_or(Failure)?;
-                    buffer.push(ident);
-                    buffer.push(second);
-                    buffer.push(first);
-                }
-                10 => {
-                    let ty = self.pop_type().ok_or(Failure)?;
-                    buffer.push(ty);
-                }
-                0 | 1 | 4 => {
-                    let ident = self.pop_kind(Kind::Identifier).ok_or(Failure)?;
-                    buffer.push(ident);
-                }
-                13 => {
-                    let mut pairs = Vec::new();
-                    for _ in 0..3 {
-                        pairs.push(self.pop_type().ok_or(Failure)?);
-                        pairs.push(self.pop_kind(Kind::Identifier).ok_or(Failure)?);
-                    }
-                    for pair in pairs.into_iter().rev() {
-                        buffer.push(pair);
-                    }
-                }
-                _ => {}
-            }
-            payloads.push(buffer);
-        }
-        payloads.reverse();
-        let builder = self.context.builder_function_spec(param.is_return);
+        let builder = self.context.builder_function_spec(is_return);
         let mut node = self.check_budget(builder)?;
-        let mut kind_index = 0_usize;
-        let mut pending: Option<usize> = None;
-        for child in param.children {
-            if child.kind() == Kind::FuncSpecKind {
-                if let Some(previous) = pending
-                    && let Some(attached) = payloads.get(previous)
-                {
-                    for payload in attached {
-                        node.push(payload.clone());
-                    }
+        self.context.push_list(&mut node, operands);
+        self.context.push_list(&mut node, children);
+        Ok(self.context.build(node))
+    }
+
+    /// Pop the payload of the parameter kind `raw`, in print order.
+    fn func_spec_payload(&mut self, raw: u32) -> PResult<List> {
+        let mut payload = List::new();
+        match raw {
+            5 | 12 => {
+                payload = self.pop_types();
+                self.prepend_kind(&mut payload, Kind::Identifier)?;
+            }
+            9 => {
+                self.prepend_kind(&mut payload, Kind::Type)?;
+                self.prepend_kind(&mut payload, Kind::Type)?;
+                self.prepend_kind(&mut payload, Kind::Identifier)?;
+            }
+            10 => self.prepend_kind(&mut payload, Kind::Type)?,
+            0 | 1 | 4 => self.prepend_kind(&mut payload, Kind::Identifier)?,
+            13 => {
+                for _ in 0..3 {
+                    self.prepend_kind(&mut payload, Kind::Type)?;
+                    self.prepend_kind(&mut payload, Kind::Identifier)?;
                 }
-                pending = Some(kind_index);
-                kind_index += 1;
             }
-            node.push(child);
+            _ => {}
         }
-        if let Some(previous) = pending
-            && let Some(attached) = payloads.get(previous)
-        {
-            for payload in attached {
-                node.push(payload.clone());
-            }
-        }
-        Ok(node.build())
+        Ok(payload)
     }
 
-    fn attribute(&mut self, kind: AttributeKind) -> PResult<'a> {
+    /// Pop an operand of `kind` and add it at the start of `list`.
+    fn prepend_kind(&mut self, list: &mut List, kind: Kind) -> PResult<()> {
+        let node = self.pop_kind(kind).ok_or(Failure)?;
+        self.context.prepend(list, node);
+        Ok(())
+    }
+
+    fn attribute(&mut self, kind: AttributeKind) -> PResult {
         let builder = self.context.builder_attribute(kind);
-        Ok(self.check_budget(builder)?.build())
+        self.finish_builder(builder)
     }
 
-    fn generic_specialization(&mut self, code: u8) -> PResult<'a> {
+    fn generic_specialization(&mut self, code: u8) -> PResult {
         let kind = specialization_kind(code).ok_or(Failure)?;
         let builder = self.context.builder_generic_specialization(kind, false);
         let mut node = self.check_budget(builder)?;
         self.generic_specialization_body(&mut node, kind)?;
-        Ok(node.build())
+        Ok(self.context.build(node))
     }
 
-    fn generic_specialization_with_dropped_args(&mut self) -> PResult<'a> {
-        let mut dropped = Vec::new();
+    fn generic_specialization_with_dropped_args(&mut self) -> PResult {
+        let mut dropped = List::new();
         while self.next_if(b't') {
             let value = self.natural().map_or(0, |v| v.saturating_add(1));
-            dropped.push(self.alloc_value(Kind::DroppedArgument, value)?);
+            let argument = self.alloc_value(Kind::DroppedArgument, value)?;
+            self.context.append(&mut dropped, argument);
         }
         let code = self.next_byte().ok_or(Failure)?;
         let kind = specialization_kind(code).ok_or(Failure)?;
         let builder = self.context.builder_generic_specialization(kind, false);
         let mut node = self.check_budget(builder)?;
-        for dropped in dropped {
-            node.push(dropped);
-        }
+        self.context.push_list(&mut node, dropped);
         self.generic_specialization_body(&mut node, kind)?;
-        Ok(node.build())
+        Ok(self.context.build(node))
     }
 
     /// Parse the spec attributes and generic arguments of a `T`-specialization.
     fn generic_specialization_body(
         &mut self,
-        node: &mut Builder<'a>,
+        node: &mut Builder,
         kind: GenericSpecializationKind,
-    ) -> PResult<'a, ()> {
+    ) -> PResult<()> {
         let _serialized = self.next_if(b'q');
         let _async_removed = self.next_if(b'a');
         if self.next_if(b'r') {
@@ -3097,30 +3014,22 @@ impl<'a, 's> Parser<'a, 's> {
             return Err(Failure);
         }
         if self.pop_kind(Kind::EmptyList).is_none() {
-            let mut types = Vec::new();
-            loop {
-                let first = self.pop_kind(Kind::FirstElementMarker).is_some();
-                let ty = self.pop_type().ok_or(Failure)?;
-                types.push(ty);
-                if first {
-                    break;
-                }
-            }
-            for ty in types.into_iter().rev() {
+            let mut types = self.pop_list(Self::pop_type).ok_or(Failure)?;
+            while let Some(ty) = self.context.pop_first(&mut types) {
                 let param = self.with_children(Kind::GenericSpecializationParam, &[ty])?;
-                node.push(param);
+                self.context.push(node, param);
             }
         }
         Ok(())
     }
 
-    fn value_witness(&mut self) -> PResult<'a> {
+    fn value_witness(&mut self) -> PResult {
         let inner = self.pop_any().ok_or(Failure)?;
         let _code = self.next_byte().ok_or(Failure)?;
         self.global(Global::ValueWitnessTable, inner)
     }
 
-    fn special_type(&mut self) -> PResult<'a> {
+    fn special_type(&mut self) -> PResult {
         let code = self.next_byte().ok_or(Failure)?;
         match code {
             b'l' => {
@@ -3136,31 +3045,13 @@ impl<'a, 's> Parser<'a, 's> {
             }
             b'P' => {
                 let mut list = self.builder(Kind::ConstrainedExistentialRequirementList)?;
-                let mut requirements = Vec::new();
-                loop {
-                    let first = self.pop_kind(Kind::FirstElementMarker).is_some();
-                    let id = self.pop_any().ok_or(Failure)?;
-                    if !matches!(
-                        id.kind(),
-                        Kind::DependentGenericConformanceRequirement
-                            | Kind::DependentGenericSameTypeRequirement
-                            | Kind::DependentGenericBaseClassRequirement
-                            | Kind::DependentGenericLayoutRequirement
-                            | Kind::DependentGenericInverseConformanceRequirement
-                    ) {
-                        return Err(Failure);
-                    }
-                    requirements.push(id);
-                    if first {
-                        break;
-                    }
-                }
-                for requirement in requirements.into_iter().rev() {
-                    list.push(requirement);
-                }
+                let requirements = self
+                    .pop_list(|parser| parser.pop_if(is_requirement))
+                    .ok_or(Failure)?;
+                self.context.push_list(&mut list, requirements);
                 let base = self.pop_type().ok_or(Failure)?;
-                let node =
-                    self.with_children(Kind::ConstrainedExistential, &[base, list.build()])?;
+                let list = self.context.build(list);
+                let node = self.with_children(Kind::ConstrainedExistential, &[base, list])?;
                 self.wrap_type(node)
             }
             b'x' | b'X' => self.sil_box_type(code == b'X'),
@@ -3202,7 +3093,7 @@ impl<'a, 's> Parser<'a, 's> {
         }
     }
 
-    fn sil_box_type(&mut self, with_signature: bool) -> PResult<'a> {
+    fn sil_box_type(&mut self, with_signature: bool) -> PResult {
         let signature = if with_signature {
             Some(
                 self.pop_kind(Kind::DependentGenericSignature)
@@ -3218,15 +3109,16 @@ impl<'a, 's> Parser<'a, 's> {
         };
         let fields = self.pop_type_list()?;
         let mut layout = self.builder(Kind::SILBoxLayout)?;
-        for field in fields.children().iter().cloned() {
-            let mut ty = field;
+        let mut index = 0;
+        while let Some(mut ty) = self.context.child(fields, index) {
+            index += 1;
             let mut mutable = false;
-            if ty.kind() == Kind::Type
-                && let Some(inner) = ty.child(0)
-                && inner.kind() == Kind::InOut
+            if self.context.kind(ty) == Kind::Type
+                && let Some(inner) = self.context.child(ty, 0)
+                && self.context.kind(inner) == Kind::InOut
             {
                 mutable = true;
-                if let Some(value) = inner.child(0) {
+                if let Some(value) = self.context.child(inner, 0) {
                     ty = self.wrap_type(value)?;
                 }
             }
@@ -3235,75 +3127,75 @@ impl<'a, 's> Parser<'a, 's> {
             } else {
                 Kind::SILBoxImmutableField
             })?;
-            entry.push(ty);
-            layout.push(entry.build());
+            self.context.push(&mut entry, ty);
+            let entry = self.context.build(entry);
+            self.context.push(&mut layout, entry);
         }
         let mut node = self.builder(Kind::SILBoxTypeWithLayout)?;
-        node.push(layout.build());
-        node.push_opt(signature);
-        node.push_opt(generic_args);
-        self.wrap_type(node.build())
+        let layout = self.context.build(layout);
+        self.context.push(&mut node, layout);
+        self.context.push_opt(&mut node, signature);
+        self.context.push_opt(&mut node, generic_args);
+        let node = self.context.build(node);
+        self.wrap_type(node)
     }
 
-    fn pop_type_list(&mut self) -> PResult<'a, NodeRef<'a>> {
+    fn pop_type_list(&mut self) -> PResult {
         let mut list = self.builder(Kind::TypeList)?;
         if self.pop_kind(Kind::EmptyList).is_some() {
-            return Ok(list.build());
+            return Ok(self.context.build(list));
         }
-        let types = self.pop_reverse_list(Self::pop_type).ok_or(Failure)?;
-        for ty in types.into_iter().rev() {
-            list.push(ty);
-        }
-        Ok(list.build())
+        let types = self.pop_list(Self::pop_type).ok_or(Failure)?;
+        self.context.push_list(&mut list, types);
+        Ok(self.context.build(list))
     }
 
-    fn archetype(&mut self) -> PResult<'a> {
+    fn archetype(&mut self) -> PResult {
         let code = self.next_byte().ok_or(Failure)?;
         match code {
             b'a' => {
                 let name = self.pop_kind(Kind::Identifier).ok_or(Failure)?;
                 let base = self.pop_type_child().ok_or(Failure)?;
                 let node = self.typed(Kind::DependentMemberType, &[base, name])?;
-                self.context.add_sub(node.clone());
+                self.context.add_sub(node);
                 Ok(node)
             }
             b'y' => {
                 let param = self.generic_param()?;
                 let ty = self.assoc_type_simple(Some(param))?;
-                self.context.add_sub(ty.clone());
+                self.context.add_sub(ty);
                 Ok(ty)
             }
             b'Y' => {
                 let param = self.generic_param()?;
                 let ty = self.assoc_type_compound(Some(param))?;
-                self.context.add_sub(ty.clone());
+                self.context.add_sub(ty);
                 Ok(ty)
             }
             b'z' => {
                 let param = self.builtin_generic_param(0, 0)?;
                 let ty = self.assoc_type_simple(Some(param))?;
-                self.context.add_sub(ty.clone());
+                self.context.add_sub(ty);
                 Ok(ty)
             }
             b'Z' => {
                 let param = self.builtin_generic_param(0, 0)?;
                 let ty = self.assoc_type_compound(Some(param))?;
-                self.context.add_sub(ty.clone());
+                self.context.add_sub(ty);
                 Ok(ty)
             }
             b'P' => {
                 let mut pack = self.builder(Kind::Pack)?;
                 if self.pop_kind(Kind::EmptyList).is_none() {
-                    let elements = self.pop_reverse_list(Self::pop_type).ok_or(Failure)?;
-                    for element in elements.into_iter().rev() {
-                        pack.push(element);
-                    }
+                    let elements = self.pop_list(Self::pop_type).ok_or(Failure)?;
+                    self.context.push_list(&mut pack, elements);
                 }
-                self.wrap_type(pack.build())
+                let node = self.context.build(pack);
+                self.wrap_type(node)
             }
             b'x' => {
                 let ty = self.assoc_type_simple(None)?;
-                self.context.add_sub(ty.clone());
+                self.context.add_sub(ty);
                 Ok(ty)
             }
             b'r' => {
@@ -3332,25 +3224,19 @@ impl<'a, 's> Parser<'a, 's> {
                         return Err(Failure);
                     }
                 }
-                while let Some(id) = self.stack.last().cloned() {
-                    if id.kind() == Kind::RetroactiveConformance {
-                        let _ = self.stack.pop();
-                    } else {
-                        break;
-                    }
-                }
+                while self.pop_kind(Kind::RetroactiveConformance).is_some() {}
                 let name = self.pop_any().ok_or(Failure)?;
                 let index = self.alloc_value(Kind::Number, index)?;
                 let node = self.with_children(Kind::OpaqueType, &[name, index])?;
                 let ty = self.wrap_type(node)?;
-                self.context.add_sub(ty.clone());
+                self.context.add_sub(ty);
                 Ok(ty)
             }
             _ => Err(Failure),
         }
     }
 
-    fn assoc_type_simple(&mut self, base: Option<NodeRef<'a>>) -> PResult<'a> {
+    fn assoc_type_simple(&mut self, base: Option<NodeId>) -> PResult {
         let name = self.pop_assoc_type_name().ok_or(Failure)?;
         let base = if let Some(base) = base {
             base
@@ -3361,22 +3247,20 @@ impl<'a, 's> Parser<'a, 's> {
         Ok(node)
     }
 
-    fn assoc_type_compound(&mut self, base: Option<NodeRef<'a>>) -> PResult<'a> {
-        let names = self
-            .pop_reverse_list(Self::pop_assoc_type_name)
-            .ok_or(Failure)?;
+    fn assoc_type_compound(&mut self, base: Option<NodeId>) -> PResult {
+        let mut names = self.pop_list(Self::pop_assoc_type_name).ok_or(Failure)?;
         let mut ty = if let Some(base) = base {
             base
         } else {
             self.pop_type().ok_or(Failure)?
         };
-        for name in names.into_iter().rev() {
+        while let Some(name) = self.context.pop_first(&mut names) {
             ty = self.typed(Kind::DependentMemberType, &[ty, name])?;
         }
         Ok(ty)
     }
 
-    fn type_annotation(&mut self) -> PResult<'a> {
+    fn type_annotation(&mut self) -> PResult {
         let code = self.next_byte().ok_or(Failure)?;
         let node = match code {
             b'a' => self.alloc(Kind::AsyncAnnotation)?,
@@ -3407,7 +3291,7 @@ impl<'a, 's> Parser<'a, 's> {
                 let builder = self
                     .context
                     .builder_autodiff(Kind::DifferentiableFunctionType, code);
-                self.check_budget(builder)?.build()
+                self.finish_builder(builder)?
             }
             b'k' => {
                 let ty = self.pop_type_child().ok_or(Failure)?;
@@ -3435,11 +3319,11 @@ impl<'a, 's> Parser<'a, 's> {
         Ok(node)
     }
 
-    fn operator_identifier(&mut self) -> PResult<'a> {
+    fn operator_identifier(&mut self) -> PResult {
         const TABLE: &[u8; 26] = b"& @/= >    <*!|+?%-~   ^ .";
         let ident = self.pop_kind(Kind::Identifier).ok_or(Failure)?;
         let mut text = [0_u8; 64];
-        let source = ident.text().unwrap_or("");
+        let source = self.context.node(ident).text().unwrap_or("");
         if source.len() > text.len() {
             return Err(Failure);
         }
@@ -3463,10 +3347,10 @@ impl<'a, 's> Parser<'a, 's> {
             b'P' => Kind::PostfixOperator,
             _ => return Err(Failure),
         };
-        self.alloc_owned(kind, text)
+        self.alloc_text(kind, text)
     }
 
-    fn integer_type(&mut self) -> PResult<'a> {
+    fn integer_type(&mut self) -> PResult {
         if self.next_if(b'n') {
             let value = self.index().ok_or(Failure)?;
             let node = self.alloc_value(Kind::NegativeInteger, value)?;
@@ -3476,6 +3360,18 @@ impl<'a, 's> Parser<'a, 's> {
         let node = self.alloc_value(Kind::Integer, value)?;
         self.wrap_type(node)
     }
+}
+
+/// True for a requirement of a generic signature.
+const fn is_requirement(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::DependentGenericConformanceRequirement
+            | Kind::DependentGenericSameTypeRequirement
+            | Kind::DependentGenericBaseClassRequirement
+            | Kind::DependentGenericLayoutRequirement
+            | Kind::DependentGenericInverseConformanceRequirement
+    )
 }
 
 /// Map a `T`-operator specialization code to its typed kind.
@@ -3588,34 +3484,6 @@ pub fn punycode_decode(input: &[u8], out: &mut [u8]) -> Option<usize> {
         len = end;
     }
     Some(len)
-}
-
-/// Format `prefix` + `value` into a stack buffer.
-fn format_builtin<'b>(buf: &'b mut [u8; 40], prefix: &str, value: u32) -> &'b str {
-    let bytes = prefix.as_bytes();
-    let mut len = 0_usize;
-    if bytes.len() + 10 > buf.len() {
-        return "";
-    }
-    buf[..bytes.len()].copy_from_slice(bytes);
-    len += bytes.len();
-    let mut digits = [0_u8; 10];
-    let mut count = 0_usize;
-    let mut value = value;
-    if value == 0 {
-        digits[0] = b'0';
-        count = 1;
-    }
-    while value > 0 {
-        digits[count] = b'0' + u8::try_from(value % 10).unwrap_or(0);
-        value /= 10;
-        count += 1;
-    }
-    for index in (0..count).rev() {
-        buf[len] = digits[index];
-        len += 1;
-    }
-    core::str::from_utf8(&buf[..len]).unwrap_or("")
 }
 
 /// Builtin type names (`B` + kind) that carry no extra payload.

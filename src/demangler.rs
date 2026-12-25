@@ -421,9 +421,10 @@ impl Demangler {
                 if self.budget == Budget::default() {
                     return Ok(Demangled::swift(scheme, parsed));
                 }
-                match crate::swift::parse_bytes_with_budget(
+                match crate::swift::parse_pooled(
                     parse_symbol,
                     self.effective_budget(scheme),
+                    Some(self.pools.swift.get()),
                 ) {
                     Ok(parsed)
                         if crate::scheme::scheme_for_swift_encoding(parsed.encoding())
@@ -656,8 +657,11 @@ impl Demangler {
             }
             #[cfg(feature = "swift")]
             Scheme::SwiftStable | Scheme::SwiftLegacy => {
-                match crate::swift::parse_bytes_with_budget(stripped, self.effective_budget(scheme))
-                {
+                match crate::swift::parse_pooled(
+                    stripped,
+                    self.effective_budget(scheme),
+                    Some(self.pools.swift.get()),
+                ) {
                     Ok(parsed)
                         if crate::scheme::scheme_for_swift_encoding(parsed.encoding())
                             == scheme =>

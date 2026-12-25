@@ -239,21 +239,3 @@ fn text_borrows_only_when_the_policy_rewrites_nothing() {
     assert_eq!(owned(b"a\\b", Escape::Identifier), "a\\\\b");
     assert_eq!(owned(b"a\\b", Escape::Verbatim), "a\\b");
 }
-
-#[cfg(feature = "swift")]
-#[test]
-fn children_keep_their_order_at_every_storage_size() {
-    use std::vec::Vec;
-
-    use super::Children;
-
-    let mut pushed = Children::None;
-    for len in 0..6 {
-        let expected: Vec<usize> = (0..len).collect();
-        assert_eq!(pushed.as_slice(), expected);
-        assert_eq!(Children::from(expected.clone()).as_slice(), expected);
-        pushed.push(len);
-    }
-    assert_eq!(Children::from([1]).as_slice(), [1]);
-    assert_eq!(Children::from([1, 2]).as_slice(), [1, 2]);
-}

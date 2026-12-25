@@ -18,9 +18,8 @@
 //!
 //! # Thread safety
 //!
-//! C++ and Rust results share reused memory with their [`Demangler`] and Swift
-//! retains `Rc`-owned nodes, so [`Demangled`] is
-//! `!Send + !Sync`. Demangle again on the target thread instead of moving a
+//! C++, Rust and Swift results share reused memory with their [`Demangler`], so
+//! [`Demangled`] is `!Send + !Sync`. Demangle again on the target thread instead of moving a
 //! value across threads.
 //!
 //! # Threat model
@@ -195,7 +194,8 @@ mod budget;
     feature = "cpp-itanium",
     feature = "cpp-msvc",
     feature = "cpp-gnu-v2",
-    feature = "rust"
+    feature = "rust",
+    feature = "swift"
 ))]
 mod arena;
 

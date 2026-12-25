@@ -1,6 +1,7 @@
 use super::*;
+use crate::swift::NodeRef;
 
-fn render(symbol: &str) -> Option<alloc::string::String> {
+fn render(symbol: &str) -> Option<String> {
     let ast =
         crate::swift::parse_bytes_with_budget(symbol.as_bytes(), crate::swift::DEFAULT_BUDGET)
             .ok()?;
@@ -76,9 +77,9 @@ fn typed_payloads_replace_the_old_codes() {
         let mut found = None;
         while let Some(node) = stack.pop() {
             if node.kind() == kind {
-                found = Some(read(node.clone()));
+                found = Some(read(node));
             }
-            stack.extend(node.children().iter().cloned());
+            stack.extend(node.children());
         }
         found
     }

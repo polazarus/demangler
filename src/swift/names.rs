@@ -8,7 +8,8 @@
 use core::fmt;
 
 use super::Ast;
-use super::node::{Accessor, DeinitializerKind, Global, Kind, Node, NodeRef};
+use super::graph::Children;
+use super::node::{Accessor, DeinitializerKind, Global, Kind, NodeRef};
 use super::printer::Printer;
 use crate::SymbolKind;
 
@@ -32,10 +33,10 @@ enum Text<'d> {
         index: u32,
     },
     /// `(unknown context at $1234)`.
-    Anonymous(&'d NodeRef<'d>),
+    Anonymous(NodeRef<'d>),
     /// A name or type that has no single piece of text, as the printer
     /// writes it.
-    Printed(&'d NodeRef<'d>),
+    Printed(NodeRef<'d>),
 }
 
 impl<'d> Name<'d> {
@@ -70,10 +71,10 @@ impl fmt::Display for Name<'_> {
             }
             Text::Anonymous(node) => {
                 f.write_str("(unknown context at ")?;
-                Printer::new(f).print(node.clone())?;
+                Printer::new(f).print(node)?;
                 f.write_str(")")
             }
-            Text::Printed(node) => Printer::new(f).print(node.clone()),
+            Text::Printed(node) => Printer::new(f).print(node),
         }
     }
 }
@@ -82,7 +83,7 @@ impl fmt::Display for Name<'_> {
 #[derive(Debug, Clone)]
 pub struct Names<'d> {
     /// The declaration or context to continue from.
-    node: Option<&'d NodeRef<'d>>,
+    node: Option<NodeRef<'d>>,
 }
 
 impl<'d> Names<'d> {
@@ -112,7 +113,7 @@ impl<'d> Names<'d> {
 }
 
 /// True for a layer that binds generic arguments.
-const fn has_arguments(node: &Node<'_>) -> bool {
+fn has_arguments(node: NodeRef<'_>) -> bool {
     matches!(
         node.kind(),
         Kind::BoundGenericClass
@@ -125,7 +126,7 @@ const fn has_arguments(node: &Node<'_>) -> bool {
 }
 
 /// True for a node that stands before the symbol it modifies.
-fn is_prefix(node: &Node<'_>) -> bool {
+fn is_prefix(node: NodeRef<'_>) -> bool {
     match node.kind() {
         Kind::Attribute | Kind::GenericSpecialization | Kind::FunctionSignatureSpecialization => {
             true
@@ -136,18 +137,18 @@ fn is_prefix(node: &Node<'_>) -> bool {
 }
 
 /// The first node of a list that is not a prefix.
-fn first_subject<'d>(nodes: &'d [NodeRef<'d>]) -> Option<&'d NodeRef<'d>> {
-    nodes.iter().find(|node| !is_prefix(node))
+fn first_subject(nodes: Children<'_>) -> Option<NodeRef<'_>> {
+    nodes.iter().find(|&node| !is_prefix(node))
 }
 
 /// The node a layer is about, or `None` when `node` is not a layer.
-fn subject<'d>(node: &'d NodeRef<'d>) -> Option<&'d NodeRef<'d>> {
+fn subject(node: NodeRef<'_>) -> Option<NodeRef<'_>> {
     let children = node.children();
     match node.kind() {
         Kind::TopLevel => {
             let mut subjects = children
                 .iter()
-                .filter(|child| !is_prefix(child) && child.kind() != Kind::Suffix);
+                .filter(|&child| !is_prefix(child) && child.kind() != Kind::Suffix);
             let found = subjects.next()?;
             // A list of several symbols has no name of its own.
             subjects.next().is_none().then_some(found)
@@ -189,14 +190,14 @@ fn subject<'d>(node: &'d NodeRef<'d>) -> Option<&'d NodeRef<'d>> {
 }
 
 /// True when the second child is the node's own name.
-fn names_itself(node: &Node<'_>) -> bool {
+fn names_itself(node: NodeRef<'_>) -> bool {
     node.children()
         .get(1)
         .is_some_and(|child| child.kind().is_decl_name())
 }
 
 /// The name a declaration gives, and its context.
-fn declaration<'d>(node: &'d NodeRef<'d>) -> Option<(Name<'d>, Option<&'d NodeRef<'d>>)> {
+fn declaration(node: NodeRef<'_>) -> Option<(Name<'_>, Option<NodeRef<'_>>)> {
     let children = node.children();
     let context = children.first();
     let name = match node.kind() {
@@ -238,17 +239,20 @@ fn declaration<'d>(node: &'d NodeRef<'d>) -> Option<(Name<'d>, Option<&'d NodeRe
         // The protocol an associated type belongs to comes second.
         Kind::DependentAssociatedTypeRef => return Some((declared(context?), children.get(1))),
         // One variable's lazy initialization; several have no single name.
-        Kind::Global => match children.get(1)?.children() {
-            [name] => declared(name),
-            _ => return None,
-        },
+        Kind::Global => {
+            let names = children.get(1)?.children();
+            if names.len() != 1 {
+                return None;
+            }
+            declared(names.first()?)
+        }
         _ => return None,
     };
     Some((name, context))
 }
 
 /// A declaration's name, without a private or local name's discriminator.
-fn declared<'d>(node: &'d NodeRef<'d>) -> Name<'d> {
+fn declared(node: NodeRef<'_>) -> Name<'_> {
     let mut name = node;
     while matches!(name.kind(), Kind::LocalDeclName | Kind::PrivateDeclName)
         && let Some(inner) = name.children().get(1)
@@ -268,19 +272,19 @@ fn declared<'d>(node: &'d NodeRef<'d>) -> Name<'d> {
 }
 
 /// True when the printer gives this context's initializers their class names.
-fn in_class(context: Option<&NodeRef<'_>>) -> bool {
+fn in_class(context: Option<NodeRef<'_>>) -> bool {
     context.is_some_and(|context| matches!(context.kind(), Kind::Class | Kind::BoundGenericClass))
 }
 
 /// What one node makes of the symbol, or `None` when that is up to the node it
 /// is about.
-fn kind_of(node: &NodeRef<'_>) -> Option<SymbolKind> {
+fn kind_of(node: NodeRef<'_>) -> Option<SymbolKind> {
     Some(match node.kind() {
         Kind::TopLevel => {
             return node
                 .children()
                 .iter()
-                .take_while(|child| is_prefix(child))
+                .take_while(|&child| is_prefix(child))
                 .find_map(kind_of);
         }
         Kind::Global => global_kind(node.global_code()?),
@@ -388,7 +392,7 @@ const fn is_type_kind(kind: Kind) -> bool {
 ///
 /// The outermost layer decides the kind, the innermost one the names.
 pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
-    let mut node: &'d NodeRef<'d> = ast.root_node();
+    let mut node = ast.root();
     let mut kind = kind_of(node);
     let mut is_type = false;
     while let Some(inner) = subject(node) {

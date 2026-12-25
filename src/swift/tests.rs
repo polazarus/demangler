@@ -1,6 +1,5 @@
-use alloc::borrow::{Cow, ToOwned};
+use alloc::borrow::ToOwned;
 use alloc::format;
-use alloc::rc::Rc;
 use alloc::string::String;
 use std::vec::Vec;
 
@@ -14,11 +13,11 @@ fn ast_is_inspectable() {
     let mut stack = std::vec![ast.root()];
     let mut texts = Vec::new();
     while let Some(node) = stack.pop() {
-        assert!(node.child_count() <= node.children().len());
+        assert_eq!(node.child_count(), node.children().len());
         if let Some(text) = node.text() {
             texts.push(text.to_owned());
         }
-        stack.extend(node.children().iter().cloned());
+        stack.extend(node.children());
         assert_eq!(node.is_leaf(), node.child_count() == 0);
     }
 
@@ -43,10 +42,10 @@ fn envelope_bounds_rendered_bytes() {
         let mut out = String::new();
         ast.print(&mut out).unwrap();
         assert!(
-            out.len() <= ast.root().print_bytes(),
+            out.len() <= ast.envelope.bytes,
             "{symbol}: {} bytes rendered, envelope {}",
             out.len(),
-            ast.root().print_bytes()
+            ast.envelope.bytes
         );
     }
 }
@@ -79,38 +78,38 @@ fn corpus_print_envelope_holds() {
                 Ok(stats) => stats,
                 Err(error) => panic!("{symbol}: print failed after the gates: {error:?}"),
             };
-            let root = ast.root();
+            let envelope = ast.envelope;
             assert!(
-                visits <= root.print_visits(),
+                visits <= envelope.visits,
                 "{symbol}: {visits} visits > {}",
-                root.print_visits()
+                envelope.visits
             );
             assert!(
-                depth <= root.print_depth(),
+                depth <= envelope.depth,
                 "{symbol}: depth {depth} > {}",
-                root.print_depth()
+                envelope.depth
             );
             assert!(
-                bytes <= root.print_bytes(),
+                bytes <= envelope.bytes,
                 "{symbol}: {bytes} bytes > {}",
-                root.print_bytes()
+                envelope.bytes
             );
             // The accepted tree must also fit the default expansion gates,
             // so the corpus never relies on a raised budget.
             assert!(
-                root.print_visits() <= node::DEFAULT_EXPANSION_VISITS,
+                envelope.visits <= node::DEFAULT_EXPANSION_VISITS,
                 "{symbol}: {} visits > the default gate",
-                root.print_visits()
+                envelope.visits
             );
             assert!(
-                root.print_bytes() <= node::DEFAULT_EXPANSION_BYTES,
+                envelope.bytes <= node::DEFAULT_EXPANSION_BYTES,
                 "{symbol}: {} bytes > the default gate",
-                root.print_bytes()
+                envelope.bytes
             );
             assert!(
-                root.print_depth() <= MAX_PRINT_DEPTH,
+                envelope.depth <= MAX_PRINT_DEPTH,
                 "{symbol}: depth {} > the printability ceiling",
-                root.print_depth()
+                envelope.depth
             );
             compared += 1;
         }
@@ -147,12 +146,14 @@ fn ast_reports_the_mangling_family() {
 }
 
 #[test]
-fn ast_clone_shares_the_tree() {
+fn a_cloned_ast_is_a_tree_of_its_own() {
     let ast = parse_bytes_with_budget(b"$s4main3fooyySiF", DEFAULT_BUDGET).unwrap();
     let cloned = ast.clone();
-    assert!(Rc::ptr_eq(&ast.root(), &cloned.root()));
-    assert_eq!(ast.root().kind(), cloned.root().kind());
-    assert_eq!(ast.root().child_count(), cloned.root().child_count());
+    assert_eq!(ast.root(), ast.root());
+    assert_ne!(ast.root(), cloned.root());
+    let text = format!("{ast}");
+    drop(ast);
+    assert_eq!(format!("{cloned}"), text);
 }
 
 #[test]
@@ -168,41 +169,24 @@ fn deep_iterative_wrappers_are_rejected_without_stack_overflow() {
 }
 
 #[test]
-fn ast_text_can_be_borrowed() {
-    let ast = parse_bytes_with_budget(b"$s4main3fooyySiF", DEFAULT_BUDGET).unwrap();
-    let mut stack = std::vec![ast.root()];
-    let mut node = None;
-    while let Some(candidate) = stack.pop() {
-        if candidate.kind() == Kind::Identifier && candidate.text() == Some("foo") {
-            node = Some(candidate);
-            break;
-        }
-        stack.extend(candidate.children().iter().cloned());
-    }
-    let node = node.unwrap();
-    assert_eq!(node.text(), Some("foo"));
-    assert!(matches!(node.text_cow(), Some(Cow::Borrowed(_))));
-}
-
-#[test]
 fn node_handles_and_payloads_are_inspectable() {
     let ast = parse_bytes_with_budget(b"$s4main3fooyySiFyyXEfU_TA.1", DEFAULT_BUDGET).unwrap();
     let root = ast.root();
     assert_eq!(root.kind(), Kind::TopLevel);
     assert!(matches!(root.data(), NodeData::None));
     let first = root.child(0).expect("top-level child");
-    assert!(Rc::ptr_eq(&first, &root.children()[0]));
+    assert_eq!(Some(first), root.children().first());
     assert_eq!(first.child_count(), first.children().len());
 
     let mut stack = std::vec![root];
     let mut saw_global = false;
     while let Some(node) = stack.pop() {
         if let NodeData::Global { code, operand } = node.data() {
-            assert_eq!(node.global_code(), Some(*code));
-            assert_eq!(node.global_operand(), *operand);
+            assert_eq!(node.global_code(), Some(code));
+            assert_eq!(node.global_operand(), operand);
             saw_global = true;
         }
-        stack.extend(node.children().iter().cloned());
+        stack.extend(node.children());
     }
     assert!(saw_global, "expected a global wrapper");
 }

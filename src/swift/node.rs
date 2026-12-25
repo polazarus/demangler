@@ -1,15 +1,23 @@
-//! Immutable reference-counted node graph for the Swift demangler.
+//! The vocabulary of the Swift node graph, and the handle that reads it.
 //!
-//! A node is built once from a [`Builder`] and never mutated afterwards. Nodes
-//! own their children as a sealed slice of [`NodeRef`] handles; a node reused
-//! through a substitution is shared, not copied, so the finished graph may be a
-//! DAG. Literal text borrows the input or static tables; reconstructed text is
-//! owned by `Cow`. Identifier bytes that are not valid UTF-8 are escaped when
-//! they become node text, so text is always valid `str`.
+//! A node reused through a substitution is shared, not copied, so the finished
+//! graph may be a DAG. Identifier bytes that are not valid UTF-8 are escaped
+//! when they become node text, so text is always valid `str`.
 
-use alloc::{borrow::Cow, rc::Rc, vec::Vec};
+use core::fmt;
 
-use crate::parse::Children;
+use super::graph::{Children, Tree};
+use crate::arena::NodeId;
+
+/// A handle to one immutable AST node, borrowed from its [`Ast`](super::Ast).
+///
+/// It is two words and [`Copy`]. Two handles are equal when they are the same
+/// node of the same tree, as are two references to one substitution.
+#[derive(Clone, Copy)]
+pub struct NodeRef<'t> {
+    pub(super) tree: &'t Tree<'t>,
+    pub(super) id: NodeId,
+}
 
 /// Node kinds produced by the parser and consumed by the printer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -764,9 +772,6 @@ impl Accessor {
     }
 }
 
-/// Optional node text.
-pub type Text<'a> = Option<Cow<'a, str>>;
-
 /// Default maximum nodes one parse may allocate.
 ///
 /// A [`crate::Demangler`] budget may raise it up to the module's hard node
@@ -793,24 +798,9 @@ pub const HARD_EXPANSION_VISITS: usize = 16_000_000;
 /// Hard rendered-byte estimate ceiling: 64 MiB.
 pub const HARD_EXPANSION_BYTES: usize = 64 * 1024 * 1024;
 
-/// Conservative fixed output bytes charged for every node, covering printer
-/// labels and separators. The longest literal in the Swift printer is 62 bytes.
-const PRINT_NODE_OVERHEAD: usize = 128;
-
-/// Bytes one `IndexSubset` text byte can render as.
-///
-/// The printer writes one index per `S` byte as `<number>, `, and the parser
-/// keeps at most 64 text bytes, so an index is at most two digits.
-const INDEX_SUBSET_BYTE_FACTOR: usize = 4;
-
-/// Rendered bytes charged per generic parameter name a
-/// `DependentGenericParamCount` prints: a base-26 name of up to seven letters
-/// for a `u32` index, up to ten depth digits and a `, ` separator.
-const GENERIC_PARAM_BYTES: usize = 19;
-
 /// Typed node payload for the kinds that carry more than text and children.
 ///
-/// One variant per payload family: `kind`, text and children live on [`Node`].
+/// One variant per payload family: `kind`, text and children live on [`NodeRef`].
 /// Public so callers can inspect payloads; `#[non_exhaustive]` lets the grammar
 /// grow without a breaking change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -882,7 +872,7 @@ impl NodeData {
         clippy::match_same_arms,
         reason = "the explicit kind list mirrors the reference category mapping"
     )]
-    const fn default_for(kind: Kind) -> Self {
+    pub(super) const fn default_for(kind: Kind) -> Self {
         match kind {
             Kind::Module
             | Kind::Identifier
@@ -1208,162 +1198,124 @@ impl LayoutCode {
     }
 }
 
-/// One immutable AST node.
-pub struct Node<'a> {
-    kind: Kind,
-    text: Text<'a>,
-    data: NodeData,
-    children: Children<NodeRef<'a>>,
-    /// Expanded printer visits for this node, counting a shared child once per
-    /// reference (saturating).
-    print_visits: usize,
-    /// Structural printer depth for this node (saturating).
-    print_depth: u16,
-    /// Conservative expanded output bytes for this node (saturating).
-    print_bytes: usize,
-}
-
-impl<'a> Node<'a> {
+impl<'t> NodeRef<'t> {
     /// The node kind.
     #[must_use]
-    pub const fn kind(&self) -> Kind {
-        self.kind
+    pub fn kind(self) -> Kind {
+        self.stored().kind
     }
 
     /// The node's text, if it has any.
     #[must_use]
-    pub fn text(&self) -> Option<&str> {
-        self.text.as_deref()
-    }
-
-    /// Clone the text handle.
-    pub(crate) fn text_cow(&self) -> Text<'a> {
-        self.text.clone()
+    pub fn text(self) -> Option<&'t str> {
+        self.stored_text()
     }
 
     /// The node's typed payload.
     #[must_use]
-    pub const fn data(&self) -> &NodeData {
-        &self.data
+    pub fn data(self) -> NodeData {
+        self.stored().data
     }
 
     /// The node's children in order.
     #[must_use]
-    pub fn children(&self) -> &[NodeRef<'a>] {
-        self.children.as_slice()
+    pub fn children(self) -> Children<'t> {
+        self.stored_children()
     }
 
     /// The child at `index`, if present.
     #[must_use]
-    pub fn child(&self, index: usize) -> Option<NodeRef<'a>> {
-        self.children().get(index).cloned()
+    pub fn child(self, index: usize) -> Option<Self> {
+        self.children().get(index)
     }
 
     /// The number of children.
     #[must_use]
-    pub fn child_count(&self) -> usize {
+    pub fn child_count(self) -> usize {
         self.children().len()
     }
 
     /// True when the node has no children.
     #[must_use]
-    pub fn is_leaf(&self) -> bool {
+    pub fn is_leaf(self) -> bool {
         self.children().is_empty()
     }
 
-    /// Expanded printer visits, counting a shared child once per reference.
-    #[must_use]
-    pub(crate) const fn print_visits(&self) -> usize {
-        self.print_visits
-    }
-
-    /// Structural printer depth.
-    #[must_use]
-    pub(crate) const fn print_depth(&self) -> u16 {
-        self.print_depth
-    }
-
-    /// Conservative expanded output bytes.
-    #[must_use]
-    pub(crate) const fn print_bytes(&self) -> usize {
-        self.print_bytes
-    }
-
     /// The primary number value, or zero.
-    pub(crate) const fn number_value(&self) -> u32 {
-        match self.data {
+    pub(crate) fn number_value(self) -> u32 {
+        match self.data() {
             NodeData::Number { value, .. } => value,
             _ => 0,
         }
     }
 
     /// The secondary number value, or zero.
-    pub(crate) const fn number_len(&self) -> u32 {
-        match self.data {
+    pub(crate) fn number_len(self) -> u32 {
+        match self.data() {
             NodeData::Number { len, .. } => len,
             _ => 0,
         }
     }
 
     /// The closure/default-argument index, or zero.
-    pub(crate) const fn entity_index(&self) -> u32 {
-        match self.data {
+    pub(crate) fn entity_index(self) -> u32 {
+        match self.data() {
             NodeData::Index(index) => index,
             _ => 0,
         }
     }
 
     /// The global operator, if this is a global wrapper.
-    pub(crate) const fn global_code(&self) -> Option<Global> {
-        match self.data {
+    pub(crate) fn global_code(self) -> Option<Global> {
+        match self.data() {
             NodeData::Global { code, .. } => Some(code),
             _ => None,
         }
     }
 
     /// The global operand.
-    pub(crate) const fn global_operand(&self) -> GlobalOperand {
-        match self.data {
+    pub(crate) fn global_operand(self) -> GlobalOperand {
+        match self.data() {
             NodeData::Global { operand, .. } => operand,
             _ => GlobalOperand::None,
         }
     }
 
     /// The accessor code, if any.
-    pub(crate) const fn accessor_code(&self) -> Option<Accessor> {
-        match self.data {
+    pub(crate) fn accessor_code(self) -> Option<Accessor> {
+        match self.data() {
             NodeData::Accessor(code) => Some(code),
             _ => None,
         }
     }
 
     /// The kind-scoped impl code, or zero.
-    pub(crate) const fn impl_flag(&self) -> u8 {
-        match self.data {
+    pub(crate) fn impl_flag(self) -> u8 {
+        match self.data() {
             NodeData::Impl { code } => code,
             _ => 0,
         }
     }
 
     /// The macro role, if any.
-    pub(crate) const fn macro_role(&self) -> Option<MacroRole> {
-        match self.data {
+    pub(crate) fn macro_role(self) -> Option<MacroRole> {
+        match self.data() {
             NodeData::MacroRole(role) => Some(role),
             _ => None,
         }
     }
 
     /// The autodiff code.
-    pub(crate) const fn autodiff_code(&self) -> AutoDiffCode {
-        match self.data {
+    pub(crate) fn autodiff_code(self) -> AutoDiffCode {
+        match self.data() {
             NodeData::AutoDiff(code) => code,
             _ => AutoDiffCode::Forward,
         }
     }
 
     /// The generic-specialization kind and representation-changed flag.
-    pub(crate) const fn generic_specialization(&self) -> Option<(GenericSpecializationKind, bool)> {
-        match self.data {
+    pub(crate) fn generic_specialization(self) -> Option<(GenericSpecializationKind, bool)> {
+        match self.data() {
             NodeData::GenericSpecialization {
                 kind,
                 representation_changed,
@@ -1373,8 +1325,8 @@ impl<'a> Node<'a> {
     }
 
     /// The function-signature specialization representation-changed flag.
-    pub(crate) const fn function_signature_representation_changed(&self) -> bool {
-        match self.data {
+    pub(crate) fn function_signature_representation_changed(self) -> bool {
+        match self.data() {
             NodeData::FunctionSignatureSpecialization {
                 representation_changed,
             } => representation_changed,
@@ -1383,462 +1335,67 @@ impl<'a> Node<'a> {
     }
 
     /// True for the return-value entry of a function specialization.
-    pub(crate) const fn function_spec_is_return(&self) -> bool {
-        match self.data {
+    pub(crate) fn function_spec_is_return(self) -> bool {
+        match self.data() {
             NodeData::FunctionSpec { is_return } => is_return,
             _ => false,
         }
     }
 
     /// The key-path thunk flavour.
-    pub(crate) const fn keypath_kind(&self) -> KeyPathKind {
-        match self.data {
+    pub(crate) fn keypath_kind(self) -> KeyPathKind {
+        match self.data() {
             NodeData::KeyPathThunk(kind) => kind,
             _ => KeyPathKind::Getter,
         }
     }
 
     /// The layout constraint.
-    pub(crate) const fn layout_code(&self) -> LayoutCode {
-        match self.data {
+    pub(crate) fn layout_code(self) -> LayoutCode {
+        match self.data() {
             NodeData::Layout(code) => code,
             _ => LayoutCode::UnknownLayout,
         }
     }
 
     /// The deinitializer form.
-    pub(crate) const fn deinitializer_kind(&self) -> DeinitializerKind {
-        match self.data {
+    pub(crate) fn deinitializer_kind(self) -> DeinitializerKind {
+        match self.data() {
             NodeData::Deinitializer(kind) => kind,
             _ => DeinitializerKind::Deinit,
         }
     }
 
     /// The function attribute.
-    pub(crate) const fn attribute_kind(&self) -> AttributeKind {
-        match self.data {
+    pub(crate) fn attribute_kind(self) -> AttributeKind {
+        match self.data() {
             NodeData::Attribute(kind) => kind,
             _ => AttributeKind::Objc,
         }
     }
 
     /// Compare this node's text with `expected`.
-    pub(crate) fn text_eq(&self, expected: &str) -> bool {
+    pub(crate) fn text_eq(self, expected: &str) -> bool {
         self.text() == Some(expected)
     }
+}
 
-    /// Write this node's text into `out`.
-    pub(crate) fn write_text<W: core::fmt::Write + ?Sized>(
-        &self,
-        out: &mut W,
-    ) -> core::fmt::Result {
-        if let Some(text) = self.text() {
-            out.write_str(text)?;
-        }
-        Ok(())
+impl PartialEq for NodeRef<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        core::ptr::eq(self.stored(), other.stored())
     }
 }
 
-impl core::fmt::Debug for Node<'_> {
+impl Eq for NodeRef<'_> {}
+
+impl fmt::Debug for NodeRef<'_> {
     /// Print the node without walking the graph, so a shared DAG cannot make
     /// `Debug` unbounded.
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Node")
-            .field("kind", &self.kind)
-            .field("text", &self.text)
-            .field("child_count", &self.children().len())
-            .finish()
-    }
-}
-
-/// Shared, reference-counted node handle.
-pub type NodeRef<'a> = Rc<Node<'a>>;
-
-/// One node under construction.
-pub struct Builder<'a> {
-    kind: Kind,
-    text: Text<'a>,
-    data: NodeData,
-    children: Children<NodeRef<'a>>,
-}
-
-impl<'a> Builder<'a> {
-    /// Append a child.
-    pub(crate) fn push(&mut self, child: NodeRef<'a>) {
-        self.children.push(child);
-    }
-
-    /// Append a child when present.
-    pub(crate) fn push_opt(&mut self, child: Option<NodeRef<'a>>) {
-        if let Some(child) = child {
-            self.children.push(child);
-        }
-    }
-
-    /// Replace the payload.
-    pub(crate) const fn set_data(&mut self, data: NodeData) {
-        self.data = data;
-    }
-
-    /// Replace the text.
-    pub(crate) fn set_text(&mut self, text: Text<'a>) {
-        self.text = text;
-    }
-
-    /// Set the primary number value.
-    pub(crate) const fn set_value(&mut self, value: u32) {
-        if let NodeData::Number { value: current, .. } = &mut self.data {
-            *current = value;
-        }
-    }
-
-    /// Set the secondary number value.
-    pub(crate) const fn set_len(&mut self, len: u32) {
-        if let NodeData::Number { len: current, .. } = &mut self.data {
-            *current = len;
-        }
-    }
-
-    /// Seal the child list and wrap the node.
-    pub(crate) fn build(self) -> NodeRef<'a> {
-        let text_len = self.text.as_deref().map_or(0, str::len);
-        let (mut print_visits, print_depth, mut print_bytes) =
-            envelope(self.kind, text_len, self.children.as_slice());
-        // A parameter count prints one generic parameter name per counted
-        // parameter, so its output is charged here rather than capped in the
-        // printer.
-        if self.kind == Kind::DependentGenericParamCount
-            && let NodeData::Number { value, .. } = self.data
-        {
-            let names = usize::try_from(value).unwrap_or(usize::MAX);
-            print_visits = print_visits.saturating_add(names);
-            print_bytes = print_bytes.saturating_add(names.saturating_mul(GENERIC_PARAM_BYTES));
-        }
-        Rc::new(Node {
-            kind: self.kind,
-            text: self.text,
-            data: self.data,
-            children: self.children,
-            print_visits,
-            print_depth,
-            print_bytes,
-        })
-    }
-}
-
-/// Conservative printer envelope: expanded visits, structural depth and bytes.
-///
-/// Visits count a shared child once per reference and depth is the structural
-/// nesting; both are exact. Bytes are an upper bound: the node's own text is
-/// charged at the factor its printer expands it by, every kind contributes a
-/// fixed [`PRINT_NODE_OVERHEAD`] charge for its labels and separators, and the
-/// children add their own charges.
-fn envelope(kind: Kind, text_len: usize, children: &[NodeRef<'_>]) -> (usize, u16, usize) {
-    let mut visits = 1_usize;
-    let mut depth = 1_u16;
-    let mut bytes = text_bytes(kind, text_len).saturating_add(PRINT_NODE_OVERHEAD);
-    for child in children {
-        visits = visits.saturating_add(child.print_visits());
-        depth = depth.max(child.print_depth().saturating_add(1));
-        bytes = bytes.saturating_add(child.print_bytes());
-    }
-    (visits, depth, bytes)
-}
-
-/// Rendered bytes one node's text can expand to.
-///
-/// Text is escaped when the parser stores it, so it normally prints verbatim.
-/// An `IndexSubset` is the one kind whose printer writes more than its text:
-/// one index per `S` byte.
-const fn text_bytes(kind: Kind, text_len: usize) -> usize {
-    let factor = match kind {
-        Kind::IndexSubset => INDEX_SUBSET_BYTE_FACTOR,
-        _ => 1,
-    };
-    text_len.saturating_mul(factor)
-}
-
-/// Parsing context: substitutions, word substitutions and the node budget.
-pub struct Context<'a> {
-    subs: Vec<NodeRef<'a>>,
-    words: Vec<&'a [u8]>,
-    nodes: usize,
-    node_budget: usize,
-    failed: bool,
-}
-
-impl<'a> Context<'a> {
-    /// Create an empty context with no nodes charged and a node budget.
-    pub(crate) const fn new(node_budget: usize) -> Self {
-        Self {
-            subs: Vec::new(),
-            words: Vec::new(),
-            nodes: 0,
-            node_budget,
-            failed: false,
-        }
-    }
-
-    /// Whether the node budget was exceeded.
-    pub(crate) const fn failed(&self) -> bool {
-        self.failed
-    }
-
-    const fn charge(&mut self) {
-        self.charge_many(1);
-    }
-
-    /// Charge `count` nodes built elsewhere, such as by a nested payload parse.
-    pub(crate) const fn charge_many(&mut self, count: usize) {
-        self.nodes = self.nodes.saturating_add(count);
-        if self.nodes > self.node_budget {
-            self.failed = true;
-        }
-    }
-
-    /// Nodes charged so far.
-    pub(crate) const fn used(&self) -> usize {
-        self.nodes
-    }
-
-    /// Nodes this parse may still allocate.
-    pub(crate) const fn remaining(&self) -> usize {
-        self.node_budget.saturating_sub(self.nodes)
-    }
-
-    const fn builder_with(&mut self, kind: Kind, text: Text<'a>, data: NodeData) -> Builder<'a> {
-        self.charge();
-        Builder {
-            kind,
-            text,
-            data,
-            children: Children::None,
-        }
-    }
-
-    /// A structural builder with the kind's default payload.
-    pub(crate) const fn builder(&mut self, kind: Kind) -> Builder<'a> {
-        self.builder_with(kind, None, NodeData::default_for(kind))
-    }
-
-    /// A text-bearing builder.
-    pub(crate) const fn builder_text(&mut self, kind: Kind, text: &'a str) -> Builder<'a> {
-        self.builder_with(kind, Some(Cow::Borrowed(text)), NodeData::default_for(kind))
-    }
-
-    /// A text-bearing builder from either borrowed or escaped text.
-    pub(crate) const fn builder_text_cow(&mut self, kind: Kind, text: Cow<'a, str>) -> Builder<'a> {
-        self.builder_with(kind, Some(text), NodeData::default_for(kind))
-    }
-
-    /// A text-bearing builder with reconstructed text.
-    pub(crate) fn builder_owned(&mut self, kind: Kind, text: &str) -> Builder<'a> {
-        self.builder_with(
-            kind,
-            Some(Cow::Owned(text.into())),
-            NodeData::default_for(kind),
-        )
-    }
-
-    /// A numeric builder.
-    pub(crate) const fn builder_value(&mut self, kind: Kind, value: u32) -> Builder<'a> {
-        self.builder_with(kind, None, NodeData::Number { value, len: 0 })
-    }
-
-    /// An indexed-entity builder.
-    pub(crate) const fn builder_index(&mut self, kind: Kind, index: u32) -> Builder<'a> {
-        self.builder_with(kind, None, NodeData::Index(index))
-    }
-
-    /// A global wrapper builder.
-    pub(crate) const fn builder_global(
-        &mut self,
-        code: Global,
-        operand: GlobalOperand,
-    ) -> Builder<'a> {
-        self.builder_with(Kind::Global, None, NodeData::Global { code, operand })
-    }
-
-    /// An accessor-coded builder.
-    pub(crate) const fn builder_accessor(&mut self, kind: Kind, code: Accessor) -> Builder<'a> {
-        self.builder_with(kind, None, NodeData::Accessor(code))
-    }
-
-    /// An impl-code builder.
-    pub(crate) const fn builder_impl(&mut self, kind: Kind, code: u8) -> Builder<'a> {
-        self.builder_with(kind, None, NodeData::Impl { code })
-    }
-
-    /// A macro-role builder.
-    pub(crate) const fn builder_macro_role(&mut self, kind: Kind, role: MacroRole) -> Builder<'a> {
-        self.builder_with(kind, None, NodeData::MacroRole(role))
-    }
-
-    /// An autodiff builder.
-    pub(crate) const fn builder_autodiff(&mut self, kind: Kind, code: AutoDiffCode) -> Builder<'a> {
-        self.builder_with(kind, None, NodeData::AutoDiff(code))
-    }
-
-    /// A generic-specialization builder.
-    pub(crate) const fn builder_generic_specialization(
-        &mut self,
-        kind: GenericSpecializationKind,
-        representation_changed: bool,
-    ) -> Builder<'a> {
-        self.builder_with(
-            Kind::GenericSpecialization,
-            None,
-            NodeData::GenericSpecialization {
-                kind,
-                representation_changed,
-            },
-        )
-    }
-
-    /// A function-signature specialization builder.
-    pub(crate) const fn builder_function_signature_specialization(
-        &mut self,
-        representation_changed: bool,
-    ) -> Builder<'a> {
-        self.builder_with(
-            Kind::FunctionSignatureSpecialization,
-            None,
-            NodeData::FunctionSignatureSpecialization {
-                representation_changed,
-            },
-        )
-    }
-
-    /// A function-spec parameter builder.
-    pub(crate) const fn builder_function_spec(&mut self, is_return: bool) -> Builder<'a> {
-        self.builder_with(
-            Kind::FuncSpecParam,
-            None,
-            NodeData::FunctionSpec { is_return },
-        )
-    }
-
-    /// A key-path thunk builder.
-    pub(crate) const fn builder_keypath(&mut self, kind: KeyPathKind) -> Builder<'a> {
-        self.builder_with(Kind::KeyPathThunkHelper, None, NodeData::KeyPathThunk(kind))
-    }
-
-    /// A layout requirement builder.
-    pub(crate) fn builder_layout(&mut self, code: u8) -> Option<Builder<'a>> {
-        let code = LayoutCode::from_byte(code)?;
-        Some(self.builder_with(
-            Kind::DependentGenericLayoutRequirement,
-            None,
-            NodeData::Layout(code),
-        ))
-    }
-
-    /// A deinitializer builder.
-    pub(crate) const fn builder_deinit(&mut self, kind: DeinitializerKind) -> Builder<'a> {
-        self.builder_with(Kind::Deinitializer, None, NodeData::Deinitializer(kind))
-    }
-
-    /// A function-attribute builder.
-    pub(crate) const fn builder_attribute(&mut self, kind: AttributeKind) -> Builder<'a> {
-        self.builder_with(Kind::Attribute, None, NodeData::Attribute(kind))
-    }
-
-    /// Copy `id` with a different kind, preserving payload and children.
-    ///
-    /// The copy is a new node, so it is charged to the node budget.
-    pub(crate) fn relabel(&mut self, id: &NodeRef<'a>, kind: Kind) -> NodeRef<'a> {
-        self.charge();
-        let text_len = id.text().map_or(0, str::len);
-        let children = id.children.clone();
-        let (print_visits, print_depth, print_bytes) =
-            envelope(kind, text_len, children.as_slice());
-        Rc::new(Node {
-            kind,
-            text: id.text_cow(),
-            data: *id.data(),
-            children,
-            print_visits,
-            print_depth,
-            print_bytes,
-        })
-    }
-
-    /// Copy `id` with a different kind and a replacement child list.
-    pub(crate) fn rebuild_with_children(
-        &mut self,
-        id: &NodeRef<'a>,
-        kind: Kind,
-        children: Vec<NodeRef<'a>>,
-    ) -> NodeRef<'a> {
-        self.charge();
-        let children = Children::from(children);
-        let text_len = id.text().map_or(0, str::len);
-        let (print_visits, print_depth, print_bytes) =
-            envelope(kind, text_len, children.as_slice());
-        Rc::new(Node {
-            kind,
-            text: id.text_cow(),
-            data: *id.data(),
-            children,
-            print_visits,
-            print_depth,
-            print_bytes,
-        })
-    }
-
-    /// Copy `id` with one more child; used only where the reference mutates a
-    /// node that may already be shared.
-    ///
-    /// The copy is a new node, so it is charged to the node budget.
-    pub(crate) fn append(&mut self, id: &NodeRef<'a>, child: NodeRef<'a>) -> NodeRef<'a> {
-        self.charge();
-        let mut children = id.children.clone();
-        children.push(child);
-        let text_len = id.text().map_or(0, str::len);
-        let (print_visits, print_depth, print_bytes) =
-            envelope(id.kind(), text_len, children.as_slice());
-        Rc::new(Node {
-            kind: id.kind(),
-            text: id.text_cow(),
-            data: *id.data(),
-            children,
-            print_visits,
-            print_depth,
-            print_bytes,
-        })
-    }
-
-    /// Push a substitution.
-    pub(crate) fn add_sub(&mut self, id: NodeRef<'a>) {
-        self.subs.push(id);
-    }
-
-    /// Fetch a substitution.
-    pub(crate) fn sub(&self, index: usize) -> Option<NodeRef<'a>> {
-        self.subs.get(index).cloned()
-    }
-
-    /// Remember a word.
-    pub(crate) fn add_word(&mut self, word: &'a [u8]) {
-        self.words.push(word);
-    }
-
-    /// Word by index.
-    pub(crate) fn word(&self, index: usize) -> &'a [u8] {
-        self.words.get(index).copied().unwrap_or(&[])
-    }
-
-    /// Number of words.
-    pub(crate) const fn word_count(&self) -> usize {
-        self.words.len()
-    }
-}
-
-impl core::fmt::Debug for Context<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Context")
-            .field("subs", &self.subs.len())
-            .field("words", &self.words.len())
+            .field("kind", &self.kind())
+            .field("text", &self.text())
+            .field("child_count", &self.child_count())
             .finish()
     }
 }
@@ -1865,6 +1422,3 @@ pub const fn accessor_code(byte: u8) -> u8 {
         _ => 0,
     }
 }
-
-#[cfg(test)]
-mod tests;
