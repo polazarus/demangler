@@ -119,6 +119,8 @@ pub(crate) use text::decode_payload;
 
 use crate::arena::NodeId;
 use graph::{Envelope, Graph, Tree};
+#[cfg(feature = "cpp-itanium")]
+use print_buffer::PrintLimits;
 
 #[cfg(feature = "cpp-msvc")]
 use msvc_printer::print_msvc;
@@ -415,11 +417,6 @@ pub struct Ast<'a> {
     root: NodeId,
     /// What printing the tree costs at most.
     envelope: Envelope,
-    /// True when the graph contains a `Kind::Lambda` node.
-    ///
-    /// The Itanium printer's lambda-parameter pre-pass is skipped when false;
-    /// Microsoft and legacy names never emit lambdas.
-    has_lambda: bool,
     /// True when the graph contains an Itanium `Kind::TemplateParam` node,
     /// which the printer resolves against the template arguments in scope.
     has_template_param: bool,
@@ -437,49 +434,37 @@ impl<'a> Ast<'a> {
             tree,
             root,
             envelope,
-            has_lambda: false,
             has_template_param: false,
             has_open_structor,
         }
     }
 
-    /// Record what an Itanium tree contains.
+    /// Record whether an Itanium tree has a `Kind::TemplateParam` node.
     #[cfg(feature = "cpp-itanium")]
-    const fn with_contents(mut self, has_lambda: bool, has_template_param: bool) -> Self {
-        self.has_lambda = has_lambda;
+    const fn with_template_param(mut self, has_template_param: bool) -> Self {
         self.has_template_param = has_template_param;
         self
     }
 
-    /// True when the graph contains a lambda node.
-    #[cfg(feature = "cpp-itanium")]
-    #[must_use]
-    pub(crate) const fn has_lambda(&self) -> bool {
-        self.has_lambda
-    }
-
-    /// True when the printer renders this tree.
-    ///
-    /// A [`crate::Demangler`] only returns trees that print. Every parser
-    /// resolves its references while parsing except for two. The printer resolves
-    /// Itanium template parameters against the arguments in scope, and names a
-    /// constructor or destructor after its class; one with nothing to name it is
-    /// found only when printing. A tree that holds such a reference, other than a
-    /// constructor or destructor right inside a class with an identifier, is
-    /// therefore rendered once into a discarding sink; the envelope check bounds
-    /// that work. The corpus mutation sweep
-    /// checks that every other accepted tree prints.
+    /// True when the printer renders this legacy tree.
+    #[cfg(feature = "cpp-gnu-v2")]
     pub(crate) fn renders(&self) -> bool {
-        !(self.has_template_param || self.has_open_structor)
-            || fmt::write(&mut Discard, format_args!("{self}")).is_ok()
+        !self.has_open_structor || fmt::write(&mut Discard, format_args!("{self}")).is_ok()
     }
 
-    /// Check that this tree fits the conservative printer envelope for
-    /// `budget` and renders, naming the gate that rejects it.
+    /// Check that this tree prints within `budget`, naming the gate that rejects it.
     ///
-    /// The envelope checks the resolved expansion budgets against the tree's
-    /// expanded visits (times [`PRINT_VISIT_FACTOR`]) and rendered bytes, and
-    /// bounds the printer's recursion by [`printer_depth_limit`].
+    /// A [`crate::Demangler`] only returns trees that print. Most trees cost at most
+    /// their envelope: the expanded visits (times [`PRINT_VISIT_FACTOR`]), the
+    /// rendered bytes, and the depth, which [`printer_depth_limit`] bounds. The
+    /// corpus mutation sweep checks that they print.
+    ///
+    /// Two kinds of reference are resolved only while printing. The printer reads
+    /// Itanium template parameters against the arguments in scope, and names a
+    /// constructor or destructor after its class. A tree that holds one is printed
+    /// once, to see whether the argument or the class is there and how much text the
+    /// arguments make. So is an Itanium tree past its envelope, which often
+    /// overestimates a name full of substitutions.
     pub(crate) fn printable(&self, budget: EffectiveBudget) -> Result<(), ParseError> {
         use crate::ParseErrorKind as Kind;
         let reject = |kind| Err(ParseError::new(kind));
@@ -487,16 +472,32 @@ impl<'a> Ast<'a> {
             Some(Limit::Bounded(value)) => value,
             _ => usize::MAX,
         };
+        let visits = bound(budget.expansion_visits);
+        let bytes = bound(budget.expansion_bytes);
         if !self.printer_depth_ok() {
             return reject(Kind::Budget(BudgetKind::ParseDepth));
         }
-        if self.expanded_visits() > bound(budget.expansion_visits) {
-            return reject(Kind::Budget(BudgetKind::ExpansionVisits));
+        let exceeded = if self.expanded_visits() > visits {
+            Some(BudgetKind::ExpansionVisits)
+        } else if self.envelope.bytes > bytes {
+            Some(BudgetKind::ExpansionBytes)
+        } else {
+            None
+        };
+        let unsure = self.has_template_param || self.has_open_structor;
+        #[cfg(feature = "cpp-itanium")]
+        if self.dialect == Dialect::Itanium && (unsure || exceeded.is_some()) {
+            let limits = PrintLimits {
+                visits,
+                bytes,
+                depth: printer_depth_limit(self.dialect),
+            };
+            return printer::trial(self, limits).map_err(ParseError::new);
         }
-        if self.envelope.bytes > bound(budget.expansion_bytes) {
-            return reject(Kind::Budget(BudgetKind::ExpansionBytes));
+        if let Some(kind) = exceeded {
+            return reject(Kind::Budget(kind));
         }
-        if !self.renders() {
+        if unsure && fmt::write(&mut Discard, format_args!("{self}")).is_err() {
             return reject(Kind::Invalid);
         }
         Ok(())
@@ -546,7 +547,6 @@ impl fmt::Debug for Ast<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Ast")
             .field("dialect", &self.dialect)
-            .field("has_lambda", &self.has_lambda)
             .field("has_template_param", &self.has_template_param)
             .field("has_open_structor", &self.has_open_structor)
             .field("root", &self.root())

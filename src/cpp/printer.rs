@@ -31,7 +31,8 @@ use core::fmt::{self, Write};
 use super::Ast;
 use super::graph::Children;
 use super::node::{Kind, NodeRef};
-use super::print_buffer::PrintBuffer;
+use super::print_buffer::{PrintBuffer, PrintLimits};
+use crate::ParseErrorKind;
 
 /// Pack index sentinel: no pack expansion is in progress.
 const NO_PACK: usize = usize::MAX;
@@ -43,9 +44,6 @@ pub fn stats<W: Write + ?Sized>(
     out: &mut W,
 ) -> Result<(usize, u32, usize), fmt::Error> {
     let mut printer = Printer::new();
-    if ast.has_lambda() {
-        printer.collect_lambda_params(ast.root());
-    }
     printer.print(ast.root())?;
     let (visits, depth, bytes) = (
         printer.buf.visits(),
@@ -56,12 +54,21 @@ pub fn stats<W: Write + ?Sized>(
     Ok((visits, depth, bytes))
 }
 
+/// Print `ast` within `limits` and drop the text, or name what stops it.
+///
+/// A template parameter prints as the argument it stands for, so a short symbol can
+/// ask for text that doubles at every nesting level. Only a run can tell.
+pub fn trial(ast: &Ast<'_>, limits: PrintLimits) -> Result<(), ParseErrorKind> {
+    let mut printer = Printer::new();
+    printer.buf.limit(limits);
+    printer
+        .print(ast.root())
+        .map_err(|fmt::Error| printer.buf.exhausted().unwrap_or(ParseErrorKind::Invalid))
+}
+
 /// Render `ast` into `out`.
 pub fn print<W: Write + ?Sized>(ast: &Ast<'_>, out: &mut W) -> fmt::Result {
     let mut printer = Printer::new();
-    if ast.has_lambda() {
-        printer.collect_lambda_params(ast.root());
-    }
     printer.print(ast.root())?;
     out.write_str(printer.buf.as_str())
 }
@@ -110,6 +117,35 @@ enum BaseName<'a> {
     Text(&'static str),
 }
 
+/// What a `<template-param>` may refer to at some point of the print.
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+    kind: ScopeKind<'a>,
+    /// The scope around this one, as an index into [`Printer::scopes`].
+    outer: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+enum ScopeKind<'a> {
+    /// The template arguments of the entity being printed.
+    Arguments(NodeRef<'a>),
+    /// The signature of a lambda, whose `auto` parameters are encoded as template
+    /// parameters.
+    Lambda(NodeRef<'a>),
+}
+
+/// The meaning of a `<template-param>` where it is printed.
+enum Parameter<'a> {
+    /// A template argument, and the scope its own parameters refer to.
+    Argument(NodeRef<'a>, Option<usize>),
+    /// A parameter in the signature of a lambda.
+    Lambda(NodeRef<'a>),
+    /// A parameter inside the argument it stands for, which prints as nothing.
+    Itself,
+    /// No argument list in scope has this parameter.
+    Missing,
+}
+
 /// One pass over an [`Ast`], writing text into an owned buffer.
 struct Printer<'a> {
     /// Output text, recursion depth and node-visit accounting.
@@ -118,33 +154,25 @@ struct Printer<'a> {
     pack_index: usize,
     /// Number of elements in the pack being expanded, or [`NO_PACK`].
     pack_max: usize,
-    /// Template argument lists in scope, outermost first.
-    scopes: Vec<NodeRef<'a>>,
-    /// Template parameters that appear in a lambda signature, with the lambda
-    /// node they belong to.
-    lambda_params: Vec<(usize, NodeRef<'a>)>,
+    /// The scopes entered and not left yet; [`Self::scope`] tells which are visible.
+    scopes: Vec<Scope<'a>>,
+    /// The innermost visible scope.
+    ///
+    /// A template parameter means what it says where it is printed, not where it was
+    /// parsed: a compiler writes the `T_` of two templates as one substitution. An
+    /// argument is printed in the scope around its list, so every parameter leads
+    /// outwards and none can lead back to itself.
+    scope: Option<usize>,
     /// Template template parameters whose inner declarations are being
     /// printed, outermost first.
     ///
     /// Each one introduces one more template parameter level above the lambda
     /// signature it belongs to.
     template_template_decls: Vec<NodeRef<'a>>,
-    /// Template parameters currently being resolved, keyed by node address.
-    ///
-    /// A malformed symbol can make a parameter refer to itself through a
-    /// substitution; a reference already on this stack prints as nothing.
-    resolving: Vec<usize>,
     /// Invented `$T`-style indices, counted per parameter kind in print order.
     synthetic_indices: BTreeMap<usize, usize>,
     /// Next invented index for each parameter kind: type, non-type, template.
     synthetic_next: [usize; 3],
-    /// Template parameter resolutions, keyed by node address.
-    ///
-    /// The AST resolves a parameter reference to the argument list of the
-    /// template that lexically contains it, which is fixed once and for all;
-    /// caching the first resolution keeps a node shared through a substitution
-    /// printing the same way everywhere.
-    resolved: BTreeMap<usize, Option<NodeRef<'a>>>,
     /// Base name of the name component most recently printed.
     base: Option<BaseName<'a>>,
     /// Depth of open parentheses inside template arguments.
@@ -160,12 +188,10 @@ impl<'a> Printer<'a> {
             pack_index: NO_PACK,
             pack_max: NO_PACK,
             scopes: Vec::new(),
-            lambda_params: Vec::new(),
+            scope: None,
             template_template_decls: Vec::new(),
-            resolving: Vec::new(),
             synthetic_indices: BTreeMap::new(),
             synthetic_next: [0; 3],
-            resolved: BTreeMap::new(),
             base: None,
             paren_depth: 0,
             inside_template: false,
@@ -345,19 +371,12 @@ impl<'a> Printer<'a> {
                 }
             }
             Kind::Function => property == TypeProperty::Right,
-            Kind::TemplateParam => {
-                if self.lambda_param(node).is_some() || !self.begin_resolve(node) {
-                    false
-                } else {
-                    let result = match self.resolve_template_param(node) {
-                        Ok(Some(argument)) => self.type_property(argument, property),
-                        Ok(None) => Ok(false),
-                        Err(error) => Err(error),
-                    };
-                    self.end_resolve();
-                    result?
+            Kind::TemplateParam => match self.parameter(node)? {
+                Parameter::Argument(argument, scope) => {
+                    self.within(scope, |printer| printer.type_property(argument, property))?
                 }
-            }
+                _ => false,
+            },
             // A `J...E` argument pack reports the property of the element it
             // is currently printing; a `Dp` expansion reports none.
             Kind::Pack => {
@@ -380,17 +399,10 @@ impl<'a> Printer<'a> {
         let precedence = match node.kind() {
             Kind::Expression => expression_precedence(node)?,
             Kind::TemplateParam => {
-                if self.lambda_param(node).is_some() || !self.begin_resolve(node) {
-                    Precedence::Primary
-                } else {
-                    let result = match self.resolve_template_param(node) {
-                        Ok(Some(argument)) => self.precedence(argument),
-                        Ok(None) => Ok(Precedence::Primary as u8),
-                        Err(error) => Err(error),
-                    };
-                    self.end_resolve();
-                    return result;
+                if let Parameter::Argument(argument, scope) = self.parameter(node)? {
+                    return self.within(scope, |printer| printer.precedence(argument));
                 }
+                Precedence::Primary
             }
             _ => Precedence::Primary,
         };
@@ -407,20 +419,17 @@ impl<'a> Printer<'a> {
         match node.kind() {
             Kind::Data => {
                 let name = Self::required(node, 0)?;
-                let template_args = name_template_args(name);
-                if let Some(args) = &template_args {
-                    self.scopes.push(*args);
-                }
-                let result = self.print(name);
-                if template_args.is_some() {
-                    let _ = self.scopes.pop();
-                }
-                result
+                self.with_arguments_of(name, |printer| printer.print(name))
             }
             Kind::Encoding | Kind::UnqualifiedName | Kind::Parameter => {
                 self.print(Self::required(node, 0)?)
             }
             Kind::Function => self.print_function_left(node),
+            Kind::TransactionClone => self.print_special_name("transaction clone for ", node),
+            Kind::ComplexType => {
+                self.print(Self::required(node, 0)?)?;
+                self.print_qualifiers(node)
+            }
             Kind::VTable => self.print_special_name("vtable for ", node),
             Kind::Vtt => self.print_special_name("VTT for ", node),
             Kind::TypeInfo => self.print_special_name("typeinfo for ", node),
@@ -474,30 +483,25 @@ impl<'a> Printer<'a> {
             Kind::OperatorName => self.print_operator_name(node),
             Kind::CtorDtorName => self.print_ctor_dtor(node),
             Kind::UnnamedType => {
-                // The AST stores the one-based type index; the ABI number is
-                // one less.
+                // The AST stores the one-based type index; the ABI number is two
+                // less, and is omitted for the first type.
                 let index = node.text().and_then(parse_usize).ok_or(fmt::Error)?;
                 self.write("'unnamed")?;
-                self.write_decimal(index.saturating_sub(1))?;
+                if index > 1 {
+                    self.write_decimal(index - 2)?;
+                }
                 self.write("'")
             }
             Kind::Lambda => self.print_lambda(node),
             Kind::TemplateArgs => self.print_template_args(node),
-            Kind::TemplateParam => {
-                if let Some(lambda) = self.lambda_param(node) {
-                    return self.print_lambda_template_param(node, lambda);
-                }
-                if !self.begin_resolve(node) {
-                    return Ok(());
-                }
-                let result = match self.resolve_template_param(node) {
-                    Ok(Some(argument)) => self.print_template_param_argument(argument),
-                    Ok(None) => Err(fmt::Error),
-                    Err(error) => Err(error),
-                };
-                self.end_resolve();
-                result
-            }
+            Kind::TemplateParam => match self.parameter(node)? {
+                Parameter::Argument(argument, scope) => self.within(scope, |printer| {
+                    printer.print_template_param_argument(argument)
+                }),
+                Parameter::Lambda(lambda) => self.print_lambda_template_param(node, lambda),
+                Parameter::Itself => Ok(()),
+                Parameter::Missing => Err(fmt::Error),
+            },
             Kind::TemplateParamDecl => self.print_template_param_decl(node),
             Kind::ParameterList => self.print_parameters(node),
             Kind::Pack => self.print_pack(node),
@@ -645,16 +649,19 @@ impl<'a> Printer<'a> {
                 self.write("*")
             }
             Kind::ReferenceType | Kind::RvalueReferenceType => {
-                let Some((rvalue, pointee)) = self.collapse_reference(node)? else {
+                let Some((rvalue, pointee, scope)) = self.collapse_reference(node)? else {
                     return Ok(());
                 };
-                self.print_left(pointee)?;
-                if self.has_array(pointee)? {
-                    self.write(" ")?;
-                }
-                if self.has_array(pointee)? || self.has_function(pointee)? {
-                    self.write_char('(')?;
-                }
+                self.within(scope, |printer| {
+                    printer.print_left(pointee)?;
+                    if printer.has_array(pointee)? {
+                        printer.write(" ")?;
+                    }
+                    if printer.has_array(pointee)? || printer.has_function(pointee)? {
+                        printer.write_char('(')?;
+                    }
+                    Ok(())
+                })?;
                 self.write(if rvalue { "&&" } else { "&" })
             }
             Kind::QualifiedType => {
@@ -703,13 +710,15 @@ impl<'a> Printer<'a> {
                 self.print_right(pointee)
             }
             Kind::ReferenceType | Kind::RvalueReferenceType => {
-                let Some((_, pointee)) = self.collapse_reference(node)? else {
+                let Some((_, pointee, scope)) = self.collapse_reference(node)? else {
                     return Ok(());
                 };
-                if self.has_array(pointee)? || self.has_function(pointee)? {
-                    self.write_char(')')?;
-                }
-                self.print_right(pointee)
+                self.within(scope, |printer| {
+                    if printer.has_array(pointee)? || printer.has_function(pointee)? {
+                        printer.write_char(')')?;
+                    }
+                    printer.print_right(pointee)
+                })
             }
             Kind::QualifiedType => {
                 let child = Self::required(node, 0)?;
@@ -746,21 +755,14 @@ impl<'a> Printer<'a> {
             }
             Kind::Function => self.print_function_right(node),
             Kind::TemplateParam => {
-                if self.lambda_param(node).is_some() {
+                match self.parameter(node)? {
+                    Parameter::Argument(argument, scope) => self.within(scope, |printer| {
+                        printer.print_template_param_right(argument)
+                    }),
                     // A lambda's artificial parameter has no right part; its
                     // name was printed by the declarator.
-                    return Ok(());
+                    _ => Ok(()),
                 }
-                if !self.begin_resolve(node) {
-                    return Ok(());
-                }
-                let result = match self.resolve_template_param(node) {
-                    Ok(Some(argument)) => self.print_template_param_right(argument),
-                    Ok(None) => Ok(()),
-                    Err(error) => Err(error),
-                };
-                self.end_resolve();
-                result
             }
             Kind::Pack => self.print_pack_right(node),
             _ => Ok(()),
@@ -806,83 +808,54 @@ impl<'a> Printer<'a> {
     }
 
     /// Follow a chain of references, collapsing it to a single reference kind.
-    /// Returns `None` when the chain refers back to itself through a template
-    /// parameter; such a reference prints as nothing.
+    /// Returns the referenced type with the scope to print it in, or `None` for a
+    /// reference to itself, which prints as nothing.
     fn collapse_reference(
         &mut self,
         node: NodeRef<'a>,
-    ) -> Result<Option<(bool, NodeRef<'a>)>, fmt::Error> {
+    ) -> Result<Option<(bool, NodeRef<'a>, Option<usize>)>, fmt::Error> {
         let mut rvalue = node.kind() == Kind::RvalueReferenceType;
-        let mut current = self.syntax_node(Self::required(node, 0)?)?;
-        let mut visited: Vec<usize> = Vec::new();
-        loop {
-            match current.kind() {
-                Kind::RvalueReferenceType | Kind::ReferenceType => {
-                    if current.kind() == Kind::ReferenceType {
-                        rvalue = false;
-                    }
-                    let inner = Self::required(current, 0)?;
-                    if inner.kind() == Kind::TemplateParam {
-                        let address = inner.index();
-                        if visited.contains(&address) {
-                            return Ok(None);
-                        }
-                        visited.push(address);
-                    }
-                    current = self.syntax_node(inner)?;
-                }
-                _ => return Ok(Some((rvalue, current))),
+        let (mut current, mut scope) = self.syntax_node(Self::required(node, 0)?, self.scope)?;
+        while matches!(
+            current.kind(),
+            Kind::RvalueReferenceType | Kind::ReferenceType
+        ) {
+            if current.kind() == Kind::ReferenceType {
+                rvalue = false;
             }
+            (current, scope) = self.syntax_node(Self::required(current, 0)?, scope)?;
         }
-    }
-
-    /// Mark `node` as being resolved; false when it already is.
-    fn begin_resolve(&mut self, node: NodeRef<'a>) -> bool {
-        let address = node.index();
-        if self.resolving.contains(&address) {
-            false
-        } else {
-            self.resolving.push(address);
-            true
+        if current.kind() == Kind::TemplateParam
+            && matches!(self.parameter_in(current, scope)?, Parameter::Itself)
+        {
+            return Ok(None);
         }
-    }
-
-    fn end_resolve(&mut self) {
-        let _ = self.resolving.pop();
+        Ok(Some((rvalue, current, scope)))
     }
 
     /// Resolve the node that actually carries the syntax: template parameters
-    /// are replaced by the argument they refer to.
-    fn syntax_node(&mut self, node: NodeRef<'a>) -> Result<NodeRef<'a>, fmt::Error> {
-        let mut current = node;
-        let mut visited: Vec<usize> = Vec::new();
-        loop {
-            match current.kind() {
-                Kind::TemplateParam => {
-                    if self.lambda_param(current).is_some() {
-                        return Ok(current);
-                    }
-                    let address = current.index();
-                    if visited.contains(&address) {
-                        return Ok(current);
-                    }
-                    visited.push(address);
-                    let Some(argument) = self.resolve_template_param(current)? else {
-                        return Ok(current);
-                    };
-                    if Self::is_pack_table_entry(argument)? {
-                        self.start_pack_expansion(argument);
-                        match argument.child(self.pack_index) {
-                            Some(element) => current = element,
-                            None => return Ok(argument),
-                        }
-                    } else {
-                        current = argument;
-                    }
+    /// are replaced by the argument they refer to in `scope`.
+    fn syntax_node(
+        &mut self,
+        node: NodeRef<'a>,
+        scope: Option<usize>,
+    ) -> Result<(NodeRef<'a>, Option<usize>), fmt::Error> {
+        let (mut current, mut scope) = (node, scope);
+        while current.kind() == Kind::TemplateParam {
+            let Parameter::Argument(argument, outer) = self.parameter_in(current, scope)? else {
+                break;
+            };
+            scope = outer;
+            current = argument;
+            if Self::is_pack_table_entry(argument)? {
+                self.start_pack_expansion(argument);
+                match argument.child(self.pack_index) {
+                    Some(element) => current = element,
+                    None => break,
                 }
-                _ => return Ok(current),
             }
         }
+        Ok((current, scope))
     }
 
     // -- names -------------------------------------------------------------
@@ -1003,11 +976,13 @@ impl<'a> Printer<'a> {
     /// the expression form of the subscript.
     fn print_pack_subscript_operand(&mut self, node: NodeRef<'a>, ellipsis: bool) -> fmt::Result {
         if node.kind() == Kind::TemplateParam
-            && let Some(argument) = self.resolve_template_param(node)?
+            && let Parameter::Argument(argument, scope) = self.parameter(node)?
             && argument.kind() == Kind::Pack
             && Self::is_argument_pack(argument)?
         {
-            self.print_with_comma(argument.children())?;
+            self.within(scope, |printer| {
+                printer.print_with_comma(argument.children())
+            })?;
             if ellipsis {
                 self.write("...")?;
             }
@@ -1035,6 +1010,12 @@ impl<'a> Printer<'a> {
 
     /// Print `<template-params> [requires <expr>] (params)` of a lambda.
     fn print_lambda_declarator(&mut self, node: NodeRef<'a>) -> fmt::Result {
+        self.with_scope(ScopeKind::Lambda(node), |printer| {
+            printer.print_lambda_signature(node)
+        })
+    }
+
+    fn print_lambda_signature(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let (decls, params) = split_lambda_children(node);
         if !decls.is_empty() {
             let saved = core::mem::replace(&mut self.inside_template, true);
@@ -1291,56 +1272,40 @@ impl<'a> Printer<'a> {
 
     fn print_function_left(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let name = Self::required(node, 0)?;
-        let template_args = name_template_args(name);
-        if let Some(args) = &template_args {
-            self.scopes.push(*args);
-        }
-        let result = (|| {
+        self.with_arguments_of(name, |printer| {
             if let Some(return_type) = function_return_type(node)? {
-                self.print_left(return_type)?;
-                if !self.has_rhs(return_type)? {
-                    self.write(" ")?;
+                printer.print_left(return_type)?;
+                if !printer.has_rhs(return_type)? {
+                    printer.write(" ")?;
                 }
             }
-            self.print(name)
-        })();
-        if template_args.is_some() {
-            let _ = self.scopes.pop();
-        }
-        result
+            printer.print(name)
+        })
     }
 
     fn print_function_right(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let name = Self::required(node, 0)?;
-        let template_args = name_template_args(name);
-        if let Some(args) = &template_args {
-            self.scopes.push(*args);
-        }
-        let result = (|| {
-            self.print_open('(')?;
-            self.print_parameters(Self::required(node, function_parameter_index(node)?)?)?;
-            self.print_close(')')?;
+        self.with_arguments_of(name, |printer| {
+            printer.print_open('(')?;
+            printer.print_parameters(Self::required(node, function_parameter_index(node)?)?)?;
+            printer.print_close(')')?;
             if let Some(return_type) = function_return_type(node)? {
-                self.print_right(return_type)?;
+                printer.print_right(return_type)?;
             }
             if let Some(qualifier) = name_qualifier_node(name) {
-                self.write(" ")?;
-                self.write(qualifier.text().ok_or(fmt::Error)?)?;
+                printer.write(" ")?;
+                printer.write(qualifier.text().ok_or(fmt::Error)?)?;
             }
             if let Some(attribute) = function_attribute(node) {
-                self.write(" ")?;
-                self.print(attribute)?;
+                printer.write(" ")?;
+                printer.print(attribute)?;
             }
             if let Some(clause) = requires_clause(node) {
-                self.write(" requires ")?;
-                self.print(Self::required(clause, 0)?)?;
+                printer.write(" requires ")?;
+                printer.print(Self::required(clause, 0)?)?;
             }
             Ok(())
-        })();
-        if template_args.is_some() {
-            let _ = self.scopes.pop();
-        }
-        result
+        })
     }
 
     fn print_parameters(&mut self, node: NodeRef<'a>) -> fmt::Result {
@@ -1351,42 +1316,82 @@ impl<'a> Printer<'a> {
 
     // -- template parameters and packs ------------------------------------
 
-    fn resolve_template_param(
+    /// Run `print` with `scope` as the innermost visible scope.
+    fn within<R>(&mut self, scope: Option<usize>, print: impl FnOnce(&mut Self) -> R) -> R {
+        let saved = core::mem::replace(&mut self.scope, scope);
+        let result = print(self);
+        self.scope = saved;
+        result
+    }
+
+    /// Run `print` inside a new scope.
+    fn with_scope<R>(&mut self, kind: ScopeKind<'a>, print: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = self.scope;
+        self.scopes.push(Scope { kind, outer });
+        let result = self.within(Some(self.scopes.len() - 1), print);
+        let _ = self.scopes.pop();
+        result
+    }
+
+    /// Run `print` with the template arguments of `name`, if it has any, in scope.
+    fn with_arguments_of(
         &mut self,
+        name: NodeRef<'a>,
+        print: impl FnOnce(&mut Self) -> fmt::Result,
+    ) -> fmt::Result {
+        match name_template_args(name) {
+            Some(arguments) => self.with_scope(ScopeKind::Arguments(arguments), print),
+            None => print(self),
+        }
+    }
+
+    /// The scopes from `scope` outwards, each with the scope around it.
+    fn scopes_from(&self, scope: Option<usize>) -> impl Iterator<Item = Scope<'a>> {
+        let mut next = scope;
+        core::iter::from_fn(move || {
+            let scope = *self.scopes.get(next?)?;
+            next = scope.outer;
+            Some(scope)
+        })
+    }
+
+    /// What a template parameter stands for where it is printed.
+    fn parameter(&self, node: NodeRef<'a>) -> Result<Parameter<'a>, fmt::Error> {
+        self.parameter_in(node, self.scope)
+    }
+
+    fn parameter_in(
+        &self,
         node: NodeRef<'a>,
-    ) -> Result<Option<NodeRef<'a>>, fmt::Error> {
+        scope: Option<usize>,
+    ) -> Result<Parameter<'a>, fmt::Error> {
+        if let Some(Scope {
+            kind: ScopeKind::Lambda(lambda),
+            ..
+        }) = self.scopes_from(scope).next()
+        {
+            return Ok(Parameter::Lambda(lambda));
+        }
         let text = node.text().ok_or(fmt::Error)?;
-        let Some(index) = template_param_index(text) else {
-            return Err(fmt::Error);
-        };
-        let address = node.index();
-        if let Some(cached) = self.resolved.get(&address) {
-            return Ok(*cached);
-        }
-        let mut found = None;
-        for scope in self.scopes.iter().rev() {
-            // Parameter declarations take a slot in the argument list but are
-            // not arguments themselves.
-            let mut argument_index = 0;
-            for argument in scope.children() {
-                if matches!(
-                    argument.kind(),
-                    Kind::TemplateParamDecl | Kind::RequiresClause
-                ) {
-                    continue;
-                }
-                if argument_index == index {
-                    found = Some(argument);
-                    break;
-                }
-                argument_index += 1;
-            }
-            if found.is_some() {
-                break;
+        let index = template_param_index(text).ok_or(fmt::Error)?;
+        for scope in self.scopes_from(scope) {
+            if let ScopeKind::Arguments(arguments) = scope.kind
+                && let Some(argument) = nth_argument(arguments, index)
+            {
+                return Ok(Parameter::Argument(argument, scope.outer));
             }
         }
-        let _ = self.resolved.insert(address, found);
-        Ok(found)
+        // An argument prints in the scope around its list, so a parameter that only a
+        // hidden list has is part of its own argument.
+        let itself = self.scopes.iter().any(|scope| {
+            matches!(scope.kind, ScopeKind::Arguments(arguments)
+                if nth_argument(arguments, index).is_some())
+        });
+        Ok(if itself {
+            Parameter::Itself
+        } else {
+            Parameter::Missing
+        })
     }
 
     /// Print a resolved template parameter: an unexpanded pack prints its
@@ -1441,26 +1446,21 @@ impl<'a> Printer<'a> {
     ) -> fmt::Result {
         let text = node.text().ok_or(fmt::Error)?;
         let (level, index) = template_param_level_index(text).ok_or(fmt::Error)?;
-        let base = self.lambda_base_level(lambda);
+        // The lambda's declarations sit one level above every template argument
+        // list that was already in scope where the lambda appears.
+        let base = self.scopes_before(lambda).count();
         if level < base {
             // A reference to an enclosing template argument list.
-            let Some(scope) = self.scopes_before(lambda).nth(level) else {
-                return self.write("auto");
+            let argument = self
+                .scopes_before(lambda)
+                .nth(base - 1 - level)
+                .and_then(|(arguments, outer)| Some((nth_argument(arguments, index)?, outer)));
+            return match argument {
+                Some((argument, outer)) => self.within(outer, |printer| {
+                    printer.print_template_param_argument(argument)
+                }),
+                None => self.write("auto"),
             };
-            let mut argument_index = 0;
-            for argument in scope.children() {
-                if matches!(
-                    argument.kind(),
-                    Kind::TemplateParamDecl | Kind::RequiresClause
-                ) {
-                    continue;
-                }
-                if argument_index == index {
-                    return self.print_template_param_argument(argument);
-                }
-                argument_index += 1;
-            }
-            return self.write("auto");
         }
         if level == base {
             // A reference to one of the lambda's own declarations.
@@ -1480,66 +1480,24 @@ impl<'a> Printer<'a> {
         Err(fmt::Error)
     }
 
-    /// The template parameter level of a lambda's own declarations.
-    ///
-    /// A lambda's declarations sit one level above every template argument
-    /// list that was already in scope where the lambda appears.
-    fn lambda_base_level(&self, lambda: NodeRef<'a>) -> usize {
-        self.scopes_before(lambda).count()
-    }
-
-    /// The template argument lists that end before `lambda` starts.
+    /// The template argument lists that end before `lambda` starts, innermost first,
+    /// each with the scope around it.
     ///
     /// A list that holds the lambda, or starts after it (a conversion operator's
     /// own arguments), was not in scope while the lambda was parsed. The `T_` of
     /// `_Z1fIZ4mainEUlT_E_Evv` is an `auto`, not the lambda itself.
-    fn scopes_before(&self, lambda: NodeRef<'a>) -> impl Iterator<Item = NodeRef<'a>> {
+    fn scopes_before(
+        &self,
+        lambda: NodeRef<'a>,
+    ) -> impl Iterator<Item = (NodeRef<'a>, Option<usize>)> {
         let start = lambda.span().map_or(0, |span| span.start);
-        self.scopes
-            .iter()
-            .filter(move |scope| scope.span().is_some_and(|span| span.end <= start))
-            .copied()
-    }
-
-    /// The lambda whose signature contains `node`, if any.
-    fn lambda_param(&self, node: NodeRef<'a>) -> Option<NodeRef<'a>> {
-        let address = node.index();
-        self.lambda_params
-            .iter()
-            .find(|(param, _)| *param == address)
-            .map(|(_, lambda)| *lambda)
-    }
-
-    /// Record the template parameters that appear in every lambda signature.
-    fn collect_lambda_params(&mut self, root: NodeRef<'a>) {
-        let mut pending = alloc::vec![root];
-        let mut seen: Vec<usize> = Vec::new();
-        while let Some(node) = pending.pop() {
-            let address = node.index();
-            if seen.contains(&address) {
-                continue;
-            }
-            seen.push(address);
-            if node.kind() == Kind::Lambda {
-                // Declarations and parameter types are both part of the
-                // signature; a nested lambda owns its own references.
-                let mut inner: Vec<NodeRef<'a>> = node.children().iter().collect();
-                while let Some(parameter) = inner.pop() {
-                    if parameter.kind() == Kind::Lambda {
-                        continue;
-                    }
-                    // A node shared through a substitution may have been
-                    // created outside the signature; only nodes whose span lies
-                    // inside the lambda were written as `auto`.
-                    if parameter.kind() == Kind::TemplateParam && is_within(node, parameter) {
-                        let address = parameter.index();
-                        self.lambda_params.push((address, node));
-                    }
-                    inner.extend(parameter.children());
-                }
-            }
-            pending.extend(node.children());
-        }
+        self.scopes_from(self.scope).filter_map(move |scope| {
+            let ScopeKind::Arguments(arguments) = scope.kind else {
+                return None;
+            };
+            let before = arguments.span().is_some_and(|span| span.end <= start);
+            before.then_some((arguments, scope.outer))
+        })
     }
 
     /// True for a `J...E` argument pack, false for a `Dp <type>` expansion.
@@ -1601,8 +1559,6 @@ impl<'a> Printer<'a> {
         self.pack_max = NO_PACK;
         let start = self.position();
         self.print(pattern)?;
-        #[cfg(test)]
-        std::eprintln!("PACKPATTERN max={:?}", self.pack_max);
         match self.pack_max {
             // No pack below the pattern: a non-dependent expansion.
             NO_PACK => self.write("...")?,
@@ -2113,14 +2069,6 @@ fn is_ctor_prefix(components: &[Component<'_>], index: usize) -> bool {
         .any(|later| matches!(later, Component::Node(node) if node.kind() == Kind::CtorDtorName))
 }
 
-/// True when `inner`'s span lies inside `outer`'s span.
-fn is_within(outer: NodeRef<'_>, inner: NodeRef<'_>) -> bool {
-    match (outer.span(), inner.span()) {
-        (Some(outer), Some(inner)) => inner.start >= outer.start && inner.end <= outer.end,
-        _ => false,
-    }
-}
-
 /// The base name of a name component, used by constructors and destructors.
 fn base_name(node: NodeRef<'_>) -> Option<BaseName<'_>> {
     match node.kind() {
@@ -2128,6 +2076,8 @@ fn base_name(node: NodeRef<'_>) -> Option<BaseName<'_>> {
         Kind::Substitution => node
             .text()
             .map(|text| BaseName::Text(substitution_leaf(text))),
+        // The class has no name: `'lambda'()::~()`.
+        Kind::Lambda | Kind::UnnamedType => Some(BaseName::Text("")),
         _ => None,
     }
 }
@@ -2334,6 +2284,7 @@ const fn is_type(kind: Kind) -> bool {
             | Kind::ReferenceType
             | Kind::RvalueReferenceType
             | Kind::QualifiedType
+            | Kind::ComplexType
             | Kind::ArrayType
             | Kind::FunctionType
             | Kind::MemberPointerType
@@ -2412,6 +2363,23 @@ fn template_param_index(text: &str) -> Option<usize> {
         return Some(0);
     }
     parse_usize(digits)?.checked_add(1)
+}
+
+/// The template argument at `index` of an argument list.
+///
+/// Parameter declarations take a slot in the argument list but are not arguments
+/// themselves.
+fn nth_argument(arguments: NodeRef<'_>, index: usize) -> Option<NodeRef<'_>> {
+    arguments
+        .children()
+        .iter()
+        .filter(|argument| {
+            !matches!(
+                argument.kind(),
+                Kind::TemplateParamDecl | Kind::RequiresClause
+            )
+        })
+        .nth(index)
 }
 
 /// Decode a `<template-param>` reference into a level and a zero-based index.

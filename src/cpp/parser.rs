@@ -68,8 +68,14 @@ pub struct Parser<'a, 's> {
     /// The decoration is a prefix, so it is not part of the encoding the parser
     /// reads; the flag makes the finished encoding report it.
     alloc_token: bool,
-    /// True when a `Kind::Lambda` node was built.
-    has_lambda: bool,
+    /// True when the symbol follows GCC where GCC and the ABI differ.
+    ///
+    /// GCC writes the scope of an `sr` expression and the base of an inheriting
+    /// constructor as a type, which counts for the substitutions; the ABI and Clang
+    /// write a name, which does not.
+    gcc_types: bool,
+    /// True once the parser took the ABI's reading of text that GCC also writes.
+    may_be_gcc: bool,
     has_template_param: bool,
 }
 
@@ -109,7 +115,8 @@ impl<'a, 's> Parser<'a, 's> {
             incomplete_template_params: false,
             explicit_object: false,
             alloc_token: false,
-            has_lambda: false,
+            gcc_types: false,
+            may_be_gcc: false,
             has_template_param: false,
         })
     }
@@ -133,7 +140,33 @@ impl<'a, 's> Parser<'a, 's> {
     /// Two extensions wrap the encoding: `___Z <encoding> _block_invoke`
     /// (with optional digits) names a block's invocation function, and a
     /// trailing `.suffix` is not part of the mangling at all.
+    ///
+    /// A symbol that GCC and the ABI write differently gets a second reading, GCC's,
+    /// when the ABI's fails. Both use the same work and node budgets.
     pub(crate) fn parse(mut self) -> Result<Ast<'a>, ParseError> {
+        let start = self.input.checkpoint();
+        let mut root = self.parse_symbol();
+        if self.may_be_gcc
+            && !self.gcc_types
+            && root
+                .as_ref()
+                .is_err_and(|error| error.budget_kind().is_none())
+        {
+            self.input.reset(start);
+            self.graph.backrefs().clear();
+            self.depth = 0;
+            self.nested_encoding = 0;
+            self.try_parse_template_args = true;
+            self.incomplete_template_params = false;
+            self.explicit_object = false;
+            self.gcc_types = true;
+            root = self.parse_symbol();
+        }
+        let ast = Ast::from_graph(Dialect::Itanium, self.graph, root?);
+        Ok(ast.with_template_param(self.has_template_param))
+    }
+
+    fn parse_symbol(&mut self) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
         // Only the three- and four-underscore prefixes introduce a block
         // invocation.
@@ -178,9 +211,7 @@ impl<'a, 's> Parser<'a, 's> {
                 [encoding],
             )?;
         }
-        let root = self.make(Kind::Encoding, None, start, [encoding])?;
-        let ast = Ast::from_graph(Dialect::Itanium, self.graph, root);
-        Ok(ast.with_contents(self.has_lambda, self.has_template_param))
+        self.make(Kind::Encoding, None, start, [encoding])
     }
 
     const fn error(&self, kind: ParseErrorKind) -> ParseError {
@@ -262,9 +293,6 @@ impl<'a, 's> Parser<'a, 's> {
         start: usize,
         children: impl ChildIds,
     ) -> Result<NodeId, ParseError> {
-        if kind == Kind::Lambda {
-            self.has_lambda = true;
-        }
         if kind == Kind::TemplateParam {
             self.has_template_param = true;
         }
@@ -509,6 +537,11 @@ impl<'a, 's> Parser<'a, 's> {
             self.bump(2)?;
             let module = self.parse_module_name()?;
             return self.make(Kind::ModuleInitializer, None, start, [module]);
+        }
+        if self.starts_with(b"GTt") {
+            self.bump(3)?;
+            let encoding = self.parse_encoding()?;
+            return self.make(Kind::TransactionClone, None, start, [encoding]);
         }
         if self.starts_with(b"TC") {
             self.bump(2)?;
@@ -932,7 +965,7 @@ impl<'a, 's> Parser<'a, 's> {
             self.bump(2)?;
             self.tick()?;
             let index = if matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.parse_number()?
+                self.parse_number()?.saturating_add(1)
             } else {
                 0
             };
@@ -980,7 +1013,12 @@ impl<'a, 's> Parser<'a, 's> {
             // not printed, but its template arguments are the constructor's
             // template parameter table and must stay reachable.
             let children = if code.starts_with("CI") {
-                let inherited = self.parse_name()?;
+                self.may_be_gcc = true;
+                let inherited = if self.gcc_types {
+                    self.parse_type()?
+                } else {
+                    self.parse_name()?
+                };
                 self.graph.list([inherited])
             } else {
                 List::new()
@@ -1329,6 +1367,14 @@ impl<'a, 's> Parser<'a, 's> {
     // -- template arguments ------------------------------------------------
 
     fn parse_template_args(&mut self) -> Result<NodeId, ParseError> {
+        // The arguments are complete types, also in a conversion operator's target.
+        let saved = core::mem::replace(&mut self.try_parse_template_args, true);
+        let result = self.parse_template_args_inner();
+        self.try_parse_template_args = saved;
+        result
+    }
+
+    fn parse_template_args_inner(&mut self) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
         self.expect(b'I')?;
         let mut arguments = List::new();
@@ -1373,7 +1419,8 @@ impl<'a, 's> Parser<'a, 's> {
     fn parse_template_arg_inner(&mut self) -> Result<NodeId, ParseError> {
         self.tick()?;
         match self.peek() {
-            Some(b'J') => {
+            // GCC wrote `I` until its ABI version 6; nothing else starts with it here.
+            Some(b'I' | b'J') => {
                 let start = self.input.pos();
                 self.bump(1)?;
                 self.tick()?;
@@ -2200,6 +2247,9 @@ impl<'a, 's> Parser<'a, 's> {
     /// the bare base form print.
     fn parse_unresolved_name(&mut self, global: bool) -> Result<NodeId, ParseError> {
         let start = self.input.pos();
+        if self.at_gcc_scope() {
+            return self.parse_gcc_scoped_name(start);
+        }
         if self.starts_with(b"srN") {
             self.bump(3)?;
             self.tick()?;
@@ -2225,18 +2275,29 @@ impl<'a, 's> Parser<'a, 's> {
             }
             return Ok(base);
         }
+        let scope = self.input.checkpoint();
         self.bump(2)?;
         self.tick()?;
         let so_far = if matches!(self.peek(), Some(b'0'..=b'9')) {
+            let subs = self.graph.backrefs().len();
+            let mut levels = 0_usize;
             let mut so_far: Option<NodeId> = None;
             loop {
+                levels += 1;
                 let level = self.parse_simple_id()?;
                 so_far = Some(match so_far {
                     Some(prefix) => self.make(Kind::NestedName, None, start, [prefix, level])?,
                     None if global => self.make(Kind::GlobalName, None, start, [level])?,
                     None => level,
                 });
-                if self.eat(b'E') {
+                if self.peek() == Some(b'E') {
+                    // `sr 1C 5value` in GCC's form: the `E` closes what encloses it.
+                    if levels == 2 && !global && !self.at_base_unresolved_name(1) {
+                        self.input.reset(scope);
+                        self.graph.backrefs().truncate(subs);
+                        return self.parse_gcc_scoped_name(start);
+                    }
+                    self.bump(1)?;
                     break;
                 }
                 if self.peek().is_none() {
@@ -2254,6 +2315,73 @@ impl<'a, 's> Parser<'a, 's> {
         };
         let base = self.parse_base_unresolved_name()?;
         self.make(Kind::NestedName, None, start, [so_far, base])
+    }
+
+    /// True at a `sr` whose scope GCC encodes as a complete type.
+    ///
+    /// GCC keeps the older `sr <type> <unqualified-name>`: the scope is a type, with
+    /// its substitutions, and no `E` ends it. A name directly in `std` (`srSt7is_same`)
+    /// or a nested name that starts with a source name (`srN1A1BE`) has no other reading.
+    /// Clang starts a scope with a substitution only for a template parameter or a
+    /// `decltype`.
+    fn at_gcc_scope(&mut self) -> bool {
+        if !self.starts_with(b"sr") {
+            return false;
+        }
+        let nested = usize::from(self.starts_with(b"srN"));
+        let first = 2 + nested;
+        let digit = |offset| matches!(self.peek_at(offset), Some(b'0'..=b'9'));
+        let from_gcc = match self.peek_at(first) {
+            Some(b'0'..=b'9') => nested == 1,
+            Some(b'S') if self.peek_at(first + 1) == Some(b't') => digit(first + 2),
+            Some(b'S') => self
+                .substitution_at(first + 1)
+                .is_some_and(|node| !matches!(node.kind(), Kind::TemplateParam | Kind::Decltype)),
+            _ => false,
+        };
+        if nested == 1 && !from_gcc {
+            self.may_be_gcc = true;
+        }
+        from_gcc || (nested == 1 && self.gcc_types)
+    }
+
+    /// The node that the `<seq-id> _` at `offset` refers to.
+    fn substitution_at(&mut self, offset: usize) -> Option<NodeRef<'_>> {
+        let mut index = 0_usize;
+        for position in offset.. {
+            let digit = match self.peek_at(position)? {
+                b'_' if position == offset => break,
+                b'_' => {
+                    index = index.checked_add(1)?;
+                    break;
+                }
+                byte @ b'0'..=b'9' => byte - b'0',
+                byte @ b'A'..=b'Z' => byte - b'A' + 10,
+                _ => return None,
+            };
+            index = index.checked_mul(36)?.checked_add(usize::from(digit))?;
+        }
+        let node = self.graph.backrefs().get(index).copied()?;
+        Some(self.graph.node(node))
+    }
+
+    /// Parse GCC's `sr <type> <base-unresolved-name>`.
+    fn parse_gcc_scoped_name(&mut self, start: usize) -> Result<NodeId, ParseError> {
+        // The rest of the symbol is from GCC, too.
+        self.gcc_types = true;
+        self.bump(2)?;
+        self.tick()?;
+        let scope = self.parse_type()?;
+        let base = self.parse_base_unresolved_name()?;
+        self.make(Kind::NestedName, None, start, [scope, base])
+    }
+
+    /// True when a `<base-unresolved-name>` starts `offset` bytes ahead.
+    fn at_base_unresolved_name(&self, offset: usize) -> bool {
+        matches!(
+            (self.peek_at(offset), self.peek_at(offset + 1)),
+            (Some(b'0'..=b'9'), _) | (Some(b'o' | b'd'), Some(b'n'))
+        )
     }
 
     /// Parse `<unresolved-type>`: a template parameter, a `decltype` or a
@@ -2395,6 +2523,15 @@ impl<'a, 's> Parser<'a, 's> {
                 self.push_sub(node);
                 Ok(node)
             }
+            b'C' | b'G' => {
+                self.bump(1)?;
+                self.tick()?;
+                let inner = self.parse_type()?;
+                let text = if byte == b'C' { "complex" } else { "imaginary" };
+                let node = self.make(Kind::ComplexType, Some(Text::Plain(text)), start, [inner])?;
+                self.push_sub(node);
+                Ok(node)
+            }
             b'R' => {
                 self.bump(1)?;
                 self.tick()?;
@@ -2522,15 +2659,14 @@ impl<'a, 's> Parser<'a, 's> {
                 let spelled = decode(digits);
                 let text = if self.eat(b'b') {
                     Text::Plain("std::bfloat16_t")
+                } else if self.eat(b'x') {
+                    Text::Join(["_Float", &spelled, "x", ""])
                 } else {
                     self.expect(b'_')?;
                     Text::Join(["_Float", &spelled, "", ""])
                 };
-                let node = self.make(Kind::BuiltinType, Some(text), start, [])?;
-                // libc++abi records parametrized binary-float builtins in the
-                // substitution table; follow it so `S<n>_` indices match.
-                self.push_sub(node);
-                Ok(node)
+                // A builtin type: compilers never write a substitution for it.
+                self.make(Kind::BuiltinType, Some(text), start, [])
             }
             b'B' | b'U' => {
                 self.bump(1)?;
@@ -3352,7 +3488,7 @@ fn name_ends_with_template(node: NodeRef<'_>) -> bool {
 fn name_ends_with_conversion_operator(node: NodeRef<'_>) -> bool {
     match node.kind() {
         Kind::OperatorName => node.text() == Some("operator") && node.child_count() == 1,
-        Kind::Name => node
+        Kind::Name | Kind::AbiTag => node
             .child(0)
             .is_some_and(|base| name_ends_with_conversion_operator(base)),
         Kind::NestedName | Kind::LocalName => node
@@ -3367,13 +3503,12 @@ fn name_ends_with_conversion_operator(node: NodeRef<'_>) -> bool {
 fn name_ends_with_ctor(node: NodeRef<'_>) -> bool {
     match node.kind() {
         Kind::CtorDtorName => true,
-        Kind::UnqualifiedName => node
-            .child(0)
-            .is_some_and(|child| child.kind() == Kind::CtorDtorName),
         Kind::NestedName | Kind::LocalName => {
             node.children().last().is_some_and(name_ends_with_ctor)
         }
-        Kind::Name => node.child(0).is_some_and(|base| name_ends_with_ctor(base)),
+        Kind::Name | Kind::UnqualifiedName | Kind::AbiTag => {
+            node.child(0).is_some_and(|base| name_ends_with_ctor(base))
+        }
         _ => false,
     }
 }

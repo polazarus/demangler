@@ -84,6 +84,10 @@ pub enum Kind {
     ///
     /// Children: `[name]`.
     TlsWrapper,
+    /// A transaction-safe clone of a function (`GTt <encoding>`).
+    ///
+    /// Children: `[encoding]`.
+    TransactionClone,
     /// A module initializer (`GI <module-name>`).
     ///
     /// Children: `[module_name]`.
@@ -317,6 +321,10 @@ pub enum Kind {
     /// dimension is an instantiation-dependent expression. `text` is the
     /// encoded dimension digits in the first form and absent in the second.
     VectorType,
+    /// A complex or imaginary type (`C <type>`, `G <type>`).
+    ///
+    /// Children: `[type]`. `text` is `complex` or `imaginary`.
+    ComplexType,
     /// A function attribute (`Ua9enable_ifI <template-arg>* E`).
     ///
     /// Children are the attribute's arguments. `text` is the attribute name;

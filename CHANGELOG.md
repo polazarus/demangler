@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- C++ complex and imaginary types (`cpp::Kind::ComplexType`), transactional clones
+  (`_ZGTt`, `cpp::Kind::TransactionClone`), and `_Float32x` and `_Float64x`.
 - `Demangled::symbol()` gives a symbol's name, enclosing scope and kind
   (`SymbolInfo`, `Name`, `Scope`, `SymbolKind`) in every language, without walking
   the scheme-specific tree. It adds nothing to the tree.
@@ -54,6 +56,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Security:** a repeat count of a Swift standard type (`$sS4000000000i`) is charged
   as work. A symbol of a few bytes could use all memory; every earlier version is
   affected.
+- **Security:** the text that Itanium template parameters expand to counts against
+  `expansion_visits` and `expansion_bytes`. A symbol of 155 bytes gave 5.6 MB, and
+  nine times more with every 26 bytes; every earlier version is affected.
+- C++ names from GCC that were rejected: an expression that names a type's member
+  (`_Z1fIiEvPN1BIXsrSt1CIT_E5valueEE1tE`), an inheriting constructor, and an argument
+  pack in the form of GCC's ABI before version 6.
+- C++ names whose template parameter is shared by two templates print the argument of
+  the template that uses it. They could print another type, or be rejected.
+- Destructors of lambdas and unnamed types, and conversion operators to a nested
+  template, are no longer rejected.
+- `_Float16`, `_Float128` and the like are not C++ substitutions: the names after one
+  could print a wrong type.
+- A C++ constructor template with an ABI tag prints no return type and all its
+  parameters.
+- C++ names full of substitutions are measured by the text they print, not by an
+  estimate, so long real names no longer exceed the expansion budgets.
 - C++ templates called with a generic lambda (`_Z1fIZ4mainEUlT_E_Evv`,
   `f([](auto x) {})`) print the lambda's parameter as `auto`. They overflowed the
   stack, which ends the process, or printed another template argument in its place.

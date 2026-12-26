@@ -27,7 +27,7 @@ enum Text<'d> {
     /// An Itanium closure type, with its number after the first.
     Lambda(Option<usize>),
     /// An Itanium unnamed type.
-    Unnamed(usize),
+    Unnamed(Option<usize>),
     /// A Microsoft unnamed type.
     Bracketed(&'d str),
     /// A structured binding: a node whose children are the bound names.
@@ -54,7 +54,8 @@ impl fmt::Display for Name<'_> {
             Text::Destructor(class) => write!(f, "~{class}"),
             Text::Lambda(None) => f.write_str("'lambda'"),
             Text::Lambda(Some(index)) => write!(f, "'lambda{index}'"),
-            Text::Unnamed(index) => write!(f, "'unnamed{index}'"),
+            Text::Unnamed(None) => f.write_str("'unnamed'"),
+            Text::Unnamed(Some(index)) => write!(f, "'unnamed{index}'"),
             Text::Bracketed(text) => write!(f, "<{text}>"),
             Text::Binding(node) => {
                 f.write_str("[")?;
@@ -182,7 +183,8 @@ impl<'d> Names<'d> {
                 Kind::UnnamedType if self.dialect == Dialect::Msvc => Text::Bracketed(text),
                 Kind::UnnamedType => Text::Unnamed(
                     text.parse()
-                        .map_or(0, |index: usize| index.saturating_sub(1)),
+                        .ok()
+                        .and_then(|index: usize| index.checked_sub(2)),
                 ),
                 Kind::StructuredBinding => Text::Binding(node),
                 Kind::Decltype => Text::Plain("decltype(...)"),

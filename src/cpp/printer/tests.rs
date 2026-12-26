@@ -410,7 +410,7 @@ fn requires_clauses_print_after_the_parameters() {
     assert_eq!(
         render("_ZZN5test71fIiEEvvENKUlTyQaa1CIT_E1CITL0__ET0_E_clIiiEEDaS3_Q1CIDtfp_EE"),
         "auto void test7::f<int>()::'lambda'<typename $T> requires C<T> && C<TL0_> \
-         (auto)::operator()<int, int>(auto) const requires C<decltype(fp)>"
+         (auto)::operator()<int, int>(int) const requires C<decltype(fp)>"
     );
 }
 

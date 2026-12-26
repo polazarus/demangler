@@ -13,7 +13,7 @@
 //!
 //! `error` must stay empty: the corpus is fully covered. The one documented
 //! exception is [`BARE_TYPE_MANGLINGS`], which lists corpus entries that are
-//! not symbol names at all. [`THIN_LTO_DIVERGENCES`] lists the rows whose
+//! not symbol names at all. [`DIVERGENCES`] lists the rows whose
 //! expected text differs from this crate's documented output on purpose; they
 //! count as exact against that output. The floors below record the measured coverage.
 //! Raise `MIN_EXACT` when coverage improves; never lower it. Setting
@@ -51,16 +51,60 @@ const MAX_PRINT_FAILURES: usize = 0;
 /// fails, so the exclusion cannot silently grow to cover new rejections.
 const BARE_TYPE_MANGLINGS: &[&str] = &["i", "PKFvRiE", "PVFvRmOE", "PFvRmOE"];
 
-/// Corpus rows whose expected text keeps a ThinLTO `.llvm.<hex>` ending.
+/// Corpus rows whose expected text differs from this crate's output on purpose.
 ///
+/// The first keeps a ThinLTO `.llvm.<hex>` ending.
 /// LLVM prints that ending as a `(.llvm.<hex>)` clone suffix. This crate
 /// treats it as a linker suffix, as every backend and `Demangler` do, so
 /// [`cpp::parse`] strips it first. Each entry is the mangled name and this
 /// crate's output; the harness asserts that each is still in the corpus.
-const THIN_LTO_DIVERGENCES: &[(&str, &str)] = &[(
-    "__alloc_token__Znwm.llvm.1234",
-    "operator new(unsigned long) (.alloc_token)",
-)];
+///
+/// The others use one substitution for the `T_` of two templates, or of a generic
+/// lambda and its `operator()`. LLVM prints the first meaning everywhere. This crate,
+/// like GNU `c++filt`, prints what `T_` means where it stands: `operator()<int>` of
+/// `[](auto) {}` takes an `int`.
+const DIVERGENCES: &[(&str, &str)] = &[
+    (
+        "__alloc_token__Znwm.llvm.1234",
+        "operator new(unsigned long) (.alloc_token)",
+    ),
+    (
+        "_ZZ18test_assign_throwsI20small_throws_on_copyLb0EEvvENKUlRNSt3__13anyEOT_E_clIRS0_EEDaS3_S5_",
+        "auto void test_assign_throws<small_throws_on_copy, false>()::'lambda'(std::__1::any&, auto&&)::operator()<small_throws_on_copy&>(std::__1::any&, small_throws_on_copy&) const",
+    ),
+    (
+        "_ZZ11inline_funcvENKUlTyTyT_T0_E_clIiiEEDaS_S0_",
+        "auto inline_func()::'lambda'<typename $T, typename $T0>($T, $T0)::operator()<int, int>(int, int) const",
+    ),
+    (
+        "_ZZ11inline_funcvENKUlTyTyT_T1_T0_E_clIiiiEEDaS_S0_S1_",
+        "auto inline_func()::'lambda'<typename $T, typename $T0>($T, auto, $T0)::operator()<int, int, int>(int, int, int) const",
+    ),
+    (
+        "_ZN1XIZ1fIiEvOT_EUlS2_DpT0_E_EclIJEEEvDpT_",
+        "void X<void f<int>(int&&)::'lambda'(auto&&, auto...)>::operator()<>()",
+    ),
+    (
+        "_Z1h1XIJZ1fIiEDaOT_E1AZ1gIdEDaS2_E1BEE",
+        "h(X<auto f<int>(int&&)::A, auto g<double>(double&&)::B>)",
+    ),
+    (
+        "_ZZN5test71fIiEEvvENKUlTyQaa1CIT_E1CITL0__ET0_E_clIiiEEDaS3_Q1CIDtfp_EE",
+        "auto void test7::f<int>()::'lambda'<typename $T> requires C<T> && C<TL0_> (auto)::operator()<int, int>(int) const requires C<decltype(fp)>",
+    ),
+    (
+        "_ZZN5test71fIiEEvvENKUlTyQaa1CIT_E1CITL0__ET0_E0_clIiiEEDaS3_Qaa1CIDtfp_EELb1E",
+        "auto void test7::f<int>()::'lambda0'<typename $T> requires C<T> && C<TL0_> (auto)::operator()<int, int>(int) const requires C<decltype(fp)> && true",
+    ),
+    (
+        "_ZZN5test71fIiEEvvENKUlTyQaa1CIT_E1CITL0__ET0_E1_clIiiEEDaS3_Q1CIDtfp_EE",
+        "auto void test7::f<int>()::'lambda1'<typename $T> requires C<T> && C<TL0_> (auto)::operator()<int, int>(int) const requires C<decltype(fp)>",
+    ),
+    (
+        "_ZZN5test71fIiEEvvENKUlTyT0_E_clIiiEEDaS1_",
+        "auto void test7::f<int>()::'lambda'<typename $T>(auto)::operator()<int, int>(int) const",
+    ),
+];
 
 #[test]
 fn itanium_text_corpus() {
@@ -171,18 +215,18 @@ fn itanium_text_corpus() {
 /// concatenated, and `//` comments may appear between tokens. This mirrors the
 /// parser in `tests/cpp_corpus.rs`.
 /// The text `mangled` must print: the corpus text, or this crate's output for
-/// a [`THIN_LTO_DIVERGENCES`] row.
+/// a [`DIVERGENCES`] row.
 fn expected_text<'a>(mangled: &str, expected: &'a str) -> &'a str {
-    THIN_LTO_DIVERGENCES
+    DIVERGENCES
         .iter()
         .find(|(name, _)| *name == mangled)
         .map_or(expected, |(_, ours)| ours)
 }
 
-/// Every [`THIN_LTO_DIVERGENCES`] row is still in the corpus, so the list
+/// Every [`DIVERGENCES`] row is still in the corpus, so the list
 /// cannot outlive the rows it documents.
 fn assert_divergences_listed(pairs: &[(String, String)]) {
-    for (name, _) in THIN_LTO_DIVERGENCES {
+    for (name, _) in DIVERGENCES {
         assert!(
             pairs.iter().any(|(mangled, _)| mangled == name),
             "documented divergence {name} is missing from the corpus"

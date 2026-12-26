@@ -147,21 +147,6 @@ fn root_is_an_encoding() {
 
 #[cfg(feature = "cpp-itanium")]
 #[test]
-fn lambda_flag_tracks_the_graph() {
-    assert!(
-        parse_bytes_with_budget(b"_ZNK10inline_varMUlvE_clEv", DEFAULT_BUDGET)
-            .unwrap()
-            .has_lambda()
-    );
-    assert!(
-        !parse_bytes_with_budget(b"_Z3foov", DEFAULT_BUDGET)
-            .unwrap()
-            .has_lambda()
-    );
-}
-
-#[cfg(feature = "cpp-itanium")]
-#[test]
 fn a_cloned_ast_is_another_tree() {
     let ast = parse_bytes_with_budget(b"_Z1fv", DEFAULT_BUDGET).unwrap();
     let cloned = ast.clone();

@@ -1179,7 +1179,7 @@ fn swift_repeat_counts_are_charged() {
         let error = Demangler::new().demangle(symbol).unwrap_err();
         assert_eq!(
             error.budget_kind(),
-            Some(demangler::BudgetKind::Work),
+            Some(BudgetKind::Work),
             "{symbol}: {error:?}"
         );
     }
@@ -1277,6 +1277,127 @@ fn unprintable_hp_payloads_are_verbatim() {
     assert_eq!(result.to_string(), "Foo<&__ct__Q2bFv>::Foo(void)");
 }
 
+/// A template parameter prints as its argument, so text can grow ninefold for every
+/// 26 bytes of symbol. The expansion budgets stop it.
+#[cfg(feature = "cpp-itanium")]
+#[test]
+fn nested_template_parameters_are_bounded() {
+    use demangler::BudgetKind;
+
+    let nest = |levels| {
+        let argument = (0..levels).fold(String::from("i"), |inner, _| {
+            format!("Z1gI{inner}EvT_T_E1x")
+        });
+        format!("_Z1fI{argument}EvT_T_")
+    };
+    let text = Demangler::new().demangle(&nest(1)).unwrap().to_string();
+    assert_eq!(
+        text,
+        "void f<void g<int>(int, int)::x>(void g<int>(int, int)::x, void g<int>(int, int)::x)"
+    );
+    for levels in [20, 40, 80] {
+        let kind = Demangler::new()
+            .demangle(&nest(levels))
+            .map(|_| ())
+            .map_err(|error| error.budget_kind());
+        assert!(
+            matches!(
+                kind,
+                Err(Some(
+                    BudgetKind::ExpansionBytes
+                        | BudgetKind::ExpansionVisits
+                        | BudgetKind::ParseDepth
+                ))
+            ),
+            "{levels}: {kind:?}"
+        );
+    }
+}
+
+/// Clang and GCC write the `T_` of two templates as one substitution. Its meaning is
+/// that of the template being printed. The names are from Clang 19 and GCC 14.
+#[cfg(feature = "cpp-itanium")]
+#[test]
+fn a_shared_template_parameter_follows_its_template() {
+    for (symbol, expected) in [
+        (
+            "_Z1fI1AIZ1gIRiEDaOT_EUlvE_EE1BIS3_ES3_",
+            "B<A<auto g<int&>(int&)::'lambda'()>> \
+             f<A<auto g<int&>(int&)::'lambda'()>>(A<auto g<int&>(int&)::'lambda'()>)",
+        ),
+        (
+            "_ZZ4mainENKUlT_E_clIiEEDaS_",
+            "auto main::'lambda'(auto)::operator()<int>(int) const",
+        ),
+    ] {
+        let result = Demangler::new()
+            .demangle(symbol)
+            .map(|name| name.to_string());
+        assert_eq!(result.as_deref(), Ok(expected), "{symbol}");
+    }
+}
+
+/// Forms GCC and Clang emit that the LLVM test suite does not have.
+#[cfg(feature = "cpp-itanium")]
+#[test]
+fn compiler_output_outside_the_llvm_corpus() {
+    for (symbol, expected) in [
+        // A conversion operator to a template of a standard template.
+        (
+            "_ZNK4absl4CordcvNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEEv",
+            "absl::Cord::operator std::__cxx11::basic_string<char, std::char_traits<char>, \
+             std::allocator<char>>() const",
+        ),
+        // GCC names the scope of an expression with a type, and no `E` after it.
+        (
+            "_Z1fIiEvPN1BIXsrSt1CIT_E5valueEE1tE",
+            "void f<int>(B<std::C<int>::value>::t*)",
+        ),
+        (
+            "_Z1fIiEvPN1BIXsr1CIT_E5valueEE1tE",
+            "void f<int>(B<C<int>::value>::t*)",
+        ),
+        (
+            "_Z1fIiEvPN1BIXsrN1D1CIT_EE5valueEE1tE",
+            "void f<int>(B<D::C<int>::value>::t*)",
+        ),
+        // Clang ends the qualifiers with an `E`, as the ABI says.
+        (
+            "_Z1fIiEvPN1BIXsr1CIT_EE5valueEE1tE",
+            "void f<int>(B<C<int>::value>::t*)",
+        ),
+        (
+            "_ZN1fI1AEEvN1BIXsrNT_1CE1vEE1tERKS5_",
+            "void f<A>(B<A::C::v>::t, B<A::C::v>::t const&)",
+        ),
+        // GCC counts the base of an inheriting constructor as a substitution.
+        ("_ZN1AIiECI11BIiEEbOS2_", "A<int>::A(bool, B<int>&&)"),
+        ("_ZN1AIiECI11BIiEEbOS0_", "A<int>::A(bool, A<int>&&)"),
+        // GCC wrote an argument pack with an `I` until its ABI version 6.
+        ("_Z1fIIiiEEvDpT_", "void f<int, int>(int, int)"),
+        // Builtin floating types are not substitutions.
+        ("_Z1fDF128_PcS_", "f(_Float128, char*, char*)"),
+        ("_ZTIPKDF64x", "typeinfo for _Float64x const*"),
+        // An ABI tag on a constructor template.
+        (
+            "_ZN1AIcEC2B2v1ILi0EEEPKc",
+            "A<char>::A[abi:v1]<0>(char const*)",
+        ),
+        ("_ZN1AC1ECd", "A::A(double complex)"),
+        ("_ZN1AC1EGd", "A::A(double imaginary)"),
+        ("_ZGTt1fv", "transaction clone for f()"),
+        // A closure has a destructor, but no name to give it.
+        ("_ZZ1fvENUlvE_D2Ev", "f()::'lambda'()::~()"),
+        ("_ZN1AUt_D1Ev", "A::'unnamed'::~()"),
+        ("_ZN1AUt0_D1Ev", "A::'unnamed0'::~()"),
+    ] {
+        let result = Demangler::new()
+            .demangle(symbol)
+            .map(|name| name.to_string());
+        assert_eq!(result.as_deref(), Ok(expected), "{symbol}");
+    }
+}
+
 /// A generic lambda as a template argument: its `auto` (`T_`) is not the enclosing
 /// argument, which would be the lambda itself. The names are from GCC 14 and Clang 19.
 #[cfg(feature = "cpp-itanium")]
@@ -1290,11 +1411,11 @@ fn generic_lambdas_as_template_arguments() {
         ),
         (
             "_Z1fIZ1kIcEvvEUlT_cE_EvS1_",
-            "void f<void k<char>()::'lambda'(auto, char)>(auto)",
+            "void f<void k<char>()::'lambda'(auto, char)>(void k<char>()::'lambda'(auto, char))",
         ),
         (
             "_Z1fIZ1gvEUlTyT_T0_E_EvS0_",
-            "void f<g()::'lambda'<typename $T>($T, auto)>($T)",
+            "void f<g()::'lambda'<typename $T>($T, auto)>(g()::'lambda'<typename $T>($T, auto))",
         ),
         (
             "_Z1fIZ1uvEUlDpT_E_EvT_",

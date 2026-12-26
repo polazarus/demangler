@@ -11,12 +11,34 @@
 use alloc::string::String;
 use core::fmt;
 
+use crate::{BudgetKind, ParseErrorKind};
+
 /// Output text with the depth and visit accounting of one print run.
 pub struct PrintBuffer {
     text: String,
     depth: u32,
     max_depth: u32,
     visits: usize,
+    limits: PrintLimits,
+    /// The limit a trial print ran into.
+    exhausted: Option<BudgetKind>,
+}
+
+/// What a trial print may use before the tree is rejected.
+#[derive(Clone, Copy)]
+pub struct PrintLimits {
+    pub(crate) visits: usize,
+    pub(crate) bytes: usize,
+    pub(crate) depth: usize,
+}
+
+impl PrintLimits {
+    /// The limits of a real print: none.
+    const NONE: Self = Self {
+        visits: usize::MAX,
+        bytes: usize::MAX,
+        depth: usize::MAX,
+    };
 }
 
 impl PrintBuffer {
@@ -27,7 +49,30 @@ impl PrintBuffer {
             depth: 0,
             max_depth: 0,
             visits: 0,
+            limits: PrintLimits::NONE,
+            exhausted: None,
         }
+    }
+
+    /// Fail once the print goes past `limits`.
+    #[cfg(feature = "cpp-itanium")]
+    pub(crate) const fn limit(&mut self, limits: PrintLimits) {
+        self.limits = limits;
+    }
+
+    /// The parse error for the limit the print ran into, if it did.
+    #[cfg(feature = "cpp-itanium")]
+    pub(crate) fn exhausted(&self) -> Option<ParseErrorKind> {
+        self.exhausted.map(ParseErrorKind::Budget)
+    }
+
+    /// Fail with `kind` when `used` is past `limit`.
+    const fn check(&mut self, kind: BudgetKind, used: usize, limit: usize) -> fmt::Result {
+        if used > limit {
+            self.exhausted = Some(kind);
+            return Err(fmt::Error);
+        }
+        Ok(())
     }
 
     /// The text written so far.
@@ -36,15 +81,13 @@ impl PrintBuffer {
     }
 
     /// Enter one recursion level, counting one node visit.
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "both printers propagate these with `?` like `fmt::Write`"
-    )]
     pub(crate) fn enter(&mut self) -> fmt::Result {
         self.visits = self.visits.saturating_add(1);
         self.depth = self.depth.saturating_add(1);
         self.max_depth = self.max_depth.max(self.depth);
-        Ok(())
+        self.check(BudgetKind::ExpansionVisits, self.visits, self.limits.visits)?;
+        let depth = usize::try_from(self.depth).unwrap_or(usize::MAX);
+        self.check(BudgetKind::ParseDepth, depth, self.limits.depth)
     }
 
     /// Leave one recursion level opened by [`Self::enter`].
@@ -77,23 +120,23 @@ impl PrintBuffer {
     }
 
     /// Append `text`.
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "both printers propagate these with `?` like `fmt::Write`"
-    )]
     pub(crate) fn write(&mut self, text: &str) -> fmt::Result {
         self.text.push_str(text);
-        Ok(())
+        self.check(
+            BudgetKind::ExpansionBytes,
+            self.text.len(),
+            self.limits.bytes,
+        )
     }
 
     /// Append one character.
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "both printers propagate these with `?` like `fmt::Write`"
-    )]
     pub(crate) fn write_char(&mut self, ch: char) -> fmt::Result {
         self.text.push(ch);
-        Ok(())
+        self.check(
+            BudgetKind::ExpansionBytes,
+            self.text.len(),
+            self.limits.bytes,
+        )
     }
 
     /// Number of bytes written so far.

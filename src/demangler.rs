@@ -636,10 +636,10 @@ impl Demangler {
                     Ok(parsed)
                         if crate::scheme::scheme_for_cpp_dialect(parsed.dialect()) == scheme =>
                     {
-                        if parsed.printable(self.effective_budget(scheme)).is_ok() {
-                            return Ok(Demangled::cpp(scheme, parsed));
+                        match parsed.printable(self.effective_budget(scheme)) {
+                            Ok(()) => return Ok(Demangled::cpp(scheme, parsed)),
+                            Err(error) => Some(error),
                         }
-                        None
                     }
                     Ok(_) => None,
                     Err(error) => Some(error),

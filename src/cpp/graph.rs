@@ -321,7 +321,7 @@ impl<'a> Graph<'a> {
 fn is_structor(node: NodeRef<'_>) -> bool {
     match node.kind() {
         Kind::CtorDtorName => true,
-        Kind::UnqualifiedName | Kind::Name => node.child(0).is_some_and(is_structor),
+        Kind::UnqualifiedName | Kind::Name | Kind::AbiTag => node.child(0).is_some_and(is_structor),
         _ => false,
     }
 }
