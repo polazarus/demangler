@@ -151,6 +151,24 @@ pub enum Kind {
     /// architecture suffix.
     Constant,
 
+    /// A name of GCC's Go compiler with a suffix, at the root:
+    /// `archive_1tar.Header..d`. Children: the [`Self::Package`], unless the
+    /// language defines the type, each [`Self::Name`] from the outside in, and each
+    /// [`Self::Closure`] or [`Self::GccgoSuffix`]. Text of this compiler is as it
+    /// spells it: `_1` for `/`, `__` for `_`.
+    GccgoSymbol,
+    /// `type..<type>`, at the root: the descriptor that GCC's compiler makes for a
+    /// type without a name. Children: the [`Self::Type`] and, for its garbage
+    /// collection data, a [`Self::GccgoSuffix`].
+    GccgoType,
+    /// `imt..<interface>..<type>`, at the root: an interface table of GCC's
+    /// compiler; with [`NodeData::Pointer`], `pimt..`, for a pointer to the type.
+    /// Children: the interface and the concrete [`Self::Type`].
+    GccgoInterfaceTable,
+    /// `go..<name>` or `gcbits..<bits>`, at the root: data of GCC's compiler, with
+    /// its [`Self::Name`] and its [`Self::Payload`].
+    GccgoData,
+
     /// The path of a package.
     Package,
     /// The type of a method's receiver; with [`NodeData::Pointer`], a pointer to
@@ -191,9 +209,20 @@ pub enum Kind {
     /// `.arginfo1<1>`, `.stkobj` and other compiler-internal suffixes. The text is
     /// the suffix.
     Internal,
+    /// `..f` (function descriptor), `..d` and `..p` (type descriptors), `..eq`,
+    /// `..init0` and other suffixes of GCC's compiler. The text is the suffix.
+    GccgoSuffix,
 }
 
 impl Kind {
+    /// True for a root made from a name of GCC's compiler.
+    pub(super) const fn is_gccgo(self) -> bool {
+        matches!(
+            self,
+            Self::GccgoSymbol | Self::GccgoType | Self::GccgoInterfaceTable | Self::GccgoData
+        )
+    }
+
     /// What a local symbol of this kind starts with, after its package and dot.
     pub(super) const fn local_prefix(self) -> &'static str {
         match self {

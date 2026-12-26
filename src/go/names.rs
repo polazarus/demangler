@@ -7,7 +7,7 @@ use core::fmt;
 
 use super::Ast;
 use super::node::{Abi, Kind, NodeData, Stored, TypeKind};
-use super::text::decoded;
+use super::text::{decoded, gccgo_decoded};
 use crate::SymbolKind;
 use crate::symbol::flat::{Escapes, Name};
 
@@ -16,6 +16,16 @@ const ESCAPES: Option<Escapes> = Some(Escapes {
     marker: b'%',
     write: write_decoded,
 });
+
+/// `_1`, in any name of GCC's compiler.
+const GCCGO_ESCAPES: Option<Escapes> = Some(Escapes {
+    marker: b'_',
+    write: write_gccgo_decoded,
+});
+
+fn write_gccgo_decoded(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
+    f.write_str(&gccgo_decoded(bytes))
+}
 
 fn write_decoded(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
     f.write_str(&decoded(bytes))
@@ -48,6 +58,7 @@ impl<'d> Names<'d> {
                 Kind::GoWrap => Name::numbered("gowrap", text),
                 Kind::DeferWrap => Name::numbered("deferwrap", text),
                 Kind::Range => Name::numbered("range", text),
+                Kind::Package | Kind::Name => Name::new(text, false, GCCGO_ESCAPES),
                 Kind::Nested if is_literal(rest) => Name::new(text, false, None),
                 Kind::Inlined => {
                     let (receiver, method) = method(text);
@@ -132,6 +143,9 @@ fn type_names(ty: &[u8]) -> Names<'_> {
 /// The kind of a parsed symbol, and its names.
 pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
     let root = &ast.tree.root;
+    if root.kind.is_gccgo() {
+        return describe_gccgo(root.kind, ast.tree.parts());
+    }
     let mut parts: &'d [Stored<'d>] = ast.tree.parts();
     // Take the first part if it is of `kind`.
     let mut take = |kind| -> &'d [u8] {
@@ -209,6 +223,44 @@ pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
                 ..Names::default()
             },
         ),
+    }
+}
+
+/// The kind and names of a symbol of GCC's compiler.
+fn describe_gccgo<'d>(root: Kind, parts: &'d [Stored<'d>]) -> (SymbolKind, Names<'d>) {
+    let kind = match root {
+        Kind::GccgoSymbol => gccgo_kind(parts),
+        Kind::GccgoType if parts.len() == 1 => SymbolKind::TypeInfo,
+        Kind::GccgoInterfaceTable => SymbolKind::VTable,
+        _ => SymbolKind::CompilerGenerated,
+    };
+    // The parts are the names, and what describes them.
+    let suffixes = if root == Kind::GccgoSymbol {
+        parts
+    } else {
+        &[]
+    };
+    (
+        kind,
+        Names {
+            suffixes,
+            ..Names::default()
+        },
+    )
+}
+
+/// What the last suffix makes of a name of GCC's compiler.
+fn gccgo_kind(parts: &[Stored<'_>]) -> SymbolKind {
+    let Some(last) = parts.iter().rfind(|part| part.kind != Kind::Internal) else {
+        return SymbolKind::Unspecified;
+    };
+    match (last.kind, last.text.unwrap_or_default()) {
+        (Kind::Closure, _) => SymbolKind::Closure,
+        (_, b"d" | b"p") => SymbolKind::TypeInfo,
+        (_, b"r" | b"stub") => SymbolKind::Thunk,
+        (_, text) if text.starts_with(b"thunk") => SymbolKind::Thunk,
+        (_, text) if text.starts_with(b"init") => SymbolKind::Function,
+        _ => SymbolKind::CompilerGenerated,
     }
 }
 

@@ -8,7 +8,7 @@
 use core::fmt;
 
 use super::node::{Kind, NodeData, NodeRef};
-use super::text::decoded;
+use super::text::{decoded, gccgo_decoded};
 use crate::parse::{Escape, write_escaped};
 
 /// Write `bytes` as identifier text.
@@ -21,8 +21,31 @@ fn write_unescaped<W: fmt::Write + ?Sized>(f: &mut W, bytes: &[u8]) -> fmt::Resu
     f.write_str(&decoded(bytes))
 }
 
+/// Write a name of GCC's compiler, with its escapes decoded.
+fn print_gccgo<W: fmt::Write + ?Sized>(root: NodeRef<'_>, f: &mut W) -> fmt::Result {
+    match (root.kind(), root.data()) {
+        (Kind::GccgoType, _) => f.write_str("type..")?,
+        (Kind::GccgoInterfaceTable, NodeData::Pointer) => f.write_str("pimt..")?,
+        (Kind::GccgoInterfaceTable, _) => f.write_str("imt..")?,
+        _ => {}
+    }
+    for (index, part) in root.children().iter().enumerate() {
+        f.write_str(match part.kind() {
+            Kind::Closure => "..func",
+            _ if index == 0 => "",
+            Kind::Name | Kind::Internal => ".",
+            _ => "..",
+        })?;
+        f.write_str(&gccgo_decoded(part.text().unwrap_or_default()))?;
+    }
+    Ok(())
+}
+
 /// Write the parsed name `root`.
 pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, f: &mut W) -> fmt::Result {
+    if root.kind().is_gccgo() {
+        return print_gccgo(root, f);
+    }
     let text = root.text().unwrap_or_default();
     match (root.kind(), root.data()) {
         (Kind::TypeDescriptor, NodeData::Type(kind)) => {

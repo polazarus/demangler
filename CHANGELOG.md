@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - C++ complex and imaginary types (`cpp::Kind::ComplexType`), transactional clones
   (`_ZGTt`, `cpp::Kind::TransactionClone`), and `_Float32x` and `_Float64x`.
+- Go names from GCC's compiler (`archive_1tar.Header..d`), from Go before 1.20
+  (`type.*T`, `go.itab.*T,I`), and the types that the linker shortens to a hash
+  (`type:.6C8muNxS`).
 - `Demangled::symbol()` gives a symbol's name, enclosing scope and kind
   (`SymbolInfo`, `Name`, `Scope`, `SymbolKind`) in every language, without walking
   the scheme-specific tree. It adds nothing to the tree.
@@ -56,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Security:** a repeat count of a Swift standard type (`$sS4000000000i`) is charged
   as work. A symbol of a few bytes could use all memory; every earlier version is
   affected.
+- Go names with letters outside ASCII, and methods from another package on a generic
+  type, are no longer rejected.
 - **Security:** the text that Itanium template parameters expand to counts against
   `expansion_visits` and `expansion_bytes`. A symbol of 155 bytes gave 5.6 MB, and
   nine times more with every 26 bytes; every earlier version is affected.

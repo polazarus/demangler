@@ -110,6 +110,102 @@ fn never_panics_on_truncated_names() {
     }
 }
 
+fn print(name: &str) -> alloc::string::String {
+    parse_bytes_with_budget(name.as_bytes(), DEFAULT_BUDGET)
+        .map_or_else(|error| alloc::format!("{error:?}"), |ast| ast.to_string())
+}
+
+#[test]
+fn reads_names_of_gccs_compiler() {
+    for (name, expected) in [
+        ("archive_1tar.Header..d", "archive/tar.Header..d"),
+        ("runtime.__arpd__request..d", "runtime._arpd_request..d"),
+        ("bool..p", "bool..p"),
+        (
+            "archive_1tar.Header.allowedFormats..func1..f",
+            "archive/tar.Header.allowedFormats..func1..f",
+        ),
+        (
+            "internal_1xcoff.NewArchive..func1.isra.0",
+            "internal/xcoff.NewArchive..func1.isra.0",
+        ),
+        ("bufio..import", "bufio..import"),
+        ("type.._2_2_2gob_0decEngine", "type..***gob.decEngine"),
+        (
+            "type.._6100_7unsafe_0Pointer..g",
+            "type..[100]unsafe.Pointer..g",
+        ),
+        (
+            "pimt..interface_4Read_bfunc_8_9_5..io_0T",
+            "pimt..interface{Read func()}..io.T",
+        ),
+        ("imt..io.Reader..os.File", "imt..io.Reader..os.File"),
+        ("go..C12", "go..C12"),
+        ("m._xe9_u4e16..f", "m.é世..f"),
+    ] {
+        assert!(is_go(name.as_bytes()), "{name}");
+        assert_eq!(print(name), expected, "{name}");
+    }
+    // Not an escape, no name, a digit first, an unknown suffix, no unnamed type.
+    for name in [
+        "a._z..f",
+        "a._u4e1..f",
+        "a..b..f",
+        "1a.b..f",
+        "a.b..x",
+        "a.b..func",
+        "type..int",
+        "imt..a",
+        "a.b..",
+    ] {
+        assert!(
+            parse_bytes_with_budget(name.as_bytes(), DEFAULT_BUDGET).is_err(),
+            "{name}"
+        );
+    }
+    // A closure of the Go toolchain, in a package with an underscore.
+    assert_eq!(print("a_1b.glob..func1"), "a_1b.glob..func1");
+}
+
+#[test]
+fn reads_names_from_before_go_1_20() {
+    for (name, expected) in [
+        ("type.*[]uint8", "type:*[]uint8"),
+        ("type.struct { x int }", "type:struct { x int }"),
+        ("type..eq.main.Pair", "type:.eq.main.Pair"),
+        ("type..namedata.*T-", "type:.namedata.*T-"),
+        ("go.itab.*os.File,io.Reader", "go:itab.*os.File,io.Reader"),
+        ("go.link.pkghashbytes.a/b", "go:link.pkghashbytes.a/b"),
+        ("go.buildid", "go:buildid"),
+        ("type.1aHUSr2f", "type:1aHUSr2f"),
+        ("type..pv/nRKLf", "type:.pv/nRKLf"),
+        ("fmt.glob..func1·f", "fmt.glob..func1.f"),
+        // The domain name and the package, not the prefix.
+        ("go.opencensus.io/tag.New", "go.opencensus.io/tag.New"),
+        ("go.(**mspan).runtime.base", "go.(**mspan).runtime.base"),
+    ] {
+        assert!(is_go(name.as_bytes()), "{name}");
+        assert_eq!(print(name), expected, "{name}");
+    }
+    // A static variable of a C function.
+    assert!(!is_go(b"type.12345678"));
+}
+
+#[test]
+fn reads_hashed_types_and_unicode_names() {
+    for name in [
+        "type:.6C8muNxS",
+        "type:1aHUSr2f",
+        "a/b.vfsgen۰File.Name",
+        "unique.Map[net/netip.addrDetail].internal/concurrent.iter",
+    ] {
+        assert!(is_go(name.as_bytes()), "{name}");
+        assert_eq!(print(name), name);
+    }
+    assert!(parse_bytes_with_budget(b"type:.6C8muNx", DEFAULT_BUDGET).is_err());
+    assert!(parse_bytes_with_budget("a.۰b".as_bytes(), DEFAULT_BUDGET).is_err());
+}
+
 #[test]
 fn parse_is_display() {
     assert_eq!(

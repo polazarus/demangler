@@ -43,13 +43,36 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     Ok(Ast { tree })
 }
 
+/// The rest of a special symbol from before Go 1.20, `go.itab.*T,I`, after `go.`.
+///
+/// Only the kinds the toolchain has are taken: `go.` also starts a domain name, and
+/// methods of the `go` package.
+pub fn old_special(symbol: &[u8]) -> Option<&[u8]> {
+    const KINDS: [&[u8]; 9] = [
+        b"itab",
+        b"string",
+        b"func",
+        b"info",
+        b"link",
+        b"cuinfo",
+        b"constinfo",
+        b"importpath",
+        b"typelink",
+    ];
+    let rest = symbol.strip_prefix(b"go.")?;
+    let is_special = rest == b"buildid"
+        || find(rest, b".")
+            .is_some_and(|dot| dot + 1 < rest.len() && KINDS.contains(&&rest[..dot]));
+    is_special.then_some(rest)
+}
+
 /// A node with text.
-const fn part(kind: Kind, text: &[u8]) -> Stored<'_> {
+pub const fn part(kind: Kind, text: &[u8]) -> Stored<'_> {
     Stored::new(kind, NodeData::None, Some(text))
 }
 
 /// A symbol without parts so far.
-const fn symbol_of<'a>(kind: Kind) -> Tree<'a> {
+pub const fn symbol_of<'a>(kind: Kind) -> Tree<'a> {
     Tree::new(Stored::new(kind, NodeData::None, None))
 }
 
@@ -60,7 +83,7 @@ const fn symbol_of<'a>(kind: Kind) -> Tree<'a> {
 ///
 /// The cursor never moves, so its offset says nothing about the symbol and a
 /// budget error carries none.
-fn charge(cursor: &mut Cursor<'_, '_>, units: usize) -> Result<(), ParseError> {
+pub fn charge(cursor: &mut Cursor<'_, '_>, units: usize) -> Result<(), ParseError> {
     let checkpoint = cursor.checkpoint();
     let charged = cursor.advance(units).map(|_| ());
     cursor.reset(checkpoint);
@@ -78,6 +101,16 @@ fn parse_name<'a>(symbol: &'a [u8], cursor: &mut Cursor<'_, '_>) -> Result<Tree<
     }
     if let Some(rest) = symbol.strip_prefix(b"go:") {
         return parse_special(rest, cursor);
+    }
+    if let Some(tree) = super::gccgo::parse(symbol, cursor)? {
+        return Ok(tree);
+    }
+    // Go 1.20 replaced the dot with a colon.
+    if let Some(rest) = old_special(symbol) {
+        return parse_special(rest, cursor);
+    }
+    if let Some(rest) = symbol.strip_prefix(b"type.") {
+        return parse_type_descriptor(rest).map(Tree::new);
     }
     if let Some(rest) = symbol.strip_prefix(b"go.shape.") {
         if rest.is_empty() {
@@ -208,6 +241,11 @@ fn parse_type_descriptor(rest: &[u8]) -> Result<Stored<'_>, ParseError> {
             (TypeKind::ImportPath, payload)
         } else if let Some(payload) = rest.strip_prefix(TypeKind::NoAlg.prefix().as_bytes()) {
             (TypeKind::NoAlg, payload)
+        } else if let Some(hash) = rest.strip_prefix(b".")
+            && is_type_hash(hash)
+        {
+            // The hash of a type string that starts with a dot.
+            (TypeKind::Plain, rest)
         } else if rest.starts_with(b".") {
             // An unknown `.tag.` descriptor would be silently misread as a type
             // string; reject it instead.
@@ -220,6 +258,25 @@ fn parse_type_descriptor(rest: &[u8]) -> Result<Stored<'_>, ParseError> {
         NodeData::Type(kind),
         Some(payload),
     ))
+}
+
+/// True for the hash that `typeSymbolMangle` in the linker puts for a long name: six
+/// bytes in base64.
+fn is_type_hash(bytes: &[u8]) -> bool {
+    bytes.len() == 8
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
+}
+
+/// True for `type.<hash>`, a hashed type name from before Go 1.20.
+///
+/// Digits alone would be a variable of a C function, `type.1234`.
+pub fn is_old_type_hash(symbol: &[u8]) -> bool {
+    symbol.strip_prefix(b"type.").is_some_and(|rest| {
+        let hash = rest.strip_prefix(b".").unwrap_or(rest);
+        is_type_hash(hash) && !is_index(hash)
+    })
 }
 
 /// Parse a `go:` special symbol.
@@ -346,6 +403,8 @@ fn parse_local<'a>(
     }
 
     if let Some(rest) = local.strip_prefix(b"glob..") {
+        let function = rest.strip_suffix("·f".as_bytes());
+        let rest = function.unwrap_or(rest);
         if rest.is_empty()
             || !rest
                 .iter()
@@ -355,6 +414,9 @@ fn parse_local<'a>(
         }
         tree.root.kind = Kind::GlobalClosure;
         tree.push(part(Kind::Name, rest));
+        if function.is_some() {
+            tree.push(Stored::new(Kind::FuncValue, NodeData::None, None));
+        }
         return Ok(());
     }
 
@@ -365,7 +427,7 @@ fn parse_local<'a>(
 }
 
 /// True for a non-empty run of ASCII digits.
-fn is_index(index: &[u8]) -> bool {
+pub fn is_index(index: &[u8]) -> bool {
     !index.is_empty() && index.iter().all(u8::is_ascii_digit)
 }
 
@@ -539,7 +601,9 @@ fn parse_suffix<'a>(
         ident_end(local, receiver_end + separator)
             .ok_or_else(|| cursor.invalid_in(local, receiver_end + separator))?
     } else {
-        ident_end(local, after).ok_or_else(|| cursor.invalid_in(local, after))?
+        qualified_name_end(local, after)
+            .or_else(|| ident_end(local, after))
+            .ok_or_else(|| cursor.invalid_in(local, after))?
     };
     if local.get(end) == Some(&b'[') {
         end = scan_balanced(local, end, cursor)?;
@@ -561,18 +625,31 @@ fn dot_len(bytes: &[u8], pos: usize) -> Option<usize> {
 
 /// End of an identifier at `pos`, or `None` when there is none.
 fn ident_end(bytes: &[u8], pos: usize) -> Option<usize> {
-    let first = *bytes.get(pos)?;
-    if !(first.is_ascii_alphabetic() || first == b'_') {
-        return None;
+    let mut end = pos;
+    while let Some(byte) = bytes.get(end) {
+        end += match byte {
+            b'0'..=b'9' if end == pos => return None,
+            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_' => 1,
+            0x80.. => match unicode_letter(bytes.get(end..)?) {
+                Some((letter, _)) if end == pos && letter.is_numeric() => return None,
+                Some((_, length)) => length,
+                None => break,
+            },
+            _ => break,
+        };
     }
-    let mut end = pos + 1;
-    while bytes
-        .get(end)
-        .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-    {
-        end += 1;
-    }
-    Some(end)
+    (end > pos).then_some(end)
+}
+
+/// The letter or digit that starts `bytes`, and its length.
+fn unicode_letter(bytes: &[u8]) -> Option<(char, usize)> {
+    let chunk = bytes.get(..4).unwrap_or(bytes).utf8_chunks().next()?;
+    let letter = chunk
+        .valid()
+        .chars()
+        .next()
+        .filter(|c| c.is_alphanumeric())?;
+    Some((letter, letter.len_utf8()))
 }
 
 /// End of a package-qualified method name (`pkg/path.Method`) at `pos`.

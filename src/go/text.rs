@@ -25,6 +25,14 @@ pub fn decoded(bytes: &[u8]) -> Cow<'_, str> {
     }
 }
 
+/// Text for `bytes` with the `_1` escapes of GCC's compiler decoded.
+pub fn gccgo_decoded(bytes: &[u8]) -> Cow<'_, str> {
+    match super::gccgo::unescape(bytes) {
+        Cow::Borrowed(raw) => text(raw, Escape::Identifier),
+        Cow::Owned(decoded) => Cow::Owned(owned(&decoded, Escape::Identifier)),
+    }
+}
+
 /// Decode `%XX` escapes, as produced by Go's `objabi.PathToPrefix`.
 ///
 /// A `%` that is not followed by two hex digits is kept verbatim. The decoded

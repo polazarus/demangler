@@ -29,6 +29,12 @@
 //!   `gcbits.<hex>`, `gclocals.<base64>`;
 //! - compiler-generated function suffixes: `.jumpN` jump tables, `.arginfoN`,
 //!   `.stkobj` and the other internal suffixes;
+//! - names from before Go 1.20: `type.`, `go.itab.`, `go.string.` and the like,
+//!   printed as today, with a colon;
+//! - `type:<hash>`, which the linker writes for long type names in shared and
+//!   cgo-capable programs: the type is lost;
+//! - GCC's Go compiler: names with two dots, such as `archive_1tar.Header..d`,
+//!   `type.._2_2int` and `imt..io_0Reader..os_0File`, with the `_1` escapes decoded;
 //! - compiler constants: `$f32.`, `$f64.`, `$i32.`, `$i64.`, `$i128.`.
 //!
 //! Object files and export archives also carry a `<N>` symbol version that
@@ -85,9 +91,12 @@
 //! - `.llvm.` suffixes are not Go and are left to the other backends.
 //! - `%XX` escapes that do not decode to valid UTF-8 print as `\xNN` escapes.
 //! - ABI markers are reported by [`crate::go::Ast::abi`] but not printed.
+//! - A name of GCC's Go compiler without two dots (`archive_1tar.Open`) could be one of
+//!   the Go toolchain, with an underscore in the package path. It is printed as it is.
 //! - Bare assembly and cgo names (`aeshashbody`, `_cgo_init`) carry no package
 //!   and are indistinguishable from C, so detection leaves them out of Go.
 //!
+mod gccgo;
 pub(crate) mod names;
 mod node;
 mod parser;
@@ -221,7 +230,12 @@ pub fn is_go(name: &[u8]) -> bool {
     if name.is_empty() || name.len() > MAX_INPUT_LEN {
         return false;
     }
-    if name.starts_with(b"type:") || name.starts_with(b"go:") || name.starts_with(b"go.shape.") {
+    if name.starts_with(b"type:")
+        || name.starts_with(b"go:")
+        || name.starts_with(b"go.shape.")
+        || parser::old_special(name).is_some()
+        || parser::is_old_type_hash(name)
+    {
         return true;
     }
     if name.starts_with(b"$f32.")
@@ -267,14 +281,20 @@ pub fn is_go(name: &[u8]) -> bool {
     // spaces (`interface {}`, `struct { x int }`); nothing else can. Only ASCII
     // whitespace is a separator here, so Unicode identifiers pass through.
     if name.iter().any(u8::is_ascii_whitespace)
-        && !(contains(name, b"go.shape.") || contains(name, b"..dict.") || local.contains(&b'['))
+        && !(name.starts_with(b"type.")
+            || contains(name, b"go.shape.")
+            || contains(name, b"..dict.")
+            || local.contains(&b'['))
     {
         return false;
     }
-    if !matches!(
-        local.first(),
-        Some(b'A'..=b'Z' | b'a'..=b'z' | b'_' | b'(' | b'[' | b'.')
-    ) {
+    let old_pointer_type = package == b"type" && local.starts_with(b"*");
+    if !old_pointer_type
+        && !matches!(
+            local.first(),
+            Some(b'A'..=b'Z' | b'a'..=b'z' | b'_' | b'(' | b'[' | b'.' | 0x80..)
+        )
+    {
         return false;
     }
 

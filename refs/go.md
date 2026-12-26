@@ -43,6 +43,16 @@ the per-file SHA256 values below.
 | `src/cmd/compile/internal/reflectdata/alg.go` | `5c6095406eb2b5edea42809b7666bafba87b57bfcdcca705f9fbf9530e8eb43f` | `type:.eqfunc`/`type:.hashfunc` equality and hash closures |
 | `src/cmd/internal/objfile/goobj.go` | `aea4a813ac46e7191f092027c9e297c903c06e945c68c4cf3d52b0722ef9cfbc` | `goobjName`: the `<N>` symbol version `go tool nm` appends to static symbols |
 
+### GCC's compiler (gccgo)
+
+`src/go/gccgo.rs` follows the comment at the top of `go/names.cc` in the Go front end
+that GCC uses, read on 2026-12-26 (not vendored): <https://go.googlesource.com/gofrontend>,
+commit `d7cb797c46170ea43381064745514fd597cb8d7d`, BSD-3-Clause. It defines the
+underscore escapes and the names with two dots.
+
+A gccgo name without two dots is printed as it is, because the Go toolchain could have
+written it. So is `<package>.glob..funcN`.
+
 ## Corpora
 
 Each file lists one symbol name per line, sorted with `LC_ALL=C sort -u`.
