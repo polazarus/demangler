@@ -423,11 +423,14 @@ pub struct Ast<'a> {
     /// True when the graph contains an Itanium `Kind::TemplateParam` node,
     /// which the printer resolves against the template arguments in scope.
     has_template_param: bool,
+    /// True when a constructor or destructor may have no class to be named after.
+    has_open_structor: bool,
 }
 
 impl<'a> Ast<'a> {
     /// Finish `graph` at its root node.
     pub(crate) fn from_graph(dialect: Dialect, graph: Graph<'a>, root: NodeId) -> Self {
+        let has_open_structor = graph.has_open_structor();
         let (tree, envelope) = graph.finish(root);
         Self {
             dialect,
@@ -436,6 +439,7 @@ impl<'a> Ast<'a> {
             envelope,
             has_lambda: false,
             has_template_param: false,
+            has_open_structor,
         }
     }
 
@@ -457,14 +461,17 @@ impl<'a> Ast<'a> {
     /// True when the printer renders this tree.
     ///
     /// A [`crate::Demangler`] only returns trees that print. Every parser
-    /// resolves its references while parsing except for Itanium template
-    /// parameters, which the printer resolves against the arguments in scope;
-    /// one with no argument to name is found only when printing. A tree that
-    /// holds such a reference is therefore rendered once into a discarding
-    /// sink; the envelope check bounds that work. The corpus mutation sweep
+    /// resolves its references while parsing except for two. The printer resolves
+    /// Itanium template parameters against the arguments in scope, and names a
+    /// constructor or destructor after its class; one with nothing to name it is
+    /// found only when printing. A tree that holds such a reference, other than a
+    /// constructor or destructor right inside a class with an identifier, is
+    /// therefore rendered once into a discarding sink; the envelope check bounds
+    /// that work. The corpus mutation sweep
     /// checks that every other accepted tree prints.
     pub(crate) fn renders(&self) -> bool {
-        !self.has_template_param || fmt::write(&mut Discard, format_args!("{self}")).is_ok()
+        !(self.has_template_param || self.has_open_structor)
+            || fmt::write(&mut Discard, format_args!("{self}")).is_ok()
     }
 
     /// Check that this tree fits the conservative printer envelope for
@@ -541,6 +548,7 @@ impl fmt::Debug for Ast<'_> {
             .field("dialect", &self.dialect)
             .field("has_lambda", &self.has_lambda)
             .field("has_template_param", &self.has_template_param)
+            .field("has_open_structor", &self.has_open_structor)
             .field("root", &self.root())
             .finish()
     }
@@ -601,8 +609,9 @@ pub(crate) fn is_alloc_token_bytes(symbol: &[u8]) -> bool {
 /// uses an unsupported production, is malformed, or exceeds the parser's
 /// depth, node or work budgets. A tree outside the print envelope (expansion
 /// visits or bytes, printer depth) is a budget error, and one that names a
-/// template parameter with no argument is
-/// [`Invalid`](crate::ParseErrorKind::Invalid): every returned tree prints.
+/// template parameter with no argument, or a constructor or destructor with no
+/// class, is [`Invalid`](crate::ParseErrorKind::Invalid): every returned tree
+/// prints.
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, ParseError> {
     // Strip the linker suffixes `Demangler` strips: a ThinLTO `.llvm.<hex>`
     // ending, then a GNU `@`/`@@` symbol version outside Microsoft names,
@@ -647,8 +656,8 @@ fn dispatch_scheme(symbol: &[u8]) -> Scheme {
 /// keeps the legacy ceilings even when the requested scheme is Itanium.
 ///
 /// Printing itself has no cap. The [`crate::Demangler`] checks the resolved
-/// expansion budgets before returning a retained tree; public `parse` keeps
-/// its documented fallible-AST contract.
+/// expansion budgets before returning a retained tree, and so does public
+/// `parse`.
 pub(crate) fn parse_bytes_with_budget(
     symbol: &[u8],
     budget: EffectiveBudget,

@@ -1164,3 +1164,104 @@ fn long_lists_are_kept_whole() {
         }
     }
 }
+
+/// A repeat count costs work, so a short name cannot store its type a billion
+/// times.
+#[cfg(feature = "swift")]
+#[test]
+fn swift_repeat_counts_are_charged() {
+    for symbol in [
+        "$sS4000000000i",
+        "$sS4294967295Si",
+        "$s1aS463686172i_t",
+        "$ss3FooV1aS463686172ZQ",
+    ] {
+        let error = Demangler::new().demangle(symbol).unwrap_err();
+        assert_eq!(
+            error.budget_kind(),
+            Some(demangler::BudgetKind::Work),
+            "{symbol}: {error:?}"
+        );
+    }
+    let text = Demangler::new().demangle("$s4main3fooyS2iF").unwrap();
+    assert_eq!(text.to_string(), "main.foo(Swift.Int) -> Swift.Int");
+}
+
+/// Demangle `symbol` by detection and by every C++ scheme, and print the result.
+#[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+fn accepted_as_cpp(symbol: &str) -> bool {
+    let demangler = Demangler::new();
+    let mut accepted = false;
+    let results = [
+        Scheme::CppItanium,
+        Scheme::CppMsvc,
+        Scheme::CppGnuV2,
+        Scheme::CppArm,
+        Scheme::CppEdg,
+        Scheme::CppHp,
+    ]
+    .map(|scheme| demangler.demangle_with_scheme(scheme, symbol));
+    for result in results.into_iter().chain([demangler.demangle(symbol)]) {
+        let Ok(result) = result else { continue };
+        let mut text = String::new();
+        write!(text, "{result}").unwrap_or_else(|_| panic!("{symbol} does not print"));
+        accepted |= result.as_cpp().is_some();
+    }
+    accepted
+}
+
+/// A constructor or destructor is named after its class: without one it is
+/// malformed, and not a result that fails to print. So is a dynamic initializer that
+/// is a member function.
+#[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+#[test]
+fn structors_need_a_class() {
+    for symbol in [
+        "_ZC1",
+        "_ZD0",
+        "_ZC1Ev",
+        "_ZNrD0Ev",
+        "_ZND0E",
+        "_ZFC3",
+        "_ZD5l",
+        "_ZNOptD13fooD1Ev",
+        "??0@QEAA@XZ",
+        "??1@UEAA@XZ",
+        "??0@QEAA@I@Z",
+        "?M@?2???1@YAHXZ@QEAAHXZ@4HA",
+        "??__Ex@@QEAA@XZ",
+        "??__Fa@b@@SAXXZ",
+        "__ct__Q2bFv",
+        "__dt__Q23bazFv",
+        "__ct__Q23barP3bazFi_v",
+        "__dt__Q23bazXSP5_Fv",
+        "__Q23bazFi_v",
+        "_$_Q23simO9SymMatrix",
+    ] {
+        assert!(!accepted_as_cpp(symbol), "{symbol}");
+    }
+    for symbol in [
+        #[cfg(feature = "cpp-itanium")]
+        "_ZN3fooC1Ev",
+        #[cfg(feature = "cpp-itanium")]
+        "_ZN3fooIiED0Ev",
+        #[cfg(feature = "cpp-itanium")]
+        "_ZNSsC1Ev",
+        #[cfg(feature = "cpp-itanium")]
+        "_ZNSt6vectorIiSaIiEEC1Ev",
+        #[cfg(feature = "cpp-msvc")]
+        "??0A@@QEAA@XZ",
+        #[cfg(feature = "cpp-msvc")]
+        "??__Fa@@YAXXZ",
+        #[cfg(feature = "cpp-msvc")]
+        "??1?$A@H@B@@UEAA@XZ",
+        #[cfg(feature = "cpp-gnu-v2")]
+        "__3foo",
+        #[cfg(feature = "cpp-gnu-v2")]
+        "__dt__3bazFv",
+        #[cfg(feature = "cpp-gnu-v2")]
+        "_$_t3foo1Zi",
+    ] {
+        assert!(accepted_as_cpp(symbol), "{symbol}");
+    }
+}

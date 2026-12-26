@@ -49,6 +49,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   long list of parts.
 - Speed up Swift parsing: about twice as fast with a reused `Demangler`.
 
+### Fixed
+
+- **Security:** a repeat count of a Swift standard type (`$sS4000000000i`) is charged
+  as work. A symbol of a few bytes could use all memory; every earlier version is
+  affected.
+- C++ names with a constructor or destructor but no class to name it after (`_ZC1`,
+  `??0@QEAA@XZ`), and Microsoft dynamic initializers that are member functions
+  (`??__Fa@@QEAAXXZ`), are rejected. They gave a result whose `to_string()` panicked.
+
 ## [0.5.1] - 2026-12-24
 
 ### Changed

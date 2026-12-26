@@ -1523,7 +1523,8 @@ impl<'a, 's> Parser<'a, 's> {
             )?;
             return self.make(kind, None, start, [entity, signature]);
         }
-        if known_static_member {
+        // The wrapper is a free function, also for a static member.
+        if known_static_member || self.graph.node(entity).kind() != Kind::Function {
             return Err(self.error(ParseErrorKind::Invalid));
         }
         self.make(kind, None, start, [entity])

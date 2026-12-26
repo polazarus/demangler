@@ -932,9 +932,7 @@ impl<'a, 's> Parser<'a, 's> {
                 let (kind, name) = name;
                 let node = self.swift_type(kind, name)?;
                 let ty = self.wrap_type(node)?;
-                for _ in 1..repeat {
-                    self.push(ty);
-                }
+                self.push_repeated(ty, repeat - 1)?;
                 Ok(ty)
             }
         }

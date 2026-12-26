@@ -127,7 +127,7 @@ expansion gates in the demangler dispatch before retaining the AST, with
 conservative factors (depth up to the dialect's hard parse-depth ceiling, twice
 that for MSVC's declarator walk, 4x visits, 256 bytes/node) because its printer
 has declarator and template-resolution traversals beyond the structural tree.
-The public `cpp::parse` keeps its documented fallible-AST contract. C++ printers
+The public `cpp::parse` makes the same check. C++ printers
 have no depth, visit or output caps; the demangler returns an AST only within
 the resolved gates.
 

@@ -141,6 +141,8 @@ pub enum Text<'t> {
 pub struct Graph<'a> {
     tree: Tree<'a>,
     loan: Loan<Cpp>,
+    /// Constructor and destructor names not yet seen inside a named class.
+    open_structors: usize,
 }
 
 impl<'a> Graph<'a> {
@@ -156,7 +158,11 @@ impl<'a> Graph<'a> {
         loan.scratch.links.clear();
         #[cfg(feature = "cpp-msvc")]
         loan.scratch.dimensions.clear();
-        Self { tree, loan }
+        Self {
+            tree,
+            loan,
+            open_structors: 0,
+        }
     }
 
     pub(super) const fn node(&self, id: NodeId) -> NodeRef<'_> {
@@ -240,6 +246,10 @@ impl<'a> Graph<'a> {
             |text| self.store_text(text),
         );
         let children = children.link(&mut self.tree, &self.loan.scratch);
+        // A name with text is a finished one made again with its qualifiers.
+        if source == Source::None || kind == Kind::CtorDtorName {
+            self.count_structors(kind, children);
+        }
         let arena = self.tree.arena_mut();
         let mut depth = 1_u16;
         for (index, &child) in arena.edges(children).iter().enumerate() {
@@ -255,6 +265,25 @@ impl<'a> Graph<'a> {
             source,
             flat_prefix,
         })
+    }
+
+    /// Note a constructor or destructor name, or the class that names one.
+    fn count_structors(&mut self, kind: Kind, children: Range) {
+        if kind == Kind::CtorDtorName {
+            self.open_structors += 1;
+        } else if kind == Kind::NestedName
+            && let &[class, name] = self.tree.arena().edges(children)
+            && is_structor(self.node(name))
+            && is_named(self.node(class))
+        {
+            self.open_structors = self.open_structors.saturating_sub(1);
+        }
+    }
+
+    /// True when a constructor or destructor may have no class to be named after,
+    /// which only printing can tell.
+    pub(super) const fn has_open_structor(&self) -> bool {
+        self.open_structors > 0
     }
 
     fn store_text(&mut self, text: Text<'_>) -> (Source, Range) {
@@ -285,6 +314,31 @@ impl<'a> Graph<'a> {
     pub(super) fn finish(mut self, root: NodeId) -> (Tree<'a>, Envelope) {
         let envelope = envelope(&self.tree, root, &mut self.loan.scratch.envelopes);
         (self.tree, envelope)
+    }
+}
+
+/// True for the name of a constructor or destructor.
+fn is_structor(node: NodeRef<'_>) -> bool {
+    match node.kind() {
+        Kind::CtorDtorName => true,
+        Kind::UnqualifiedName | Kind::Name => node.child(0).is_some_and(is_structor),
+        _ => false,
+    }
+}
+
+/// True for a name that surely ends in an identifier.
+fn is_named(mut node: NodeRef<'_>) -> bool {
+    loop {
+        let next = match node.kind() {
+            Kind::Identifier => return true,
+            Kind::UnqualifiedName | Kind::Name => node.child(0),
+            Kind::NestedName => node.child(1),
+            _ => None,
+        };
+        let Some(next) = next else {
+            return false;
+        };
+        node = next;
     }
 }
 
