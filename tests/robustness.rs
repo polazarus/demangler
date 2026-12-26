@@ -1179,7 +1179,7 @@ fn swift_repeat_counts_are_charged() {
         let error = Demangler::new().demangle(symbol).unwrap_err();
         assert_eq!(
             error.budget_kind(),
-            Some(BudgetKind::Work),
+            Some(demangler::BudgetKind::Work),
             "{symbol}: {error:?}"
         );
     }
