@@ -5,17 +5,11 @@
 //! path, a `#` member separator, a value-parameter list, a type-parameter list
 //! and a return type; the LLVM backend then wraps it in a `k*:` prefix.
 //!
-//! The model mirrors that structure. Identifier text borrows the input when it
-//! is valid UTF-8 and is owned only when it is not; lists (parameters, type
-//! arguments, bounds) allocate.
+//! The model mirrors that structure. Text is a part of the symbol.
 
-use alloc::borrow::Cow;
-use alloc::boxed::Box;
-use alloc::vec::Vec;
-
-use super::text::text;
+use crate::arena::{Vocabulary, plain_nodes};
 use crate::budget::{EffectiveBudget, clamp};
-use crate::parse::{Escape, Limits};
+use crate::parse::Limits;
 
 /// Maximum accepted input length.
 ///
@@ -85,220 +79,143 @@ impl ParseLimits {
     }
 }
 
-/// A parsed Kotlin/Native symbol.
-#[derive(Clone, Debug)]
-pub struct Ast<'a> {
-    pub(crate) symbol: Symbol<'a>,
+/// What Kotlin/Native nodes are made of.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct KotlinNative;
+
+impl Vocabulary for KotlinNative {
+    type Kind = Kind;
+    type Data = NodeData;
 }
 
-impl<'a> Ast<'a> {
-    /// The classified symbol.
-    #[must_use]
-    pub const fn symbol(&self) -> &Symbol<'a> {
-        &self.symbol
-    }
+plain_nodes!(KotlinNative);
+
+/// What a Kotlin/Native node is.
+///
+/// "Types" below are [`Self::ClassType`], [`Self::TypeParameterType`],
+/// [`Self::Dynamic`], [`Self::Error`], [`Self::Flexible`] and [`Self::Vararg`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Kind {
+    /// `kfun:`, at the root: a function, constructor, accessor or local function,
+    /// with its [`NodeData::Function`]. Children: the [`Self::Path`] of its
+    /// container, its [`Self::Name`] and, each if there is one, its
+    /// [`Self::Companion`], [`Self::ContextParameters`], [`Self::Receiver`],
+    /// [`Self::Parameters`], [`Self::TypeParameters`], [`Self::Result`] and
+    /// [`Self::Platform`]. A local function may have no parameter list, not even
+    /// an empty one.
+    Function,
+    /// `ktype:`, at the root: a type symbol. Child: the type.
+    TypeSymbol,
+    /// `kclass:`, at the root: a class symbol. The text is its path, as for the
+    /// next seven kinds.
+    Class,
+    /// `kproperty:`, at the root: a property.
+    Property,
+    /// `kobj:`, at the root: an object.
+    Object,
+    /// `kfield:`, at the root: a field.
+    Field,
+    /// `ktypealias:`, at the root: a type alias.
+    TypeAlias,
+    /// `kpackage:`, at the root: a package.
+    Package,
+    /// `knamespace:`, at the root: a namespace.
+    Namespace,
+    /// `kvar:`, at the root: the storage of a global variable.
+    Variable,
+
+    /// The qualified path of a function's container.
+    Path,
+    /// The name of a function or accessor.
+    Name,
+    /// The class of a `#companion` extension.
+    Companion,
+    /// The context parameters, which precede the extension receiver. Children:
+    /// their types.
+    ContextParameters,
+    /// The extension receiver. Child: its type.
+    Receiver,
+    /// The value parameters. Children: their types.
+    Parameters,
+    /// The type parameters a function declares. Children: a
+    /// [`Self::TypeParameter`] for each.
+    TypeParameters,
+    /// A type parameter, with its [`NodeData::Index`]. Children: its upper bounds,
+    /// which are types.
+    TypeParameter,
+    /// The result, when it is not `Unit`. Child: its type.
+    Result,
+    /// The platform-specific suffix after `%`.
+    Platform,
+
+    /// A type: a class or type alias, whose path is the text;
+    /// [`NodeData::Nullable`] if it is marked `?`. Children: its arguments, each a
+    /// [`Self::Star`], a [`Self::Projection`] or a type.
+    ClassType,
+    /// A type: a reference to a type parameter, by its [`NodeData::Reference`].
+    TypeParameterType,
+    /// A type: `<dynamic>`.
+    Dynamic,
+    /// A type: the `<ERROR CLASS>` placeholder of an unresolved one.
+    Error,
+    /// A type: `[lower~upper]`. Children: the lower and the upper bound, which are
+    /// types.
+    Flexible,
+    /// A type: a `...` parameter. Child: the type of its elements.
+    Vararg,
+    /// The type argument `*`.
+    Star,
+    /// A type argument with a [`NodeData::Variance`]. Child: its type.
+    Projection,
 }
 
-/// A Kotlin/Native linker symbol family.
-#[derive(Clone, Debug)]
-pub enum Symbol<'a> {
-    /// A `kfun:` function, constructor, accessor or local function.
-    Function(Function<'a>),
-    /// A `ktype:` type symbol.
-    Type(Type<'a>),
-    /// A `kclass:` class symbol.
-    Class(&'a [u8]),
-    /// A `kproperty:` property symbol.
-    Property(&'a [u8]),
-    /// A `kobj:` object symbol.
-    Object(&'a [u8]),
-    /// A `kfield:` field symbol.
-    Field(&'a [u8]),
-    /// A `ktypealias:` type-alias symbol.
-    TypeAlias(&'a [u8]),
-    /// A `kpackage:` package symbol.
-    Package(&'a [u8]),
-    /// A `knamespace:` namespace symbol.
-    Namespace(&'a [u8]),
-    /// A `kvar:` global variable storage symbol.
-    Variable(&'a [u8]),
-}
-
-/// A parsed `kfun:` function.
-#[derive(Clone, Debug)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each flag is one independent marker of the mangled function"
-)]
-pub struct Function<'a> {
-    pub(crate) path: &'a [u8],
-    pub(crate) name: &'a [u8],
-    pub(crate) receiver: Option<Type<'a>>,
-    pub(crate) context_params: Vec<Type<'a>>,
-    pub(crate) params: Vec<Type<'a>>,
-    pub(crate) type_params: Vec<TypeParameter<'a>>,
-    pub(crate) ret: Option<Type<'a>>,
-    pub(crate) is_static: bool,
-    pub(crate) is_suspend: bool,
-    pub(crate) is_internal: bool,
-    pub(crate) is_impl: bool,
-    pub(crate) companion: Option<&'a [u8]>,
-    pub(crate) platform: Option<&'a [u8]>,
-    pub(crate) signature: bool,
-}
-
-impl<'a> Function<'a> {
-    /// The container's qualified path, before the `#` member separator.
-    ///
-    /// Names are symbol bytes: valid UTF-8 is returned verbatim, and bytes
-    /// that are not valid UTF-8 are escaped as `\xNN`.
-    #[must_use]
-    pub fn path(&self) -> Cow<'a, str> {
-        text(self.path, Escape::Identifier)
-    }
-
-    /// The function or accessor name.
-    ///
-    /// See [`Function::path`] for the byte-to-text rule.
-    #[must_use]
-    pub fn name(&self) -> Cow<'a, str> {
-        text(self.name, Escape::Identifier)
-    }
-
-    /// The extension receiver, when the function is an extension.
-    #[must_use]
-    pub const fn receiver(&self) -> Option<&Type<'a>> {
-        self.receiver.as_ref()
-    }
-
-    /// Context parameters, which precede the extension receiver in the encoding.
-    #[must_use]
-    pub fn context_params(&self) -> &[Type<'a>] {
-        &self.context_params
-    }
-
-    /// Regular value parameters.
-    #[must_use]
-    pub fn params(&self) -> &[Type<'a>] {
-        &self.params
-    }
-
-    /// Type parameters declared by the function.
-    #[must_use]
-    pub fn type_params(&self) -> &[TypeParameter<'a>] {
-        &self.type_params
-    }
-
-    /// The encoded return type, when it was not `Unit`.
-    #[must_use]
-    pub const fn return_type(&self) -> Option<&Type<'a>> {
-        self.ret.as_ref()
-    }
-
-    /// True for `#static` members.
-    #[must_use]
-    pub const fn is_static(&self) -> bool {
-        self.is_static
-    }
-
-    /// True for `#suspend` functions.
-    #[must_use]
-    pub const fn is_suspend(&self) -> bool {
-        self.is_suspend
-    }
-
-    /// True for the `#internal` linkage marker.
-    #[must_use]
-    pub const fn is_internal(&self) -> bool {
-        self.is_internal
-    }
-
-    /// True for the `-impl` virtual-trampoline marker.
-    #[must_use]
-    pub const fn is_impl(&self) -> bool {
-        self.is_impl
-    }
-
-    /// The `#companion` extension class, when present.
-    ///
-    /// See [`Function::path`] for the byte-to-text rule.
-    #[must_use]
-    pub fn companion(&self) -> Option<Cow<'a, str>> {
-        self.companion.map(|name| text(name, Escape::Identifier))
-    }
-
-    /// The `%` platform-specific suffix, when present.
-    ///
-    /// The suffix is compiler data, so it is printed as written; bytes that
-    /// are not valid UTF-8 are escaped as `\xNN`.
-    #[must_use]
-    pub fn platform(&self) -> Option<Cow<'a, str>> {
-        self.platform.map(|suffix| text(suffix, Escape::Verbatim))
-    }
-
-    /// True when the symbol carries a value-parameter, type-parameter or
-    /// return-type signature. Local functions with only `#internal` do not.
-    #[must_use]
-    pub const fn has_signature(&self) -> bool {
-        self.signature
-    }
-}
-
-/// A Kotlin type as encoded by the mangler.
-#[derive(Clone, Debug)]
-pub enum Type<'a> {
-    /// A class or type-alias reference with optional type arguments.
-    Class {
-        /// The qualified type name.
-        name: &'a [u8],
-        /// Type arguments, empty when the reference is not parameterised.
-        arguments: Vec<TypeArgument<'a>>,
-        /// True when the type is marked `?`.
-        nullable: bool,
-    },
-    /// A reference to a type parameter as `container:index`.
-    TypeParameter {
-        /// Index of the type-parameter container in the signature.
+/// What a Kotlin/Native node carries besides text and children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NodeData {
+    /// Nothing.
+    None,
+    /// The markers of a [`Kind::Function`].
+    Function(Modifiers),
+    /// The [`Kind::ClassType`] is nullable.
+    Nullable,
+    /// The place of a [`Kind::TypeParameter`] in its function's list.
+    Index(u32),
+    /// What a [`Kind::TypeParameterType`] refers to.
+    Reference {
+        /// The index of the container of type parameters in the signature.
         container: u32,
-        /// Index of the parameter within that container.
+        /// The index of the parameter within that container.
         index: u32,
         /// True when the type is marked `?`.
         nullable: bool,
     },
-    /// The `<dynamic>` type.
-    Dynamic,
-    /// The `<ERROR CLASS>` placeholder emitted for unresolved types.
-    Error,
-    /// A flexible type encoded as `[lower~upper]`.
-    Flexible {
-        /// The lower bound.
-        lower: Box<Self>,
-        /// The upper bound.
-        upper: Box<Self>,
-    },
-    /// A `...` vararg marker attached to a value-parameter type.
-    Vararg(Box<Self>),
+    /// The variance of a [`Kind::Projection`].
+    Variance(Variance),
 }
 
-/// One type argument.
-#[derive(Clone, Debug)]
-pub enum TypeArgument<'a> {
-    /// A `*` star projection.
-    Star,
-    /// A type with optional declaration-site variance.
-    Type {
-        /// The encoded variance.
-        variance: Variance,
-        /// The argument type.
-        ty: Type<'a>,
-    },
+/// The markers of a function.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one independent marker of the mangled function"
+)]
+pub struct Modifiers {
+    /// `#static`: a static member.
+    pub is_static: bool,
+    /// `#suspend`: a suspending function.
+    pub is_suspend: bool,
+    /// `#internal`: internal linkage.
+    pub is_internal: bool,
+    /// `-impl`: a virtual trampoline.
+    pub is_impl: bool,
 }
 
 /// Declaration-site variance on a type argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Variance {
-    /// No variance marker.
-    Invariant,
     /// `out|`: covariant.
     Out,
     /// `in|`: contravariant.
@@ -306,35 +223,13 @@ pub enum Variance {
 }
 
 impl Variance {
-    /// The Kotlin keyword for the variance, or an empty string when invariant.
+    /// The Kotlin keyword for the variance.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Invariant => "",
             Self::Out => "out",
             Self::In => "in",
         }
-    }
-}
-
-/// A type parameter declaration: an index and its upper bounds.
-#[derive(Clone, Debug)]
-pub struct TypeParameter<'a> {
-    pub(crate) index: u32,
-    pub(crate) bounds: Vec<Type<'a>>,
-}
-
-impl<'a> TypeParameter<'a> {
-    /// The parameter's index within the function's type-parameter list.
-    #[must_use]
-    pub const fn index(&self) -> u32 {
-        self.index
-    }
-
-    /// Upper bounds separated by `&` in the encoding.
-    #[must_use]
-    pub fn bounds(&self) -> &[Type<'a>] {
-        &self.bounds
     }
 }
 

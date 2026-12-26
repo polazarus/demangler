@@ -9,6 +9,8 @@ pub struct Pools {
     pub(crate) rust: crate::arena::SharedPool<crate::rust::Storage>,
     #[cfg(feature = "swift")]
     pub(crate) swift: crate::arena::SharedPool<crate::swift::Storage>,
+    #[cfg(feature = "kotlin-native")]
+    pub(crate) kotlin_native: crate::arena::SharedPool<crate::kotlin_native::Storage>,
     #[cfg(feature = "d")]
     pub(crate) d: crate::arena::SharedPool<crate::d::Storage>,
 }
@@ -22,6 +24,8 @@ impl Pools {
             rust: crate::arena::SharedPool::new(),
             #[cfg(feature = "swift")]
             swift: crate::arena::SharedPool::new(),
+            #[cfg(feature = "kotlin-native")]
+            kotlin_native: crate::arena::SharedPool::new(),
             #[cfg(feature = "d")]
             d: crate::arena::SharedPool::new(),
         }

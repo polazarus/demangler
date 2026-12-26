@@ -7,9 +7,8 @@
 //! `___elabb`/`___elabs` on a package elaboration procedure. The model mirrors
 //! that structure: a list of identifier segments and one optional suffix.
 
-use alloc::vec::Vec;
-
 use crate::budget::{EffectiveBudget, clamp};
+use crate::flat::{Long, flat_nodes};
 use crate::parse::Limits;
 
 /// Maximum accepted input length.
@@ -66,17 +65,30 @@ impl ParseLimits {
     }
 }
 
-/// A parsed Ada/GNAT external name.
-#[derive(Clone, Debug)]
-pub struct Ast<'a> {
-    pub(crate) name: Name<'a>,
+flat_nodes!();
+
+/// The nodes of one symbol. Most names have at most four identifiers.
+pub(super) type Tree<'a> = Long<'a, Kind, NodeData, 4>;
+
+/// What an Ada node is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Kind {
+    /// The root: a qualified name, with its [`NodeData::Suffix`] if it has one.
+    /// Children: one or more [`Self::Identifier`], outermost first.
+    Name,
+    /// One identifier of a qualified name, in lower case.
+    Identifier,
 }
 
-/// A qualified Ada name with an optional compiler suffix.
-#[derive(Clone, Debug)]
-pub struct Name<'a> {
-    pub(crate) segments: Vec<&'a [u8]>,
-    pub(crate) suffix: Option<Suffix>,
+/// What an Ada node carries besides text and children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NodeData {
+    /// Nothing.
+    None,
+    /// The compiler suffix of a [`Kind::Name`].
+    Suffix(Suffix),
 }
 
 /// The compiler suffix appended to a GNAT external name.

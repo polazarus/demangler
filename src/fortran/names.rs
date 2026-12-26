@@ -1,34 +1,29 @@
 //! The names of a Fortran symbol, for [`SymbolInfo`](crate::SymbolInfo).
 
 use super::Ast;
-use super::node::{HelperTag, Name};
+use super::node::{HelperTag, Kind, NodeData, NodeRef};
 use crate::SymbolKind;
 use crate::symbol::flat::Names;
 
 /// The kind of a parsed symbol, and its names.
 pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
-    let (kind, own, outer): (_, &'d [u8], &'d [u8]) = match ast.name {
+    let root = ast.root();
+    let text = |index| root.child(index).and_then(NodeRef::text);
+    let kind = match (root.kind(), root.data()) {
+        (Kind::Main, _) => SymbolKind::Function,
+        (_, NodeData::Helper(HelperTag::Vtab)) => SymbolKind::VTable,
+        (_, NodeData::Helper(_)) => SymbolKind::CompilerGenerated,
         // A procedure, a variable and a common block share one spelling.
-        Name::Module { module, member } => (SymbolKind::Unspecified, member, module),
-        Name::External { name } => (SymbolKind::Unspecified, name, b""),
-        Name::Main => (SymbolKind::Function, b"main", b""),
-        Name::TypeHelper {
-            module,
-            tag,
-            type_name,
-        } => {
-            let kind = match tag {
-                HelperTag::Vtab => SymbolKind::VTable,
-                HelperTag::DefInit | HelperTag::Copy | HelperTag::Final => {
-                    SymbolKind::CompilerGenerated
-                }
-            };
-            (kind, type_name, module)
-        }
+        _ => SymbolKind::Unspecified,
+    };
+    let own = if root.kind() == Kind::Main {
+        Some(&b"main"[..])
+    } else {
+        root.text().or_else(|| text(1))
     };
     let names = Names {
-        own,
-        outer,
+        own: own.unwrap_or_default(),
+        outer: text(0).unwrap_or_default(),
         ..Names::default()
     };
     (kind, names)

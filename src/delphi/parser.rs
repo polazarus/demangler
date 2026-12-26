@@ -19,9 +19,8 @@
 //! (`array_of_`, `error`, the `$crc`/`$CRC` substitutions) are either handled
 //! structurally or rejected.
 
-use alloc::vec::Vec;
-
-use super::node::{Ast, Kind, Name, ParseLimits, Type};
+use super::Ast;
+use super::node::{Kind, NodeData, ParseLimits, Stored, Tree};
 use crate::parse::{Cursor, State};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
@@ -75,11 +74,11 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
 
     let mut state = State::new(limits.cursor());
     let mut cursor = Cursor::new(symbol, 0, &mut state)?;
-    let name = parse_name(&mut cursor)?;
+    let tree = parse_name(&mut cursor)?;
     if !cursor.remaining().is_empty() {
         return Err(cursor.invalid());
     }
-    Ok(Ast { name })
+    Ok(Ast { tree })
 }
 
 /// Advance the cursor by `len` bytes, translating budget failures.
@@ -88,8 +87,18 @@ fn advance(cursor: &mut Cursor<'_, '_>, len: usize) -> Result<(), ParseError> {
     Ok(())
 }
 
+/// A node with text.
+const fn part(kind: Kind, text: &[u8]) -> Stored<'_> {
+    Stored::new(kind, NodeData::None, Some(text))
+}
+
+/// A symbol without parts.
+const fn symbol<'a>(kind: Kind) -> Tree<'a> {
+    Tree::new(Stored::new(kind, NodeData::None, None))
+}
+
 /// Parse one complete linker name.
-fn parse_name<'a>(cursor: &mut Cursor<'a, '_>) -> Result<Name<'a>, ParseError> {
+fn parse_name<'a>(cursor: &mut Cursor<'a, '_>) -> Result<Tree<'a>, ParseError> {
     for (prefix, kind) in DATA_PREFIXES {
         if !cursor.starts_with(prefix) {
             continue;
@@ -101,75 +110,58 @@ fn parse_name<'a>(cursor: &mut Cursor<'a, '_>) -> Result<Name<'a>, ParseError> {
         let checkpoint = cursor.checkpoint();
         advance(cursor, prefix.len())?;
         match parse_data_name(cursor, kind) {
-            Ok(name) => return Ok(name),
+            Ok(tree) => return Ok(tree),
             Err(error) if error.budget_kind().is_none() => cursor.reset(checkpoint),
             Err(error) => return Err(error),
         }
     }
 
-    let (program, unit) = parse_unit_part(cursor)?;
-    let scopes = parse_scopes(cursor)?;
-    let member = parse_routine(cursor)?;
-    let (params, ret) = parse_signature(cursor)?;
-    Ok(Name {
-        kind: Kind::Routine,
-        unit,
-        program,
-        scopes,
-        member: Some(member),
-        params,
-        ret,
-        indirect: false,
-    })
+    let mut tree = symbol(Kind::Routine);
+    parse_unit_part(cursor, &mut tree)?;
+    parse_scopes(cursor, &mut tree)?;
+    tree.push(part(Kind::Name, parse_routine(cursor)?));
+    parse_signature(cursor, &mut tree)?;
+    Ok(tree)
 }
 
 /// Parse one compiler-generated data symbol after its prefix.
 ///
 /// The two unit entry symbols name the unit alone; every other data symbol
 /// carries the same scope chain and name a routine does, without a signature.
-fn parse_data_name<'a>(cursor: &mut Cursor<'a, '_>, kind: Kind) -> Result<Name<'a>, ParseError> {
-    let (program, unit) = parse_unit_part(cursor)?;
-    let entry = matches!(kind, Kind::UnitInit | Kind::UnitFinalize);
-    let (scopes, member, indirect) = if entry {
-        (Vec::new(), None, false)
-    } else {
-        let scopes = parse_scopes(cursor)?;
-        let member = parse_identifier(cursor, false)?;
+fn parse_data_name<'a>(cursor: &mut Cursor<'a, '_>, kind: Kind) -> Result<Tree<'a>, ParseError> {
+    let mut tree = symbol(kind);
+    parse_unit_part(cursor, &mut tree)?;
+    if !matches!(kind, Kind::UnitInit | Kind::UnitFinalize) {
+        parse_scopes(cursor, &mut tree)?;
+        tree.push(part(Kind::Name, parse_identifier(cursor, false)?));
         // Only a table is emitted twice; a variable has no `$indirect` form.
-        let indirect = kind.is_table() && parse_indirect(cursor)?;
-        (scopes, Some(member), indirect)
-    };
-    Ok(Name {
-        kind,
-        unit,
-        program,
-        scopes,
-        member,
-        params: Vec::new(),
-        ret: None,
-        indirect,
-    })
+        if kind.is_table() && parse_indirect(cursor)? {
+            tree.root.data = NodeData::Indirect;
+        }
+    }
+    Ok(tree)
 }
 
 /// Parse the optional `P$` program marker and the unit name.
-fn parse_unit_part<'a>(cursor: &mut Cursor<'a, '_>) -> Result<(bool, &'a [u8]), ParseError> {
-    let program = cursor.starts_with(b"P$");
-    if program {
+fn parse_unit_part<'a>(cursor: &mut Cursor<'a, '_>, tree: &mut Tree<'a>) -> Result<(), ParseError> {
+    let kind = if cursor.starts_with(b"P$") {
         advance(cursor, 2)?;
-    }
-    let unit = parse_identifier(cursor, true)?;
-    Ok((program, unit))
+        Kind::Program
+    } else {
+        Kind::Unit
+    };
+    tree.push(part(kind, parse_identifier(cursor, true)?));
+    Ok(())
 }
 
 /// Parse the optional `$_$`-separated class/record scope chain.
 ///
 /// Consumes the `_$$_` separator that ends the chain.
-fn parse_scopes<'a>(cursor: &mut Cursor<'a, '_>) -> Result<Vec<&'a [u8]>, ParseError> {
-    let mut scopes = Vec::new();
+fn parse_scopes<'a>(cursor: &mut Cursor<'a, '_>, tree: &mut Tree<'a>) -> Result<(), ParseError> {
     if cursor.starts_with(b"$_$") {
         advance(cursor, 3)?;
         loop {
-            scopes.push(parse_identifier(cursor, false)?);
+            tree.push(part(Kind::Scope, parse_identifier(cursor, false)?));
             if !cursor.starts_with(b"_$_") {
                 return Err(cursor.invalid());
             }
@@ -184,8 +176,7 @@ fn parse_scopes<'a>(cursor: &mut Cursor<'a, '_>) -> Result<Vec<&'a [u8]>, ParseE
     if !cursor.starts_with(b"_$$_") {
         return Err(cursor.invalid());
     }
-    advance(cursor, 4)?;
-    Ok(scopes)
+    advance(cursor, 4)
 }
 
 /// Parse the optional `$indirect` marker of a table symbol.
@@ -266,40 +257,36 @@ fn parse_routine<'a>(cursor: &mut Cursor<'a, '_>) -> Result<&'a [u8], ParseError
 }
 
 /// Parse the `$`-separated parameter list and the optional `$$` result type.
-fn parse_signature<'a>(
-    cursor: &mut Cursor<'a, '_>,
-) -> Result<(Vec<Type<'a>>, Option<Type<'a>>), ParseError> {
-    let mut params = Vec::new();
-    let mut ret = None;
+fn parse_signature<'a>(cursor: &mut Cursor<'a, '_>, tree: &mut Tree<'a>) -> Result<(), ParseError> {
     loop {
         match cursor.peek() {
-            None => break,
+            None => return Ok(()),
             Some(b'$') => {
                 if cursor.starts_with(b"$$") {
                     advance(cursor, 2)?;
-                    ret = Some(parse_type(cursor)?);
-                    break;
+                    tree.push(parse_type(cursor, Kind::Result)?);
+                    return Ok(());
                 }
                 advance(cursor, 1)?;
-                params.push(parse_type(cursor)?);
+                tree.push(parse_type(cursor, Kind::Parameter)?);
             }
             Some(_) => return Err(cursor.invalid()),
         }
     }
-    Ok((params, ret))
 }
 
 /// Parse one parameter or result type token.
-fn parse_type<'a>(cursor: &mut Cursor<'a, '_>) -> Result<Type<'a>, ParseError> {
+fn parse_type<'a>(cursor: &mut Cursor<'a, '_>, kind: Kind) -> Result<Stored<'a>, ParseError> {
     if cursor.starts_with(ARRAY_OF_CONST) && ends_token(cursor, ARRAY_OF_CONST.len()) {
         advance(cursor, ARRAY_OF_CONST.len())?;
-        return Ok(Type::ArrayOfConst);
+        return Ok(Stored::new(kind, NodeData::ArrayOfConst, None));
     }
     if cursor.starts_with(ARRAY_OF) {
         advance(cursor, ARRAY_OF.len())?;
-        return Ok(Type::ArrayOf(parse_type_name(cursor)?));
+        let element = parse_type_name(cursor)?;
+        return Ok(Stored::new(kind, NodeData::ArrayOf, Some(element)));
     }
-    Ok(Type::Named(parse_type_name(cursor)?))
+    Ok(part(kind, parse_type_name(cursor)?))
 }
 
 /// True when the byte `offset` bytes ahead is absent or starts the next token.

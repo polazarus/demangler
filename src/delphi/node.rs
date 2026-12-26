@@ -11,9 +11,8 @@
 //! (`U_$`, `VMT_$`, `RTTI_$`, `INIT_$`, `INIT$_$`, `FINALIZE$_$`), so they are
 //! modelled by [`Kind`] rather than by a second grammar.
 
-use alloc::vec::Vec;
-
 use crate::budget::{EffectiveBudget, clamp};
+use crate::flat::{Long, flat_nodes};
 use crate::parse::Limits;
 
 /// Maximum accepted input length.
@@ -71,20 +70,25 @@ impl ParseLimits {
     }
 }
 
-/// A parsed Free Pascal linker name.
-#[derive(Clone, Debug)]
-pub struct Ast<'a> {
-    pub(crate) name: Name<'a>,
-}
+flat_nodes!();
 
-/// Which compiler symbol class a linker name belongs to.
+/// The nodes of one symbol. Few routines have more than four parameters.
+pub(super) type Tree<'a> = Long<'a, Kind, NodeData, 5>;
+
+/// What a Delphi node is.
 ///
-/// Free Pascal puts a fixed marker in front of the `<unit>[$_$scope]_$$_<name>`
-/// chain for compiler-generated data symbols. The marker is part of the linker
-/// name, so the printer writes it verbatim; only a routine carries a signature.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// At the root, it is the class of the symbol: Free Pascal puts a fixed marker in
+/// front of the `<unit>[$_$scope]_$$_<name>` chain for compiler-generated data
+/// symbols. The children of each are, in order: its [`Self::Unit`] or
+/// [`Self::Program`], a [`Self::Scope`] for each enclosing class or record,
+/// outermost first, and its [`Self::Name`]. A routine then has its parameters and
+/// result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Kind {
-    /// A routine: `<unit>[$_$scope]_$$_<name>` plus its signature.
+    /// A routine: `<unit>[$_$scope]_$$_<name>` plus its signature. More children:
+    /// a [`Self::Parameter`] for each, then a [`Self::Result`] unless it is a
+    /// procedure.
     Routine,
     /// `U_$<chain>`: a unit, class or thread variable.
     UnitVariable,
@@ -94,10 +98,24 @@ pub enum Kind {
     RuntimeTypeInfo,
     /// `INIT_$<chain>`: a type's initialization table.
     TypeInit,
-    /// `INIT$_$<unit>`: a unit's initialization entry.
+    /// `INIT$_$<unit>`: a unit's initialization entry. It has no name.
     UnitInit,
-    /// `FINALIZE$_$<unit>`: a unit's finalization entry.
+    /// `FINALIZE$_$<unit>`: a unit's finalization entry. It has no name.
     UnitFinalize,
+
+    /// The name of a unit, with any namespace dots.
+    Unit,
+    /// The name of a program, which Free Pascal marks with `P$`.
+    Program,
+    /// The name of an enclosing class or record.
+    Scope,
+    /// The name of the routine, variable or type, with the leading `$` of an
+    /// operator.
+    Name,
+    /// The type of a parameter; see [`NodeData`] for open arrays.
+    Parameter,
+    /// The type of the result, as for [`Self::Parameter`].
+    Result,
 }
 
 impl Kind {
@@ -111,36 +129,16 @@ impl Kind {
     }
 }
 
-/// One symbol name with its owning scope chain and signature.
-#[derive(Clone, Debug)]
-pub struct Name<'a> {
-    /// Compiler symbol class; decides the prefix the printer writes.
-    pub(crate) kind: Kind,
-    /// Unit name as mangled, including any namespace dots.
-    pub(crate) unit: &'a [u8],
-    /// True when the unit part is Free Pascal's `P$<program>` marker.
-    pub(crate) program: bool,
-    /// Enclosing class/record names, outermost first.
-    pub(crate) scopes: Vec<&'a [u8]>,
-    /// Symbol name, including the leading `$` of an operator name. Absent for
-    /// the unit entry symbols `INIT$_$<unit>` and `FINALIZE$_$<unit>`, which
-    /// name the unit alone.
-    pub(crate) member: Option<&'a [u8]>,
-    /// Parameter types in declaration order; empty for a data symbol.
-    pub(crate) params: Vec<Type<'a>>,
-    /// Declared result type, absent for a procedure.
-    pub(crate) ret: Option<Type<'a>>,
-    /// True for the `$indirect` variant of a `VMT_$`/`RTTI_$`/`INIT_$` table.
-    pub(crate) indirect: bool,
-}
-
-/// One parameter or result type token.
-#[derive(Clone, Debug)]
-pub enum Type<'a> {
-    /// A named type, printed as mangled (Free Pascal uppercases identifiers).
-    Named(&'a [u8]),
-    /// An open array (`array_of_X`), printed as `array of X`.
-    ArrayOf(&'a [u8]),
-    /// An open array of `const` (`array_of_const`).
+/// What a Delphi node carries besides text and children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NodeData {
+    /// Nothing: a type is the one its text names.
+    None,
+    /// The root is the `$indirect` variant of a table.
+    Indirect,
+    /// The type is an open array (`array_of_X`) of the type its text names.
+    ArrayOf,
+    /// The type is an open array of `const` (`array_of_const`). It has no text.
     ArrayOfConst,
 }

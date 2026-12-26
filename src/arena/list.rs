@@ -24,7 +24,12 @@ impl List {
         }
     }
 
-    #[cfg(any(feature = "cpp-itanium", feature = "swift", feature = "d"))]
+    #[cfg(any(
+        feature = "cpp-itanium",
+        feature = "swift",
+        feature = "kotlin-native",
+        feature = "d"
+    ))]
     pub(crate) const fn is_empty(self) -> bool {
         self.len == 0
     }

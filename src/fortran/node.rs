@@ -10,6 +10,7 @@
 //! validation.
 
 use crate::budget::{EffectiveBudget, clamp};
+use crate::flat::{Flat, flat_nodes};
 use crate::parse::Limits;
 
 /// Maximum accepted input length.
@@ -69,42 +70,46 @@ impl ParseLimits {
     }
 }
 
-/// A parsed gfortran external name.
-#[derive(Debug, Clone, Copy)]
-pub struct Ast<'a> {
-    pub(crate) name: Name<'a>,
+flat_nodes!();
+
+/// The nodes of one symbol: a root and at most two parts.
+pub(super) type Tree<'a> = Flat<'a, Kind, NodeData, 2>;
+
+/// What a Fortran node is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Kind {
+    /// `__<module>_MOD_<member>`, at the root: a module procedure, module
+    /// variable or module-level `entry`. Children: its [`Self::Module`] and its
+    /// [`Self::Name`].
+    Member,
+    /// `<name>_`, at the root: an external procedure, block-data unit or named
+    /// common block. The text is its name, without the appended underscore.
+    External,
+    /// `MAIN__`, at the root: the main program.
+    Main,
+    /// `__<module>_MOD___<helper>_<module>_<Type>`, at the root: a generated
+    /// helper of a module-level derived type, which [`NodeData::Helper`] names.
+    /// Children: the [`Self::Module`] and the [`Self::Type`].
+    TypeHelper,
+
+    /// The name of a module.
+    Module,
+    /// The name of an entity in a module.
+    Name,
+    /// The name of a type as gfortran spells it in a helper: the first letter is
+    /// upper case and the rest is lower case.
+    Type,
 }
 
-/// The symbol forms this backend recognises.
-#[derive(Debug, Clone, Copy)]
-pub enum Name<'a> {
-    /// `__<module>_MOD_<member>`: a module procedure, module variable or
-    /// module-level `entry`.
-    Module {
-        /// The module name, without the `__` prefix and `_MOD_` marker.
-        module: &'a [u8],
-        /// The entity name inside the module.
-        member: &'a [u8],
-    },
-    /// `<name>_`: an external procedure, block-data unit or named common block.
-    External {
-        /// The Fortran name, without the appended underscore.
-        name: &'a [u8],
-    },
-    /// `MAIN__`: the main program.
-    Main,
-    /// `__<module>_MOD___<helper>_<module>_<Type>`: a generated helper of a
-    /// module-level derived type.
-    TypeHelper {
-        /// The module that declares the type, which is also the module of the
-        /// symbol.
-        module: &'a [u8],
-        /// Which generated helper this symbol is.
-        tag: HelperTag,
-        /// The type name as gfortran spells it in the helper: the first letter
-        /// is upper case and the rest is lower case.
-        type_name: &'a [u8],
-    },
+/// What a Fortran node carries besides text and children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NodeData {
+    /// Nothing.
+    None,
+    /// Which helper a [`Kind::TypeHelper`] is.
+    Helper(HelperTag),
 }
 
 /// The generated helpers gfortran emits for a module-level derived type.

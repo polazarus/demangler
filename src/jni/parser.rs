@@ -19,12 +19,12 @@
 //!
 //! The grammar is matched on bytes through the shared [`Cursor`]: a symbol name
 //! is a byte string, so the parser never requires the input to be UTF-8. Every
-//! escape is decoded while parsing, so validation and rendering cannot disagree.
+//! escape is checked while parsing, so printing decodes all of them.
 
-use alloc::borrow::Cow;
-use alloc::vec::Vec;
-
-use super::node::{Ast, Descriptor, Element, HARD_DEPTH, ParseLimits, Primitive, Type};
+use super::Ast;
+use super::node::{
+    HARD_DEPTH, Kind, NodeData, ParseLimits, Primitive, Stored, Token, Tree, decoded, token,
+};
 use crate::parse::{Cursor, State};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
@@ -42,24 +42,15 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     charge(&mut cursor, body.len())?;
 
     let body = split_body(body, PREFIX.len())?;
-    let class = decode_name(body.class, body.class_at, '.')?;
-    let method = decode_name(body.method, body.method_at, '.')?;
-    let descriptor = match body.signature {
-        Some(signature) => {
-            charge(&mut cursor, signature.len())?;
-            Some(parse_descriptor(
-                signature,
-                body.signature_at,
-                limits.depth,
-            )?)
-        }
-        None => None,
-    };
-    Ok(Ast {
-        class,
-        method,
-        descriptor,
-    })
+    let mut tree = Tree::new(Stored::new(Kind::Method, NodeData::None, None));
+    tree.push(Stored::new(Kind::Class, NodeData::None, Some(body.class)));
+    tree.push(Stored::new(Kind::Name, NodeData::None, Some(body.method)));
+    if let Some(signature) = body.signature {
+        charge(&mut cursor, signature.len())?;
+        tree.root.data = NodeData::Signature;
+        parse_descriptor(signature, body.signature_at, limits.depth, &mut tree)?;
+    }
+    Ok(Ast { tree })
 }
 
 /// Charge `units` of work against the shared budget without moving the cursor.
@@ -73,89 +64,12 @@ fn charge(cursor: &mut Cursor<'_, '_>, units: usize) -> Result<(), ParseError> {
     Ok(())
 }
 
-/// One element of an encoded name.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Token {
-    /// A byte the mangling leaves unescaped.
-    Literal(u8),
-    /// A bare `_`: a binary-name separator, or `/` inside a descriptor name.
-    Separator,
-    /// `_1` or `_0xxxx`: an escaped character.
-    Escaped(char),
-    /// `_2`: `;`, the end of an object type.
-    Semicolon,
-    /// `_3`: `[`, one array dimension.
-    Bracket,
-    /// A truncated, malformed or unpaired-surrogate escape.
-    Invalid,
-}
-
-/// Classify the element at the start of `bytes`, returning it with the number
-/// of bytes it occupies.
-fn token(bytes: &[u8]) -> (Token, usize) {
-    let Some(&first) = bytes.first() else {
-        return (Token::Invalid, 0);
-    };
-    if first != b'_' {
-        return (Token::Literal(first), 1);
-    }
-    match bytes.get(1) {
-        Some(b'1') => (Token::Escaped('_'), 2),
-        Some(b'2') => (Token::Semicolon, 2),
-        Some(b'3') => (Token::Bracket, 2),
-        Some(b'0') => escaped_scalar(bytes).map_or((Token::Invalid, 1), |(scalar, length)| {
-            (Token::Escaped(scalar), length)
-        }),
-        // A separator is never followed by a digit: the escape set covers `_0`
-        // to `_3`, and no Java identifier starts with a digit, so `_4` to `_9`
-        // are malformed escapes rather than separator-plus-name.
-        Some(byte) if byte.is_ascii_digit() => (Token::Invalid, 1),
-        // A trailing `_` is a separator too: `Java_foo_bar__` ends with an
-        // empty signature, so the second `_` of the delimiter is the last byte.
-        None | Some(_) => (Token::Separator, 1),
-    }
-}
-
-/// Decode the `_0xxxx` escape at the start of `bytes`, pairing surrogates.
-///
-/// A high surrogate must be followed by a low-surrogate escape; a lone low
-/// surrogate is rejected. The returned length covers both halves of a pair.
-fn escaped_scalar(bytes: &[u8]) -> Option<(char, usize)> {
-    let high = hex4(bytes.get(2..6))?;
-    if (0xD800..=0xDBFF).contains(&high) {
-        let low = hex4(bytes.get(8..12))?;
-        if bytes.get(6) != Some(&b'_') || bytes.get(7) != Some(&b'0') {
-            return None;
-        }
-        if !(0xDC00..=0xDFFF).contains(&low) {
-            return None;
-        }
-        let scalar = 0x1_0000 + ((high - 0xD800) << 10) + (low - 0xDC00);
-        return char::from_u32(scalar).map(|scalar| (scalar, 12));
-    }
-    char::from_u32(high).map(|scalar| (scalar, 6))
-}
-
-/// Read exactly four hexadecimal digits, in either case.
-fn hex4(bytes: Option<&[u8]>) -> Option<u32> {
-    let bytes = bytes?;
-    let mut value = 0;
-    for &byte in bytes {
-        value = value * 16 + char::from(byte).to_digit(16)?;
-    }
-    Some(value)
-}
-
 /// The three parts of an encoded body.
 struct Body<'a> {
     /// The encoded class/package part, before the method separator.
     class: &'a [u8],
-    /// The symbol offset of `class`.
-    class_at: usize,
     /// The encoded method name.
     method: &'a [u8],
-    /// The symbol offset of `method`.
-    method_at: usize,
     /// The encoded argument list of a long-form name.
     signature: Option<&'a [u8]>,
     /// The symbol offset of `signature`.
@@ -207,42 +121,10 @@ fn split_body(body: &[u8], base: usize) -> Result<Body<'_>, ParseError> {
     }
     Ok(Body {
         class,
-        class_at: base,
         method,
-        method_at: base + separator + 1,
         signature: delimiter.map(|at| &body[at + 2..]),
         signature_at: delimiter.map_or(base + body.len(), |at| base + at + 2),
     })
-}
-
-/// Decode an encoded name, mapping a bare `_` to `separator`. `base` is the
-/// symbol offset of `bytes`, for error offsets.
-fn decode_name(bytes: &[u8], base: usize, separator: char) -> Result<Cow<'_, str>, ParseError> {
-    if !bytes.contains(&b'_') {
-        // Without escapes every byte is a literal alphanumeric, so the encoded
-        // bytes are already the spelling.
-        if let Some(bad) = bytes.iter().position(|byte| !byte.is_ascii_alphanumeric()) {
-            return Err(ParseError::invalid_at(base + bad));
-        }
-        return Ok(Cow::Borrowed(
-            core::str::from_utf8(bytes).unwrap_or_default(),
-        ));
-    }
-    let mut text = alloc::string::String::with_capacity(bytes.len());
-    let mut position = 0;
-    while position < bytes.len() {
-        let (token, length) = token(&bytes[position..]);
-        match token {
-            Token::Literal(byte) if byte.is_ascii_alphanumeric() => text.push(char::from(byte)),
-            Token::Separator => text.push(separator),
-            Token::Escaped(scalar) => text.push(scalar),
-            // `;` and `[` cannot appear in an unqualified name, and an invalid
-            // escape is rejected rather than guessed.
-            _ => return Err(ParseError::invalid_at(base + position)),
-        }
-        position += length;
-    }
-    Ok(Cow::Owned(text))
 }
 
 /// Parse the mangled argument list of a long-form name.
@@ -251,25 +133,25 @@ fn decode_name(bytes: &[u8], base: usize, separator: char) -> Result<Cow<'_, str
 /// dropped, so `([Ljava/lang/String;I)` becomes `_3Ljava_lang_String_2I`. An
 /// empty signature is the no-argument overload.
 ///
-/// `depth_limit` is the resolved array-dimension budget. A [`Type`] stores its
-/// dimension count in a `u8`, so the budget is also clamped to that
+/// `depth_limit` is the resolved array-dimension budget. A node stores its
+/// dimension count in a `u16`, so the budget is also clamped to that
 /// representation ceiling. `base` is the symbol offset of `signature`.
-fn parse_descriptor(
-    signature: &[u8],
+fn parse_descriptor<'a>(
+    signature: &'a [u8],
     base: usize,
     depth_limit: usize,
-) -> Result<Descriptor<'_>, ParseError> {
+    tree: &mut Tree<'a>,
+) -> Result<(), ParseError> {
     let mut cursor = Signature {
         bytes: signature,
         base,
         position: 0,
         depth_limit: depth_limit.min(HARD_DEPTH),
     };
-    let mut args = Vec::new();
     while cursor.position < signature.len() {
-        args.push(cursor.field_type()?);
+        tree.push(cursor.field_type()?);
     }
-    Ok(Descriptor { args })
+    Ok(())
 }
 
 /// A position in a mangled descriptor.
@@ -302,7 +184,7 @@ impl<'a> Signature<'a> {
     }
 
     /// Parse one field type: `_3`* followed by a base or object type.
-    fn field_type(&mut self) -> Result<Type<'a>, ParseError> {
+    fn field_type(&mut self) -> Result<Stored<'a>, ParseError> {
         let mut dimensions = 0_usize;
         while self.peek() == Some((Token::Bracket, 2)) {
             dimensions += 1;
@@ -311,27 +193,33 @@ impl<'a> Signature<'a> {
             }
             self.position += 2;
         }
-        let element = match self.peek() {
+        let start = self.position;
+        let (kind, text, element) = match self.peek() {
             Some((Token::Literal(b'L'), 1)) => {
                 self.position += 1;
-                Element::Object(self.object_name()?)
+                (Kind::Object, self.object_name()?, None)
             }
             Some((Token::Literal(byte), 1)) => {
                 let primitive = Primitive::from_descriptor(byte).ok_or_else(|| self.invalid())?;
                 self.position += 1;
-                Element::Primitive(primitive)
+                let text = &self.bytes[start..self.position];
+                (Kind::Primitive, text, Some(primitive))
             }
             _ => return Err(self.invalid()),
         };
-        Ok(Type {
-            dimensions: u16::try_from(dimensions)
-                .map_err(|_| self.budget(BudgetKind::ParseDepth))?,
-            element,
-        })
+        let dimensions =
+            u16::try_from(dimensions).map_err(|_| self.budget(BudgetKind::ParseDepth))?;
+        let data = element.map_or(NodeData::Object { dimensions }, |element| {
+            NodeData::Primitive {
+                element,
+                dimensions,
+            }
+        });
+        Ok(Stored::new(kind, data, Some(text)))
     }
 
     /// Parse an object type's binary name up to and including its `_2`.
-    fn object_name(&mut self) -> Result<Cow<'a, str>, ParseError> {
+    fn object_name(&mut self) -> Result<&'a [u8], ParseError> {
         let start = self.position;
         let end = loop {
             match self.peek() {
@@ -344,10 +232,13 @@ impl<'a> Signature<'a> {
                 _ => return Err(self.invalid()),
             }
         };
-        let name = decode_name(&self.bytes[start..end], self.base + start, '.')?;
+        let name = &self.bytes[start..end];
         // A binary name has no empty component: `L_2` or `La__b_2` are
         // malformed rather than an empty package or class.
-        if name.is_empty() || name.split('.').any(str::is_empty) {
+        let mut last = '.';
+        let doubled = decoded(name, '.')
+            .any(|next| core::mem::replace(&mut last, next) == '.' && next == '.');
+        if doubled || last == '.' {
             self.position = start;
             return Err(self.invalid());
         }

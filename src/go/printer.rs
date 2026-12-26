@@ -7,15 +7,13 @@
 
 use core::fmt;
 
-use super::node::{
-    Constant, Function, Local, Name, Package, Receiver, Special, Suffix, Symbol, TypeDescriptor,
-};
-use super::text::{decoded, text};
-use crate::parse::Escape;
+use super::node::{Kind, NodeData, NodeRef};
+use super::text::decoded;
+use crate::parse::{Escape, write_escaped};
 
 /// Write `bytes` as identifier text.
 fn write_text<W: fmt::Write + ?Sized>(f: &mut W, bytes: &[u8]) -> fmt::Result {
-    f.write_str(&text(bytes, Escape::Identifier))
+    write_escaped(f, bytes, Escape::Identifier)
 }
 
 /// Write `bytes` with `%XX` escapes decoded.
@@ -23,193 +21,102 @@ fn write_unescaped<W: fmt::Write + ?Sized>(f: &mut W, bytes: &[u8]) -> fmt::Resu
     f.write_str(&decoded(bytes))
 }
 
-/// Write opaque compiler payload `bytes` as they are.
-fn write_verbatim<W: fmt::Write + ?Sized>(f: &mut W, bytes: &[u8]) -> fmt::Result {
-    f.write_str(&text(bytes, Escape::Verbatim))
-}
-
-/// Write a parsed name.
-pub fn print<W: fmt::Write + ?Sized>(name: &Name<'_>, f: &mut W) -> fmt::Result {
-    match name {
-        Name::Symbol(symbol) => print_symbol(symbol, f),
-        Name::TypeDescriptor(descriptor) => print_type_descriptor(descriptor, f),
-        Name::Special(special) => print_special(special, f),
-        Name::Shape(payload) => {
+/// Write the parsed name `root`.
+pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, f: &mut W) -> fmt::Result {
+    let text = root.text().unwrap_or_default();
+    match (root.kind(), root.data()) {
+        (Kind::TypeDescriptor, NodeData::Type(kind)) => {
+            f.write_str("type:")?;
+            f.write_str(kind.prefix())?;
+            if kind.is_opaque() {
+                write_escaped(f, text, Escape::Verbatim)
+            } else {
+                write_unescaped(f, text)
+            }
+        }
+        (Kind::Constant, NodeData::Constant(class)) => {
+            f.write_str("$")?;
+            f.write_str(class.prefix())?;
+            write_text(f, text)
+        }
+        (Kind::Shape, _) => {
             f.write_str("go.shape.")?;
-            write_unescaped(f, payload)
+            write_unescaped(f, text)
         }
-        Name::Constant(constant) => print_constant(constant, f),
-    }
-}
-
-/// Write the object-file symbol version marker (`<N>`) appended by `go tool nm`.
-pub fn print_version<W: fmt::Write + ?Sized>(version: Option<&[u8]>, f: &mut W) -> fmt::Result {
-    let Some(version) = version else {
-        return Ok(());
-    };
-    f.write_str("<")?;
-    write_text(f, version)?;
-    f.write_str(">")
-}
-
-/// Write a package-qualified or package-local symbol.
-fn print_symbol<W: fmt::Write + ?Sized>(symbol: &Symbol<'_>, f: &mut W) -> fmt::Result {
-    if let Some(package) = symbol.package() {
-        write_package(package, f)?;
-        f.write_str(".")?;
-    }
-    print_local(symbol.local(), f)
-}
-
-/// Write an escaped package path.
-fn write_package<W: fmt::Write + ?Sized>(package: &Package<'_>, f: &mut W) -> fmt::Result {
-    f.write_str(&package.decoded())
-}
-
-/// Write the local part of a symbol.
-fn print_local<W: fmt::Write + ?Sized>(local: &Local<'_>, f: &mut W) -> fmt::Result {
-    match local {
-        Local::Function(function) => print_function(function, f),
-        Local::GlobalClosure { suffix } => {
-            f.write_str("glob..")?;
-            write_text(f, suffix)
-        }
-        Local::InitTask => f.write_str(".inittask"),
-        Local::Dictionary { ty } => {
-            f.write_str(".dict.")?;
-            write_unescaped(f, ty)
-        }
-        Local::InterfaceSwitch { index } => {
-            f.write_str(".interfaceSwitch.")?;
-            write_text(f, index)
-        }
-        Local::TypeAssert { index } => {
-            f.write_str(".typeAssert.")?;
-            write_text(f, index)
-        }
-        Local::GoBytes { index } => {
-            f.write_str(".gobytes.")?;
-            write_text(f, index)
-        }
-        Local::StaticTemp { index } => {
-            f.write_str(".stmp_")?;
-            write_text(f, index)
-        }
-        Local::Data(data) => {
-            write_text(f, data.name)?;
-            f.write_str(".")?;
-            write_text(f, data.payload)
-        }
-    }
-}
-
-/// Write a function, method, closure or wrapper.
-fn print_function<W: fmt::Write + ?Sized>(function: &Function<'_>, f: &mut W) -> fmt::Result {
-    if let Some(receiver) = function.receiver() {
-        print_receiver(receiver, f)?;
-        f.write_str(".")?;
-    }
-    write_unescaped(f, function.name)?;
-    for suffix in function.suffixes() {
-        print_suffix(suffix, f)?;
-    }
-    Ok(())
-}
-
-/// Write a method receiver.
-fn print_receiver<W: fmt::Write + ?Sized>(receiver: &Receiver<'_>, f: &mut W) -> fmt::Result {
-    f.write_str("(")?;
-    if receiver.pointer {
-        f.write_str("*")?;
-    }
-    write_unescaped(f, receiver.ty)?;
-    f.write_str(")")
-}
-
-/// Write one compiler-generated function suffix.
-fn print_suffix<W: fmt::Write + ?Sized>(suffix: &Suffix<'_>, f: &mut W) -> fmt::Result {
-    match suffix {
-        Suffix::Closure(index) => {
-            f.write_str(".func")?;
-            write_text(f, index)
-        }
-        Suffix::GoWrap(index) => {
-            f.write_str(".gowrap")?;
-            write_text(f, index)
-        }
-        Suffix::DeferWrap(index) => {
-            f.write_str(".deferwrap")?;
-            write_text(f, index)
-        }
-        Suffix::Range(index) => {
-            f.write_str("-range")?;
-            write_text(f, index)
-        }
-        Suffix::MethodValue => f.write_str("-fm"),
-        Suffix::FuncValue => f.write_str(".f"),
-        Suffix::Nested(index) => {
-            f.write_str(".")?;
-            write_text(f, index)
-        }
-        Suffix::Inlined(name) => {
-            f.write_str(".")?;
-            write_unescaped(f, name)
-        }
-        Suffix::JumpTable(index) => {
-            f.write_str(".jump")?;
-            write_text(f, index)
-        }
-        Suffix::Internal(name) => {
-            f.write_str(".")?;
-            write_text(f, name)
-        }
-    }
-}
-
-/// Write a `type:` descriptor.
-fn print_type_descriptor<W: fmt::Write + ?Sized>(
-    descriptor: &TypeDescriptor<'_>,
-    f: &mut W,
-) -> fmt::Result {
-    f.write_str("type:")?;
-    f.write_str(descriptor.kind().prefix())?;
-    if descriptor.kind().is_opaque() {
-        write_verbatim(f, descriptor.payload)
-    } else {
-        write_unescaped(f, descriptor.payload)
-    }
-}
-
-/// Write a `go:` special symbol.
-fn print_special<W: fmt::Write + ?Sized>(special: &Special<'_>, f: &mut W) -> fmt::Result {
-    match special {
-        Special::Itab { concrete, iface } => {
-            f.write_str("go:itab.")?;
-            write_unescaped(f, concrete)?;
-            f.write_str(",")?;
-            write_unescaped(f, iface)
-        }
-        Special::String { payload } => {
+        (Kind::String, _) => {
             f.write_str("go:string.")?;
-            write_verbatim(f, payload)
+            write_escaped(f, text, Escape::Verbatim)
         }
-        Special::Other { kind, payload } => {
-            f.write_str("go:")?;
-            write_text(f, kind)?;
-            if !payload.is_empty() {
-                f.write_str(".")?;
-                write_unescaped(f, payload)?;
+        (Kind::InterfaceTable, _) => {
+            for (part, before) in root.children().iter().zip(["go:itab.", ","]) {
+                f.write_str(before)?;
+                write_unescaped(f, part.text().unwrap_or_default())?;
             }
             Ok(())
         }
+        (Kind::Special, _) => {
+            f.write_str("go:")?;
+            for part in root.children() {
+                let text = part.text().unwrap_or_default();
+                if part.kind() == Kind::Payload {
+                    f.write_str(".")?;
+                    write_unescaped(f, text)?;
+                } else {
+                    write_text(f, text)?;
+                }
+            }
+            Ok(())
+        }
+        _ => print_symbol(root, f),
     }
 }
 
-/// Write a compiler constant.
-fn print_constant<W: fmt::Write + ?Sized>(constant: &Constant<'_>, f: &mut W) -> fmt::Result {
-    f.write_str("$")?;
-    f.write_str(constant.class().prefix())?;
-    write_text(f, constant.value)
+/// Write a package-qualified or package-local symbol.
+fn print_symbol<W: fmt::Write + ?Sized>(root: NodeRef<'_>, f: &mut W) -> fmt::Result {
+    let mut parts = root.children().iter();
+    if let Some(package) = root.child(0)
+        && package.kind() == Kind::Package
+    {
+        let _ = parts.next();
+        write_unescaped(f, package.text().unwrap_or_default())?;
+        f.write_str(".")?;
+    }
+    f.write_str(root.kind().local_prefix())?;
+    parts.try_for_each(|part| print_part(part, f))
+}
+
+/// Write a part of a symbol after its package.
+fn print_part<W: fmt::Write + ?Sized>(part: NodeRef<'_>, f: &mut W) -> fmt::Result {
+    let text = part.text().unwrap_or_default();
+    let before = match part.kind() {
+        Kind::Name | Kind::Type => return write_unescaped(f, text),
+        Kind::Receiver => {
+            let pointer = part.data() == NodeData::Pointer;
+            f.write_str(if pointer { "(*" } else { "(" })?;
+            write_unescaped(f, text)?;
+            return f.write_str(").");
+        }
+        Kind::Inlined => {
+            f.write_str(".")?;
+            return write_unescaped(f, text);
+        }
+        Kind::Version => {
+            f.write_str("<")?;
+            write_text(f, text)?;
+            return f.write_str(">");
+        }
+        Kind::Closure => ".func",
+        Kind::GoWrap => ".gowrap",
+        Kind::DeferWrap => ".deferwrap",
+        Kind::Range => "-range",
+        Kind::MethodValue => "-fm",
+        Kind::FuncValue => ".f",
+        Kind::JumpTable => ".jump",
+        Kind::Payload | Kind::Nested | Kind::Internal => ".",
+        _ => "",
+    };
+    f.write_str(before)?;
+    write_text(f, text)
 }
 
 #[cfg(test)]

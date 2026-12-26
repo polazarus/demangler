@@ -5,14 +5,12 @@
 //! show method spellings. The model mirrors those name families instead of
 //! inventing a source-level syntax.
 //!
-//! The parser allocates only for text that is not valid UTF-8. The input,
+//! The parser allocates nothing. The input,
 //! work, depth and output budgets bound untrusted names.
 
-pub use alloc::borrow::Cow;
-
-use super::text::text;
 use crate::budget::{EffectiveBudget, clamp};
-use crate::parse::{Escape, Limits};
+use crate::flat::{Flat, flat_nodes};
+use crate::parse::Limits;
 
 /// Maximum accepted input length.
 ///
@@ -80,103 +78,50 @@ impl ParseLimits {
     }
 }
 
-/// A parsed Objective-C symbol.
-#[derive(Clone, Debug)]
-pub struct Ast<'a> {
-    pub(crate) item: Item<'a>,
+flat_nodes!();
+
+/// The nodes of one symbol: a root and at most three parts.
+pub(super) type Tree<'a> = Flat<'a, Kind, NodeData, 3>;
+
+/// What an Objective-C node is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Kind {
+    /// Apple, Mach-O or GNUstep runtime metadata, at the root; its
+    /// [`NodeData::Metadata`] tells which record. Children, each when the record
+    /// has one: the [`Self::Subject`], the [`Self::Category`] and the
+    /// [`Self::Member`].
+    Metadata,
+    /// `-[Class selector:]` or `+[Class selector:]`, at the root, told apart by
+    /// [`NodeData::Method`]. Children: the [`Self::Class`], the
+    /// [`Self::Category`] if there is one and the [`Self::Selector`].
+    Method,
+    /// `__block_descriptor_…` or `___block_descriptor_…`, at the root. The text
+    /// is the compiler's data after the prefix.
+    BlockDescriptor,
+
+    /// The class, protocol or index a metadata record belongs to.
+    Subject,
+    /// The class of a method.
+    Class,
+    /// The name of a category, or several separated by `|`.
+    Category,
+    /// The instance variable or other member a metadata record is about.
+    Member,
+    /// The selector of a method, with its colons.
+    Selector,
 }
 
-impl<'a> Ast<'a> {
-    /// The parsed symbol family.
-    #[must_use]
-    pub const fn item(&self) -> &Item<'a> {
-        &self.item
-    }
-
-    /// The metadata record, when the symbol is runtime metadata.
-    #[must_use]
-    pub const fn metadata(&self) -> Option<&Metadata<'a>> {
-        match &self.item {
-            Item::Metadata(metadata) => Some(metadata),
-            _ => None,
-        }
-    }
-
-    /// The method display form, when the input was one.
-    #[must_use]
-    pub const fn method(&self) -> Option<&Method<'a>> {
-        match &self.item {
-            Item::Method(method) => Some(method),
-            _ => None,
-        }
-    }
-
-    /// The block descriptor, when the symbol is one.
-    #[must_use]
-    pub const fn block_descriptor(&self) -> Option<&BlockDescriptor<'a>> {
-        match &self.item {
-            Item::BlockDescriptor(descriptor) => Some(descriptor),
-            _ => None,
-        }
-    }
-}
-
-/// The three name families this backend recognises.
-#[derive(Clone, Debug)]
-pub enum Item<'a> {
-    /// Apple, Mach-O or GNUstep runtime metadata.
-    Metadata(Metadata<'a>),
-    /// A `-[Class selector:]` / `+[Class selector:]` display form.
-    Method(Method<'a>),
-    /// A `__block_descriptor_…` / `___block_descriptor_…` symbol.
-    BlockDescriptor(BlockDescriptor<'a>),
-}
-
-/// One runtime metadata record.
-///
-/// `subject` is the class, protocol or index the record belongs to;
-/// `category` is set for category-owned records; `member` is set for records
-/// that name an ivar or other member. The fields are separate so the printer
-/// never has to split an identifier.
-#[derive(Clone, Debug)]
-pub struct Metadata<'a> {
-    pub(crate) kind: MetadataKind,
-    pub(crate) subject: Option<&'a [u8]>,
-    pub(crate) category: Option<&'a [u8]>,
-    pub(crate) member: Option<&'a [u8]>,
-}
-
-impl<'a> Metadata<'a> {
-    /// The metadata kind.
-    #[must_use]
-    pub const fn kind(&self) -> MetadataKind {
-        self.kind
-    }
-
-    /// The class, protocol or index the record belongs to.
-    ///
-    /// Names are symbol bytes: valid UTF-8 is returned verbatim, and bytes
-    /// that are not valid UTF-8 are escaped as `\xNN`.
-    #[must_use]
-    pub fn subject(&self) -> Option<Cow<'a, str>> {
-        self.subject.map(|name| text(name, Escape::Identifier))
-    }
-
-    /// The category name for category-owned records.
-    ///
-    /// See [`Metadata::subject`] for the byte-to-text rule.
-    #[must_use]
-    pub fn category(&self) -> Option<Cow<'a, str>> {
-        self.category.map(|name| text(name, Escape::Identifier))
-    }
-
-    /// The ivar or member name for member records.
-    ///
-    /// See [`Metadata::subject`] for the byte-to-text rule.
-    #[must_use]
-    pub fn member(&self) -> Option<Cow<'a, str>> {
-        self.member.map(|name| text(name, Escape::Identifier))
-    }
+/// What an Objective-C node carries besides text and children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NodeData {
+    /// Nothing.
+    None,
+    /// Which record a [`Kind::Metadata`] is.
+    Metadata(MetadataKind),
+    /// Which methods a [`Kind::Method`] is one of.
+    Method(MethodKind),
 }
 
 /// A runtime metadata kind.
@@ -311,47 +256,6 @@ impl MetadataKind {
     }
 }
 
-/// A method display form.
-#[derive(Clone, Debug)]
-pub struct Method<'a> {
-    pub(crate) kind: MethodKind,
-    pub(crate) class: &'a [u8],
-    pub(crate) category: Option<&'a [u8]>,
-    pub(crate) selector: &'a [u8],
-}
-
-impl<'a> Method<'a> {
-    /// Whether this is an instance (`-`) or class (`+`) method.
-    #[must_use]
-    pub const fn kind(&self) -> MethodKind {
-        self.kind
-    }
-
-    /// The class name.
-    ///
-    /// See [`Metadata::subject`] for the byte-to-text rule.
-    #[must_use]
-    pub fn class(&self) -> Cow<'a, str> {
-        text(self.class, Escape::Identifier)
-    }
-
-    /// The category name for a category method display form.
-    ///
-    /// See [`Metadata::subject`] for the byte-to-text rule.
-    #[must_use]
-    pub fn category(&self) -> Option<Cow<'a, str>> {
-        self.category.map(|name| text(name, Escape::Identifier))
-    }
-
-    /// The selector, with its colons preserved.
-    ///
-    /// See [`Metadata::subject`] for the byte-to-text rule.
-    #[must_use]
-    pub fn selector(&self) -> Cow<'a, str> {
-        text(self.selector, Escape::Identifier)
-    }
-}
-
 /// The receiver kind of a method display form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MethodKind {
@@ -369,22 +273,5 @@ impl MethodKind {
             Self::Instance => '-',
             Self::Class => '+',
         }
-    }
-}
-
-/// A block descriptor symbol.
-#[derive(Clone, Debug)]
-pub struct BlockDescriptor<'a> {
-    pub(crate) payload: &'a [u8],
-}
-
-impl<'a> BlockDescriptor<'a> {
-    /// The descriptor payload after the runtime prefix.
-    ///
-    /// The payload is compiler data, so it is printed as written; bytes that
-    /// are not valid UTF-8 are escaped as `\xNN`.
-    #[must_use]
-    pub fn payload(&self) -> Cow<'a, str> {
-        text(self.payload, Escape::Verbatim)
     }
 }

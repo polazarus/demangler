@@ -235,3 +235,38 @@ fn detection_is_precision_only() {
         assert!(!is_ada(symbol.as_bytes()), "{symbol} should not be Ada");
     }
 }
+
+#[test]
+fn the_tree_can_be_inspected() {
+    // The last has more identifiers than are stored inline.
+    for (symbol, data, names) in [
+        ("pkg", NodeData::None, &["pkg"][..]),
+        (
+            "pkg__prot__wait_B4s",
+            NodeData::Suffix(Suffix::EntryBarrier),
+            &["pkg", "prot", "wait"],
+        ),
+        (
+            "a__b__c__d__e_1__f___elabb",
+            NodeData::Suffix(Suffix::ElabBody),
+            &["a", "b", "c", "d", "e_1", "f"],
+        ),
+    ] {
+        let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+        let root = ast.root();
+        assert_eq!(
+            (root.kind(), root.data(), root.text()),
+            (Kind::Name, data, None)
+        );
+        assert!(
+            root.children()
+                .iter()
+                .all(|part| part.kind() == Kind::Identifier)
+        );
+        let found = root.children().iter().map(|part| part.text().unwrap());
+        assert!(
+            found.eq(names.iter().map(|name| name.as_bytes())),
+            "{symbol}"
+        );
+    }
+}

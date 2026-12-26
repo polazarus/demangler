@@ -8,12 +8,9 @@
 //! is a byte string, so the parser never requires the whole input to be UTF-8.
 //! Text is interpreted only when it is printed (see [`super::text`]).
 
-use alloc::vec::Vec;
-
 use super::Ast;
 use super::node::{
-    Abi, Constant, ConstantClass, DataName, Function, HARD_DEPTH, Local, Name, Package,
-    ParseLimits, Receiver, Special, Suffix, Symbol, TypeDescriptor, TypeKind,
+    Abi, ConstantClass, HARD_DEPTH, Kind, NodeData, ParseLimits, Stored, Tree, TypeKind,
 };
 use crate::parse::{Cursor, State, find, rfind};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
@@ -42,8 +39,18 @@ const MIDDLE_DOT_LEN: usize = MIDDLE_DOT.len();
 pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseError> {
     let mut state = State::new(limits.cursor());
     let mut cursor = Cursor::new(symbol, 0, &mut state)?;
-    let (name, abi, version) = parse_name(symbol, &mut cursor)?;
-    Ok(Ast { name, abi, version })
+    let tree = parse_name(symbol, &mut cursor)?;
+    Ok(Ast { tree })
+}
+
+/// A node with text.
+const fn part(kind: Kind, text: &[u8]) -> Stored<'_> {
+    Stored::new(kind, NodeData::None, Some(text))
+}
+
+/// A symbol without parts so far.
+const fn symbol_of<'a>(kind: Kind) -> Tree<'a> {
+    Tree::new(Stored::new(kind, NodeData::None, None))
 }
 
 /// Charge `units` of work against the shared budget without moving the cursor.
@@ -60,69 +67,54 @@ fn charge(cursor: &mut Cursor<'_, '_>, units: usize) -> Result<(), ParseError> {
     charged.map_err(|fail| ParseError::new(ParseError::from(fail).kind()))
 }
 
-/// A classified name with its stripped ABI marker and symbol version.
-type ParsedName<'a> = (Name<'a>, Option<Abi>, Option<&'a [u8]>);
-
-/// Classify a whole name, returning it with any stripped ABI marker and
-/// object-file symbol version.
-fn parse_name<'a>(
-    symbol: &'a [u8],
-    cursor: &mut Cursor<'_, '_>,
-) -> Result<ParsedName<'a>, ParseError> {
+/// Classify a whole name.
+fn parse_name<'a>(symbol: &'a [u8], cursor: &mut Cursor<'_, '_>) -> Result<Tree<'a>, ParseError> {
     if symbol.is_empty() {
         return Err(cursor.invalid_in(symbol, 0));
     }
 
     if let Some(rest) = symbol.strip_prefix(b"type:") {
-        return Ok((
-            Name::TypeDescriptor(parse_type_descriptor(rest)?),
-            None,
-            None,
-        ));
+        return parse_type_descriptor(rest).map(Tree::new);
     }
     if let Some(rest) = symbol.strip_prefix(b"go:") {
-        return Ok((Name::Special(parse_special(rest, cursor)?), None, None));
+        return parse_special(rest, cursor);
     }
     if let Some(rest) = symbol.strip_prefix(b"go.shape.") {
         if rest.is_empty() {
             return Err(cursor.invalid_in(rest, 0));
         }
-        return Ok((Name::Shape(rest), None, None));
+        return Ok(Tree::new(part(Kind::Shape, rest)));
     }
     if let Some(rest) = symbol.strip_prefix(b"$") {
-        return Ok((Name::Constant(parse_constant(rest)?), None, None));
+        return parse_constant(rest).map(Tree::new);
     }
 
     // The object-file version marker is appended by `go tool nm` after the
     // whole name, so strip it before splitting the package and local parts.
     let (symbol, version) = split_version(symbol);
+    let mut tree = symbol_of(Kind::Function);
 
     // `gclocals·<hash>` and friends are package-less compiler data symbols.
     // Recognize them before package splitting, so the printed `gclocals.<hash>`
     // form still parses as one symbol.
-    if let Some(data) = parse_data(symbol) {
-        return Ok((
-            Name::Symbol(Symbol {
-                package: None,
-                local: Local::Data(data),
-            }),
-            None,
-            version,
-        ));
+    if !parse_data(symbol, &mut tree) {
+        let (body, abi) = split_abi(symbol);
+        let (package, local) = split_package(body);
+        if local.is_empty() {
+            return Err(cursor.invalid_in(local, 0));
+        }
+        if !package.is_empty() {
+            tree.push(part(Kind::Package, package));
+        }
+        if let Some(abi) = abi {
+            tree.root.data = NodeData::Abi(abi);
+        }
+        parse_local(local, cursor, &mut tree)?;
     }
-
-    let (body, abi) = split_abi(symbol);
-    let (package, local) = split_package(body);
-    if local.is_empty() {
-        return Err(cursor.invalid_in(local, 0));
+    if let Some(version) = version {
+        tree.push(part(Kind::Version, version));
     }
-    let package = if package.is_empty() {
-        None
-    } else {
-        Some(Package::new(package))
-    };
-    let local = parse_local(local, cursor)?;
-    Ok((Name::Symbol(Symbol { package, local }), abi, version))
+    Ok(tree)
 }
 
 /// Split the object-file symbol version (`<N>`) appended to static symbols.
@@ -193,7 +185,7 @@ pub const fn is_import_path_byte(byte: u8) -> bool {
 }
 
 /// Parse a `type:` descriptor.
-fn parse_type_descriptor(rest: &[u8]) -> Result<TypeDescriptor<'_>, ParseError> {
+fn parse_type_descriptor(rest: &[u8]) -> Result<Stored<'_>, ParseError> {
     if rest.is_empty() {
         return Err(ParseError::invalid_at(b"type:".len()));
     }
@@ -223,14 +215,15 @@ fn parse_type_descriptor(rest: &[u8]) -> Result<TypeDescriptor<'_>, ParseError> 
         } else {
             (TypeKind::Plain, rest)
         };
-    Ok(TypeDescriptor { kind, payload })
+    Ok(Stored::new(
+        Kind::TypeDescriptor,
+        NodeData::Type(kind),
+        Some(payload),
+    ))
 }
 
 /// Parse a `go:` special symbol.
-fn parse_special<'a>(
-    rest: &'a [u8],
-    cursor: &mut Cursor<'_, '_>,
-) -> Result<Special<'a>, ParseError> {
+fn parse_special<'a>(rest: &'a [u8], cursor: &mut Cursor<'_, '_>) -> Result<Tree<'a>, ParseError> {
     let (kind, payload) = find(rest, b".").map_or((rest, &[][..]), |index| {
         (&rest[..index], &rest[index + 1..])
     });
@@ -239,15 +232,23 @@ fn parse_special<'a>(
     }
     if kind == b"itab" {
         let (concrete, iface) = split_itab(payload, cursor)?;
-        return Ok(Special::Itab { concrete, iface });
+        let mut tree = symbol_of(Kind::InterfaceTable);
+        tree.push(part(Kind::Type, concrete));
+        tree.push(part(Kind::Type, iface));
+        return Ok(tree);
     }
     if kind == b"string" {
         if payload.is_empty() {
             return Err(cursor.invalid_in(rest, rest.len()));
         }
-        return Ok(Special::String { payload });
+        return Ok(Tree::new(part(Kind::String, payload)));
     }
-    Ok(Special::Other { kind, payload })
+    let mut tree = symbol_of(Kind::Special);
+    tree.push(part(Kind::Name, kind));
+    if !payload.is_empty() {
+        tree.push(part(Kind::Payload, payload));
+    }
+    Ok(tree)
 }
 
 /// Split `go:itab`'s payload at its first depth-zero comma.
@@ -276,7 +277,7 @@ fn split_itab<'a>(
 }
 
 /// Parse a `$` compiler constant.
-fn parse_constant(rest: &[u8]) -> Result<Constant<'_>, ParseError> {
+fn parse_constant(rest: &[u8]) -> Result<Stored<'_>, ParseError> {
     let (class, value) =
         if let Some(value) = rest.strip_prefix(ConstantClass::F32.prefix().as_bytes()) {
             (ConstantClass::F32, value)
@@ -298,41 +299,48 @@ fn parse_constant(rest: &[u8]) -> Result<Constant<'_>, ParseError> {
     {
         return Err(ParseError::invalid_at(b"$".len()));
     }
-    Ok(Constant { class, value })
+    Ok(Stored::new(
+        Kind::Constant,
+        NodeData::Constant(class),
+        Some(value),
+    ))
 }
 
-/// Parse the local part of a symbol.
-fn parse_local<'a>(local: &'a [u8], cursor: &mut Cursor<'_, '_>) -> Result<Local<'a>, ParseError> {
+/// Parse the local part of the symbol `tree`.
+fn parse_local<'a>(
+    local: &'a [u8],
+    cursor: &mut Cursor<'_, '_>,
+    tree: &mut Tree<'a>,
+) -> Result<(), ParseError> {
     // `pkg..inittask` splits at the first `.`, leaving `.inittask` as the
     // local part; the doubled dot is part of the compiler's naming.
     if let Some(rest) = local.strip_prefix(b".") {
         if rest == b"inittask" {
-            return Ok(Local::InitTask);
+            tree.root.kind = Kind::InitTask;
+            return Ok(());
         }
         if let Some(ty) = rest.strip_prefix(b"dict.")
             && !ty.is_empty()
         {
-            return Ok(Local::Dictionary { ty });
+            tree.root.kind = Kind::Dictionary;
+            tree.push(part(Kind::Type, ty));
+            return Ok(());
         }
-        if let Some(index) = rest.strip_prefix(b"interfaceSwitch.")
-            && is_index(index)
-        {
-            return Ok(Local::InterfaceSwitch { index });
-        }
-        if let Some(index) = rest.strip_prefix(b"typeAssert.")
-            && is_index(index)
-        {
-            return Ok(Local::TypeAssert { index });
-        }
-        if let Some(index) = rest.strip_prefix(b"gobytes.")
-            && is_index(index)
-        {
-            return Ok(Local::GoBytes { index });
-        }
-        if let Some(index) = rest.strip_prefix(b"stmp_")
-            && is_index(index)
-        {
-            return Ok(Local::StaticTemp { index });
+        for kind in [
+            Kind::InterfaceSwitch,
+            Kind::TypeAssert,
+            Kind::GoBytes,
+            Kind::StaticTemp,
+        ] {
+            // The table spells the prefix as printed, after the package's dot.
+            let prefix = kind.local_prefix().as_bytes();
+            if let Some(index) = local.strip_prefix(prefix)
+                && is_index(index)
+            {
+                tree.root.kind = kind;
+                tree.push(part(Kind::Index, index));
+                return Ok(());
+            }
         }
         return Err(cursor.invalid_in(rest, 0));
     }
@@ -345,14 +353,15 @@ fn parse_local<'a>(local: &'a [u8], cursor: &mut Cursor<'_, '_>) -> Result<Local
         {
             return Err(cursor.invalid_in(rest, 0));
         }
-        return Ok(Local::GlobalClosure { suffix: rest });
+        tree.root.kind = Kind::GlobalClosure;
+        tree.push(part(Kind::Name, rest));
+        return Ok(());
     }
 
-    if let Some(data) = parse_data(local) {
-        return Ok(Local::Data(data));
+    if parse_data(local, tree) {
+        return Ok(());
     }
-
-    Ok(Local::Function(parse_function(local, cursor)?))
+    parse_function(local, cursor, tree)
 }
 
 /// True for a non-empty run of ASCII digits.
@@ -360,8 +369,19 @@ fn is_index(index: &[u8]) -> bool {
     !index.is_empty() && index.iter().all(u8::is_ascii_digit)
 }
 
-/// Parse a compiler data symbol, if the local part has that shape.
-fn parse_data(local: &[u8]) -> Option<DataName<'_>> {
+/// Parse a compiler data symbol into `tree`, if the local part has that shape.
+fn parse_data<'a>(local: &'a [u8], tree: &mut Tree<'a>) -> bool {
+    let Some((name, payload)) = split_data(local) else {
+        return false;
+    };
+    tree.root.kind = Kind::Data;
+    tree.push(part(Kind::Name, name));
+    tree.push(part(Kind::Payload, payload));
+    true
+}
+
+/// Split a compiler data symbol into its identifier and opaque payload.
+fn split_data(local: &[u8]) -> Option<(&[u8], &[u8])> {
     let end = ident_end(local, 0)?;
     let name = local.get(..end)?;
     if !DATA_PREFIXES.contains(&name) {
@@ -374,34 +394,34 @@ fn parse_data(local: &[u8]) -> Option<DataName<'_>> {
     }) {
         return None;
     }
-    Some(DataName { name, payload })
+    Some((name, payload))
 }
 
 /// Parse a function, method, closure or wrapper.
 fn parse_function<'a>(
     local: &'a [u8],
     cursor: &mut Cursor<'_, '_>,
-) -> Result<Function<'a>, ParseError> {
+    tree: &mut Tree<'a>,
+) -> Result<(), ParseError> {
     let mut pos = 0;
-    let receiver = if local.starts_with(b"(") {
+    let method = local.starts_with(b"(");
+    if method {
         let end = scan_balanced(local, 0, cursor)?;
         let inner = local
             .get(1..end - 1)
             .ok_or_else(|| cursor.invalid_in(local, 1))?;
         let (pointer, ty) = inner
             .strip_prefix(b"*")
-            .map_or((false, inner), |ty| (true, ty));
+            .map_or((NodeData::None, inner), |ty| (NodeData::Pointer, ty));
         if ty.is_empty() {
             return Err(cursor.invalid_in(local, 1));
         }
         let separator = dot_len(local, end).ok_or_else(|| cursor.invalid_in(local, end))?;
         pos = end + separator;
-        Some(Receiver { pointer, ty })
-    } else {
-        None
-    };
+        tree.push(Stored::new(Kind::Receiver, pointer, Some(ty)));
+    }
 
-    let name_end = if receiver.is_some() {
+    let name_end = if method {
         qualified_name_end(local, pos).or_else(|| ident_end(local, pos))
     } else {
         ident_end(local, pos)
@@ -415,19 +435,15 @@ fn parse_function<'a>(
         .get(pos..end)
         .ok_or_else(|| cursor.invalid_in(local, pos))?;
 
-    let mut suffixes = Vec::new();
+    tree.push(part(Kind::Name, name));
+
     let mut next = end;
     while next < local.len() {
         let (suffix, after) = parse_suffix(local, next, cursor)?;
-        suffixes.push(suffix);
+        tree.push(suffix);
         next = after;
     }
-
-    Ok(Function {
-        receiver,
-        name,
-        suffixes,
-    })
+    Ok(())
 }
 
 /// Parse one suffix component starting at `pos`.
@@ -435,7 +451,7 @@ fn parse_suffix<'a>(
     local: &'a [u8],
     pos: usize,
     cursor: &mut Cursor<'_, '_>,
-) -> Result<(Suffix<'a>, usize), ParseError> {
+) -> Result<(Stored<'a>, usize), ParseError> {
     charge(cursor, 1)?;
 
     if local.get(pos) == Some(&b'-') {
@@ -443,7 +459,10 @@ fn parse_suffix<'a>(
             .get(pos + 1..)
             .ok_or_else(|| cursor.invalid_in(local, pos + 1))?;
         if rest.starts_with(b"fm") {
-            return Ok((Suffix::MethodValue, pos + 1 + b"fm".len()));
+            return Ok((
+                Stored::new(Kind::MethodValue, NodeData::None, None),
+                pos + 1 + b"fm".len(),
+            ));
         }
         if rest.starts_with(b"range") {
             let start = pos + 1 + b"range".len();
@@ -451,7 +470,7 @@ fn parse_suffix<'a>(
             if end == start {
                 return Err(cursor.invalid_in(local, start));
             }
-            return Ok((Suffix::Range(local.get(start..end).unwrap_or(&[])), end));
+            return Ok((part(Kind::Range, local.get(start..end).unwrap_or(&[])), end));
         }
         return Err(cursor.invalid_in(local, pos + 1));
     }
@@ -462,13 +481,16 @@ fn parse_suffix<'a>(
     // `·f` is the function-value marker; the middle dot distinguishes it from
     // an inlined function named `f`.
     if separator == MIDDLE_DOT_LEN && local.get(after..) == Some(b"f") {
-        return Ok((Suffix::FuncValue, local.len()));
+        return Ok((
+            Stored::new(Kind::FuncValue, NodeData::None, None),
+            local.len(),
+        ));
     }
 
     for (prefix, kind) in [
-        (b"func".as_slice(), SuffixKind::Closure),
-        (b"gowrap".as_slice(), SuffixKind::GoWrap),
-        (b"deferwrap".as_slice(), SuffixKind::DeferWrap),
+        (b"func".as_slice(), Kind::Closure),
+        (b"gowrap".as_slice(), Kind::GoWrap),
+        (b"deferwrap".as_slice(), Kind::DeferWrap),
     ] {
         if local
             .get(after..)
@@ -478,12 +500,7 @@ fn parse_suffix<'a>(
             let end = digit_end(local, start);
             if end > start {
                 let digits = local.get(start..end).unwrap_or(&[]);
-                let suffix = match kind {
-                    SuffixKind::Closure => Suffix::Closure(digits),
-                    SuffixKind::GoWrap => Suffix::GoWrap(digits),
-                    SuffixKind::DeferWrap => Suffix::DeferWrap(digits),
-                };
-                return Ok((suffix, end));
+                return Ok((part(kind, digits), end));
             }
         }
     }
@@ -493,7 +510,7 @@ fn parse_suffix<'a>(
     if let Some(index) = component.strip_prefix(b"jump")
         && is_index(index)
     {
-        return Ok((Suffix::JumpTable(index), run_end));
+        return Ok((part(Kind::JumpTable, index), run_end));
     }
     for prefix in INTERNAL_SUFFIXES {
         if let Some(tail) = component.strip_prefix(prefix)
@@ -501,14 +518,14 @@ fn parse_suffix<'a>(
                 .iter()
                 .all(|byte| byte.is_ascii_digit() || matches!(byte, b'<' | b'>'))
         {
-            return Ok((Suffix::Internal(component), run_end));
+            return Ok((part(Kind::Internal, component), run_end));
         }
     }
 
     let digits_end = digit_end(local, after);
     if digits_end > after {
         return Ok((
-            Suffix::Nested(local.get(after..digits_end).unwrap_or(&[])),
+            part(Kind::Nested, local.get(after..digits_end).unwrap_or(&[])),
             digits_end,
         ));
     }
@@ -527,15 +544,8 @@ fn parse_suffix<'a>(
     if local.get(end) == Some(&b'[') {
         end = scan_balanced(local, end, cursor)?;
     }
-    Ok((Suffix::Inlined(local.get(after..end).unwrap_or(&[])), end))
-}
-
-/// The three `func`/`gowrap`/`deferwrap` closure suffixes.
-#[derive(Clone, Copy)]
-enum SuffixKind {
-    Closure,
-    GoWrap,
-    DeferWrap,
+    let name = local.get(after..end).unwrap_or(&[]);
+    Ok((part(Kind::Inlined, name), end))
 }
 
 /// The byte length of a `.` or `·` separator at `pos`.

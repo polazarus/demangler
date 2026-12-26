@@ -88,3 +88,111 @@ fn a_d_tree_is_inspectable() {
     assert_eq!(function.child(0).unwrap().text(), Some(&b"bar"[..]));
     assert_eq!(function.child(1).unwrap().kind(), d::Kind::Parameter);
 }
+
+/// A symbol of each language and a text of its tree.
+#[cfg(any(
+    feature = "cpp-itanium",
+    feature = "rust",
+    feature = "swift",
+    feature = "go",
+    feature = "objc",
+    feature = "kotlin-native",
+    feature = "d",
+    feature = "jni",
+    feature = "ada",
+    feature = "fortran",
+    feature = "delphi",
+    feature = "ocaml"
+))]
+const TREES: &[(Scheme, &str, &str)] = &[
+    #[cfg(feature = "cpp-itanium")]
+    (Scheme::CppItanium, "_ZN3foo3barEv", "bar"),
+    #[cfg(feature = "rust")]
+    (Scheme::RustV0, "_RNvCs1234_4main3bar", "bar"),
+    #[cfg(feature = "swift")]
+    (Scheme::SwiftStable, "$s4main3baryySiF", "bar"),
+    #[cfg(feature = "go")]
+    (Scheme::Go, "main.(*T).bar.func1", "bar"),
+    #[cfg(feature = "objc")]
+    (Scheme::ObjC, "-[Foo bar]", "bar"),
+    #[cfg(feature = "kotlin-native")]
+    (Scheme::KotlinNative, "kfun:foo#bar(kotlin.Int){}", "bar"),
+    #[cfg(feature = "d")]
+    (Scheme::D, "_D3foo3barFiZv", "bar"),
+    #[cfg(feature = "jni")]
+    (Scheme::Jni, "Java_foo_T_bar", "bar"),
+    #[cfg(feature = "ada")]
+    (Scheme::Ada, "foo__bar", "bar"),
+    #[cfg(feature = "fortran")]
+    (Scheme::Fortran, "__foo_MOD_bar", "bar"),
+    #[cfg(feature = "delphi")]
+    (Scheme::Delphi, "FOO_$$_BAR$LONGINT", "BAR"),
+    #[cfg(feature = "ocaml")]
+    (Scheme::OCaml, "camlFoo.bar_11", "bar"),
+];
+
+/// One function reads the tree of every language.
+#[cfg(any(
+    feature = "cpp-itanium",
+    feature = "rust",
+    feature = "swift",
+    feature = "go",
+    feature = "objc",
+    feature = "kotlin-native",
+    feature = "d",
+    feature = "jni",
+    feature = "ada",
+    feature = "fortran",
+    feature = "delphi",
+    feature = "ocaml"
+))]
+#[test]
+fn every_tree_is_walked_by_one_function() {
+    use demangler::{AstRef, Node};
+
+    fn texts<'t>(node: impl Node<'t>, found: &mut Vec<&'t [u8]>) {
+        found.extend(node.text_bytes());
+        assert_eq!(node.children().len(), node.children().count());
+        assert_eq!(node.children().next_back(), node.children().last());
+        assert_eq!(node.kind(), node.kind());
+        assert!(format!("{node:?}").contains(&format!("{:?}", node.kind())));
+        for child in node.children() {
+            texts(child, found);
+        }
+    }
+
+    for &(scheme, symbol, expected) in TREES {
+        let demangled = Demangler::new()
+            .demangle_with_scheme(scheme, symbol)
+            .unwrap();
+        let mut found = Vec::new();
+        match demangled.ast().expect("a tree") {
+            #[cfg(feature = "cpp-itanium")]
+            AstRef::Cpp(ast) => texts(ast.root(), &mut found),
+            #[cfg(feature = "rust")]
+            AstRef::Rust(ast) => texts(ast.root(), &mut found),
+            #[cfg(feature = "swift")]
+            AstRef::Swift(ast) => texts(ast.root(), &mut found),
+            #[cfg(feature = "go")]
+            AstRef::Go(ast) => texts(ast.root(), &mut found),
+            #[cfg(feature = "objc")]
+            AstRef::ObjC(ast) => texts(ast.root(), &mut found),
+            #[cfg(feature = "kotlin-native")]
+            AstRef::KotlinNative(ast) => texts(ast.root(), &mut found),
+            #[cfg(feature = "d")]
+            AstRef::D(ast) => texts(ast.root(), &mut found),
+            #[cfg(feature = "jni")]
+            AstRef::Jni(ast) => texts(ast.root(), &mut found),
+            #[cfg(feature = "ada")]
+            AstRef::Ada(ast) => texts(ast.root(), &mut found),
+            #[cfg(feature = "fortran")]
+            AstRef::Fortran(ast) => texts(ast.root(), &mut found),
+            #[cfg(feature = "delphi")]
+            AstRef::Delphi(ast) => texts(ast.root(), &mut found),
+            #[cfg(feature = "ocaml")]
+            AstRef::OCaml(ast) => texts(ast.root(), &mut found),
+            other => panic!("{other:?}"),
+        }
+        assert!(found.contains(&expected.as_bytes()), "{symbol}: {found:?}");
+    }
+}

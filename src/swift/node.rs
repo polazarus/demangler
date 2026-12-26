@@ -20,7 +20,7 @@ pub struct NodeRef<'t> {
 }
 
 /// Node kinds produced by the parser and consumed by the printer.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]
 #[non_exhaustive]
 pub enum Kind {

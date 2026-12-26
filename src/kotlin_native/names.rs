@@ -1,7 +1,7 @@
 //! The names of a Kotlin/Native symbol, for [`SymbolInfo`](crate::SymbolInfo).
 
 use super::Ast;
-use super::node::{Function, Symbol, Type};
+use super::node::{Kind, NodeRef};
 use crate::SymbolKind;
 use crate::symbol::flat::Names;
 
@@ -11,34 +11,32 @@ const INIT_GLOBAL: &[u8] = b"$init_global";
 
 /// The kind of a parsed symbol, and its names.
 pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
-    let (kind, path): (_, &'d [u8]) = match ast.symbol() {
-        Symbol::Function(function) => return describe_function(function),
-        Symbol::Type(Type::Class {
-            name, arguments, ..
-        }) => {
-            let names = Names {
-                args: !arguments.is_empty(),
-                ..path_names(b"", name)
-            };
+    let root = ast.root();
+    let kind = match root.kind() {
+        Kind::Function => {
+            let text = |index| root.child(index).and_then(NodeRef::text);
+            return describe_function(text(0).unwrap_or_default(), text(1).unwrap_or_default());
+        }
+        Kind::TypeSymbol => {
+            // Only a class has a name.
+            let class = root.child(0).filter(|ty| ty.kind() == Kind::ClassType);
+            let names = class.map_or_else(Names::default, |class| Names {
+                args: !class.is_leaf(),
+                ..path_names(b"", class.text().unwrap_or_default())
+            });
             return (SymbolKind::Type, names);
         }
-        Symbol::Type(_) => return (SymbolKind::Type, Names::default()),
-        Symbol::Class(path) => (SymbolKind::TypeInfo, path),
-        Symbol::TypeAlias(path) => (SymbolKind::Type, path),
-        Symbol::Property(path) | Symbol::Field(path) | Symbol::Variable(path) => {
-            (SymbolKind::Variable, path)
-        }
-        Symbol::Object(path) | Symbol::Package(path) | Symbol::Namespace(path) => {
-            (SymbolKind::Unspecified, path)
-        }
+        Kind::Class => SymbolKind::TypeInfo,
+        Kind::TypeAlias => SymbolKind::Type,
+        Kind::Property | Kind::Field | Kind::Variable => SymbolKind::Variable,
+        _ => SymbolKind::Unspecified,
     };
-    (kind, path_names(b"", path))
+    (kind, path_names(b"", root.text().unwrap_or_default()))
 }
 
-/// The kind and names of a `kfun:` symbol.
-fn describe_function<'d>(function: &'d Function<'_>) -> (SymbolKind, Names<'d>) {
-    let path: &'d [u8] = function.path;
-    if function.name.starts_with(INIT_GLOBAL) {
+/// The kind and names of the `kfun:` symbol `name` in `path`.
+fn describe_function<'d>(path: &'d [u8], name: &'d [u8]) -> (SymbolKind, Names<'d>) {
+    if name.starts_with(INIT_GLOBAL) {
         return (SymbolKind::CompilerGenerated, path_names(b"", path));
     }
     // With a file name, `$init_global$_Strings.kt` splits at its dot.
@@ -49,11 +47,10 @@ fn describe_function<'d>(function: &'d Function<'_>) -> (SymbolKind, Names<'d>) 
         return (SymbolKind::CompilerGenerated, path_names(b"", &path[..at]));
     }
     // A bridge forwards to the function whose name follows the marker.
-    let bridged = function
-        .name
+    let bridged = name
         .strip_prefix(b"$<bridge-")
         .and_then(|rest| Some(&rest[rest.iter().position(|byte| *byte == b'>')? + 1..]));
-    let name = bridged.unwrap_or(function.name);
+    let name = bridged.unwrap_or(name);
     let (kind, name) = match property(name) {
         Some(property) => (SymbolKind::Accessor, property),
         None if matches!(name, b"<init>" | b"<constructor>") => (SymbolKind::Constructor, name),

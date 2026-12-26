@@ -195,6 +195,7 @@ mod budget;
     feature = "cpp-gnu-v2",
     feature = "rust",
     feature = "swift",
+    feature = "kotlin-native",
     feature = "d"
 ))]
 mod arena;
@@ -209,8 +210,33 @@ pub mod cpp;
 mod demangler;
 
 mod detection;
-#[cfg(feature = "ocaml")]
+#[cfg(any(
+    feature = "go",
+    feature = "objc",
+    feature = "jni",
+    feature = "ada",
+    feature = "fortran",
+    feature = "delphi",
+    feature = "ocaml"
+))]
 mod flat;
+#[cfg(any(
+    feature = "cpp-itanium",
+    feature = "cpp-msvc",
+    feature = "cpp-gnu-v2",
+    feature = "rust",
+    feature = "swift",
+    feature = "d",
+    feature = "go",
+    feature = "objc",
+    feature = "kotlin-native",
+    feature = "jni",
+    feature = "ada",
+    feature = "fortran",
+    feature = "delphi",
+    feature = "ocaml"
+))]
+mod node;
 mod parse;
 
 mod pools;
@@ -307,6 +333,23 @@ pub use error::{BudgetKind, Error, ParseError, ParseErrorKind};
     feature = "objc",
     feature = "kotlin-native",
     feature = "d",
+    feature = "jni",
+    feature = "ada",
+    feature = "fortran",
+    feature = "delphi",
+    feature = "ocaml"
+))]
+pub use node::Node;
+#[cfg(any(
+    feature = "cpp-itanium",
+    feature = "cpp-msvc",
+    feature = "cpp-gnu-v2",
+    feature = "rust",
+    feature = "swift",
+    feature = "d",
+    feature = "go",
+    feature = "objc",
+    feature = "kotlin-native",
     feature = "jni",
     feature = "ada",
     feature = "fortran",

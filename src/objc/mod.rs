@@ -113,30 +113,40 @@ pub(crate) mod names;
 mod node;
 mod parser;
 mod printer;
-mod text;
 
 use core::fmt;
 
 use crate::budget::{EffectiveBudget, Limit};
-use node::ParseLimits;
-
-pub use node::{Ast, BlockDescriptor, Item, Metadata, MetadataKind, Method, MethodKind};
+pub use node::{ChildIter, Children, Kind, MetadataKind, MethodKind, NodeData, NodeRef};
 pub(crate) use node::{MAX_DEPTH, MAX_INPUT_LEN, MAX_WORK};
+use node::{ParseLimits, Tree};
+
+/// A parsed Objective-C symbol.
+#[derive(Clone, Debug)]
+pub struct Ast<'a> {
+    tree: Tree<'a>,
+}
 
 impl fmt::Display for Ast<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        printer::print(&self.item, f)
+        self.print(f)
     }
 }
 
 impl Ast<'_> {
     /// Render the parsed symbol into `out`.
     pub(crate) fn print<W: fmt::Write + ?Sized>(&self, out: &mut W) -> fmt::Result {
-        printer::print(&self.item, out)
+        printer::print(self.root(), out)
     }
 }
 
 impl Ast<'_> {
+    /// The root node.
+    #[must_use]
+    pub fn root(&self) -> NodeRef<'_> {
+        NodeRef::root(&self.tree.root, self.tree.parts())
+    }
+
     /// The scheme this tree was parsed from: always [`crate::Scheme::ObjC`].
     #[must_use]
     pub const fn scheme(&self) -> crate::Scheme {

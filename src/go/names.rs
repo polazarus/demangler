@@ -6,7 +6,7 @@
 use core::fmt;
 
 use super::Ast;
-use super::node::{Abi, Function, Local, Name as Symbol, Special, Suffix, TypeKind};
+use super::node::{Abi, Kind, NodeData, Stored, TypeKind};
 use super::text::decoded;
 use crate::SymbolKind;
 use crate::symbol::flat::{Escapes, Name};
@@ -27,7 +27,7 @@ pub struct Names<'d> {
     /// The receiver of an inlined method whose name was just given.
     pending: &'d [u8],
     /// The components left, outermost first.
-    suffixes: &'d [Suffix<'d>],
+    suffixes: &'d [Stored<'d>],
     /// The function or type.
     name: &'d [u8],
     receiver: &'d [u8],
@@ -42,14 +42,15 @@ impl<'d> Names<'d> {
         }
         while let Some((last, rest)) = self.suffixes.split_last() {
             self.suffixes = rest;
-            return Some(match *last {
-                Suffix::Closure(index) => Name::numbered("func", index),
-                Suffix::GoWrap(index) => Name::numbered("gowrap", index),
-                Suffix::DeferWrap(index) => Name::numbered("deferwrap", index),
-                Suffix::Range(index) => Name::numbered("range", index),
-                Suffix::Nested(index) if is_literal(rest) => Name::new(index, false, None),
-                Suffix::Inlined(name) => {
-                    let (receiver, method) = method(name);
+            let text = last.text.unwrap_or_default();
+            return Some(match last.kind {
+                Kind::Closure => Name::numbered("func", text),
+                Kind::GoWrap => Name::numbered("gowrap", text),
+                Kind::DeferWrap => Name::numbered("deferwrap", text),
+                Kind::Range => Name::numbered("range", text),
+                Kind::Nested if is_literal(rest) => Name::new(text, false, None),
+                Kind::Inlined => {
+                    let (receiver, method) = method(text);
                     self.pending = receiver;
                     named(method)
                 }
@@ -69,17 +70,13 @@ impl<'d> Names<'d> {
 
 /// True when the last component is a function literal, so that a number after
 /// it is a literal inside. After a name it only numbers it: `init.0`.
-const fn is_literal(suffixes: &[Suffix<'_>]) -> bool {
-    matches!(
-        suffixes.last(),
-        Some(
-            Suffix::Closure(_)
-                | Suffix::GoWrap(_)
-                | Suffix::DeferWrap(_)
-                | Suffix::Range(_)
-                | Suffix::Nested(_)
+fn is_literal(suffixes: &[Stored<'_>]) -> bool {
+    suffixes.last().is_some_and(|last| {
+        matches!(
+            last.kind,
+            Kind::Closure | Kind::GoWrap | Kind::DeferWrap | Kind::Range | Kind::Nested
         )
-    )
+    })
 }
 
 /// A name without its type arguments.
@@ -134,11 +131,52 @@ fn type_names(ty: &[u8]) -> Names<'_> {
 
 /// The kind of a parsed symbol, and its names.
 pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
-    let symbol = match ast.name() {
-        Symbol::Symbol(symbol) => symbol,
-        Symbol::TypeDescriptor(descriptor) => {
-            let payload: &'d [u8] = descriptor.payload;
-            return match descriptor.kind() {
+    let root = &ast.tree.root;
+    let mut parts: &'d [Stored<'d>] = ast.tree.parts();
+    // Take the first part if it is of `kind`.
+    let mut take = |kind| -> &'d [u8] {
+        match parts.split_first() {
+            Some((first, rest)) if first.kind == kind => {
+                parts = rest;
+                first.text.unwrap_or_default()
+            }
+            _ => b"",
+        }
+    };
+    match (root.kind, root.data) {
+        (Kind::Function, data) => {
+            let names = Names {
+                package: take(Kind::Package),
+                receiver: take(Kind::Receiver),
+                name: take(Kind::Name),
+                ..Names::default()
+            };
+            let suffixes = match parts.split_last() {
+                Some((last, rest)) if last.kind == Kind::Version => rest,
+                _ => parts,
+            };
+            let names = Names { suffixes, ..names };
+            (function_kind(&names, data), names)
+        }
+        (Kind::GlobalClosure, _) => (
+            SymbolKind::Closure,
+            Names {
+                package: take(Kind::Package),
+                name: take(Kind::Name),
+                ..Names::default()
+            },
+        ),
+        (Kind::Dictionary, _) => (
+            SymbolKind::CompilerGenerated,
+            Names {
+                package: take(Kind::Package),
+                name: take(Kind::Type),
+                ..Names::default()
+            },
+        ),
+        (Kind::TypeDescriptor, NodeData::Type(kind)) => {
+            let payload: &'d [u8] = root.text.unwrap_or_default();
+            match kind {
                 TypeKind::Plain | TypeKind::Pointer | TypeKind::NoAlg => {
                     (SymbolKind::TypeInfo, type_names(payload))
                 }
@@ -153,77 +191,49 @@ pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
                 TypeKind::NameData | TypeKind::ImportPath => {
                     (SymbolKind::CompilerGenerated, Names::default())
                 }
-            };
+            }
         }
-        Symbol::Special(Special::Itab { concrete, .. }) => {
-            let ty: &'d [u8] = concrete.strip_prefix(b"*").unwrap_or(concrete);
-            return (SymbolKind::VTable, type_names(ty));
+        (Kind::InterfaceTable, _) => {
+            let concrete = take(Kind::Type);
+            let ty = concrete.strip_prefix(b"*").unwrap_or(concrete);
+            (SymbolKind::VTable, type_names(ty))
         }
-        Symbol::Special(Special::String { .. }) => {
-            return (SymbolKind::StringLiteral, Names::default());
-        }
-        Symbol::Special(Special::Other { .. }) | Symbol::Constant(_) => {
-            return (SymbolKind::CompilerGenerated, Names::default());
-        }
+        (Kind::String, _) => (SymbolKind::StringLiteral, Names::default()),
         // A shape type, or a method of one: the tree keeps the whole text.
-        Symbol::Shape(_) => return (SymbolKind::Unspecified, Names::default()),
-    };
-    let package: &'d [u8] = symbol.package().map_or(b"", |package| package.bytes());
-    let package = Names {
-        package,
-        ..Names::default()
-    };
-    match symbol.local() {
-        Local::Function(function) => {
-            let names = Names {
-                suffixes: &function.suffixes,
-                name: function.name,
-                receiver: function.receiver().map_or(b"", |receiver| receiver.ty),
-                ..package
-            };
-            (function_kind(function, ast.abi()), names)
-        }
-        Local::GlobalClosure { suffix } => (
-            SymbolKind::Closure,
-            Names {
-                name: suffix,
-                ..package
-            },
-        ),
-        Local::Dictionary { ty } => (
+        (Kind::Shape, _) => (SymbolKind::Unspecified, Names::default()),
+        // Numbered data has no name but its package's.
+        _ => (
             SymbolKind::CompilerGenerated,
             Names {
-                name: ty,
-                ..package
+                package: take(Kind::Package),
+                ..Names::default()
             },
         ),
-        // Numbered data has no name but its package's.
-        _ => (SymbolKind::CompilerGenerated, package),
     }
 }
 
 /// What the last component makes of a function.
-fn function_kind(function: &Function<'_>, abi: Option<Abi>) -> SymbolKind {
-    if abi == Some(Abi::Wrap) {
+fn function_kind(function: &Names<'_>, data: NodeData) -> SymbolKind {
+    if data == NodeData::Abi(Abi::Wrap) {
         return SymbolKind::Thunk;
     }
-    match function.suffixes().split_last() {
+    let Some((last, rest)) = function.suffixes.split_last() else {
         // `pkg.name` may be a variable; a method, an instance or a symbol with
         // an ABI is a function.
-        None if function.receiver().is_none()
-            && abi.is_none()
-            && !without_arguments(function.name).1 =>
-        {
+        let variable = function.receiver.is_empty()
+            && data == NodeData::None
+            && !without_arguments(function.name).1;
+        return if variable {
             SymbolKind::Unspecified
-        }
-        None | Some((Suffix::Inlined(_), _)) => SymbolKind::Function,
-        Some((Suffix::Nested(_), rest)) if !is_literal(rest) => SymbolKind::Function,
-        Some((Suffix::Closure(_) | Suffix::Range(_) | Suffix::Nested(_), _)) => SymbolKind::Closure,
-        Some((Suffix::GoWrap(_) | Suffix::DeferWrap(_) | Suffix::MethodValue, _)) => {
-            SymbolKind::Thunk
-        }
-        Some((Suffix::FuncValue | Suffix::JumpTable(_) | Suffix::Internal(_), _)) => {
-            SymbolKind::CompilerGenerated
-        }
+        } else {
+            SymbolKind::Function
+        };
+    };
+    match last.kind {
+        Kind::Inlined => SymbolKind::Function,
+        Kind::Nested if !is_literal(rest) => SymbolKind::Function,
+        Kind::Closure | Kind::Range | Kind::Nested => SymbolKind::Closure,
+        Kind::GoWrap | Kind::DeferWrap | Kind::MethodValue => SymbolKind::Thunk,
+        _ => SymbolKind::CompilerGenerated,
     }
 }

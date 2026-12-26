@@ -6,17 +6,13 @@
 //! not an ASCII alphanumeric (`_1` for `_`, `_2` for `;`, `_3` for `[` and
 //! `_0xxxx` for a UTF-16 code unit) and writes `/` and `.` as a bare `_`.
 //!
-//! The model therefore stores the decoded class path, the decoded method name
-//! and, for the long form, the parsed descriptor. Decoding happens once, while
-//! parsing, so printing is total and cannot disagree with validation.
-//!
-//! Text borrows the input when the name has no escapes and is owned otherwise.
-
-use alloc::borrow::Cow;
-use alloc::vec::Vec;
-use core::fmt;
+//! The model therefore stores the class, the method name and, for the long form,
+//! the type of each argument. They are parts of the symbol, which the parser has
+//! checked: it and the printer decode them with the same function, [`token`], so
+//! printing is total.
 
 use crate::budget::{EffectiveBudget, clamp};
+use crate::flat::{Long, flat_nodes};
 use crate::parse::Limits;
 
 /// Maximum accepted input length.
@@ -29,7 +25,7 @@ pub const MAX_INPUT_LEN: usize = 64 * 1024;
 /// Maximum number of `[` array dimensions in one descriptor type.
 ///
 /// This is the default a [`crate::Budget`] starts from; a [`crate::Demangler`]
-/// may raise it up to `HARD_DEPTH`, the widest array a [`Type`] can store.
+/// may raise it up to `HARD_DEPTH`, the widest array a node can store.
 pub const MAX_DEPTH: usize = 32;
 
 /// Maximum number of parser work units (bytes scanned).
@@ -42,13 +38,12 @@ pub const MAX_WORK: usize = 8 * MAX_INPUT_LEN;
 
 /// Hard input ceiling.
 ///
-/// The parser decodes escapes into owned text and the printed form grows with
-/// it, so a raise stays bounded whatever the caller asks for.
+/// The list of arguments and the printed form grow with it, so a raise stays bounded whatever the caller asks for.
 pub const HARD_INPUT_LEN: usize = 16 * 1024 * 1024;
 
 /// Hard depth ceiling.
 ///
-/// [`Type::dimensions`] stores the array-dimension count in a `u16`, so the
+/// [`NodeData`] stores the array-dimension count in a `u16`, so the
 /// generic 1024 parser ceiling fits comfortably; deeper input remains bounded
 /// by the cursor and the AST representation.
 pub const HARD_DEPTH: usize = 1024;
@@ -91,107 +86,72 @@ impl ParseLimits {
     }
 }
 
-/// A parsed JNI native-method name.
-#[derive(Clone, Debug)]
-pub struct Ast<'a> {
-    pub(crate) class: Cow<'a, str>,
-    pub(crate) method: Cow<'a, str>,
-    pub(crate) descriptor: Option<Descriptor<'a>>,
-}
+flat_nodes!();
 
-impl Ast<'_> {
-    /// The class/package path in Java-like spelling, e.g.
-    /// `com.example.Foo$Inner`.
-    ///
-    /// The binary-name separator is recovered from the unescaped `_` that the
-    /// mangling uses for both `.` and `/`; the last component is always the
-    /// method, so every earlier component belongs to the class.
-    #[must_use]
-    pub fn class(&self) -> &str {
-        &self.class
-    }
+/// The nodes of one symbol. Most methods have at most four arguments.
+pub(super) type Tree<'a> = Long<'a, Kind, NodeData, 5>;
 
-    /// The method name in Java-like spelling, e.g. `under_score`.
-    #[must_use]
-    pub fn method(&self) -> &str {
-        &self.method
-    }
-
-    /// The parsed descriptor of a long-form name.
-    ///
-    /// A short name carries no signature: the method is not overloaded, so
-    /// there is nothing to disambiguate.
-    #[must_use]
-    pub const fn descriptor(&self) -> Option<&Descriptor<'_>> {
-        self.descriptor.as_ref()
-    }
-}
-
-/// The parsed argument list of a long-form name.
+/// What a JNI node is.
 ///
-/// The long form encodes only the argument types: it exists to disambiguate
-/// overloads, and Java forbids return-type-only overloading, so the return type
-/// carries no information and is not part of the symbol.
-#[derive(Clone, Debug)]
-pub struct Descriptor<'a> {
-    pub(crate) args: Vec<Type<'a>>,
+/// Text is as the symbol spells it, with its `_1` and `_0xxxx` escapes and `_`
+/// for the `.` or `/` of a class. [`Ast::class`](super::Ast::class) and
+/// [`Ast::method`](super::Ast::method) decode it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Kind {
+    /// The root: a native method. Children: its [`Self::Class`], its
+    /// [`Self::Name`] and, with [`NodeData::Signature`], a [`Self::Primitive`] or
+    /// an [`Self::Object`] for each argument.
+    Method,
+    /// The class of the method, with its package.
+    Class,
+    /// The name of the method.
+    Name,
+    /// An argument of a primitive type, or an array of them. The text is the
+    /// type's letter.
+    Primitive,
+    /// An argument of a class type, or an array of them. The text is the class.
+    Object,
 }
 
-impl<'a> Descriptor<'a> {
-    /// The argument types, in declaration order.
-    #[must_use]
-    pub fn args(&self) -> &[Type<'a>] {
-        &self.args
-    }
+/// What a JNI node carries besides text and children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NodeData {
+    /// Nothing.
+    None,
+    /// The [`Kind::Method`] is overloaded, so its name has the types of its
+    /// arguments, of which there may be none.
+    Signature,
+    /// The type of a [`Kind::Primitive`].
+    Primitive {
+        /// The type of the elements.
+        element: Primitive,
+        /// The number of leading `[`; zero when the argument is no array.
+        dimensions: u16,
+    },
+    /// The arrays of a [`Kind::Object`].
+    Object {
+        /// The number of leading `[`; zero when the argument is no array.
+        dimensions: u16,
+    },
 }
 
-/// A descriptor field type: an element type plus its array dimensions.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Type<'a> {
-    pub(crate) dimensions: u16,
-    pub(crate) element: Element<'a>,
-}
-
-impl<'a> Type<'a> {
-    /// The number of leading `[` dimensions.
-    #[must_use]
-    pub const fn dimensions(&self) -> u16 {
-        self.dimensions
-    }
-
-    /// The element type the dimensions apply to.
-    #[must_use]
-    pub const fn element(&self) -> &Element<'a> {
-        &self.element
-    }
-}
-
-impl fmt::Display for Type<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.element, f)?;
-        for _ in 0..self.dimensions {
-            f.write_str("[]")?;
+/// The characters of an encoded name, with `_` as `separator`.
+///
+/// The parser has checked the name, so none is left out.
+pub(super) fn decoded(name: &[u8], separator: char) -> impl Iterator<Item = char> {
+    let mut rest = name;
+    core::iter::from_fn(move || {
+        let (token, length) = token(rest);
+        rest = rest.get(length..)?;
+        match token {
+            Token::Literal(byte) => Some(char::from(byte)),
+            Token::Separator => Some(separator),
+            Token::Escaped(scalar) => Some(scalar),
+            Token::Semicolon | Token::Bracket | Token::Invalid => None,
         }
-        Ok(())
-    }
-}
-
-/// The element type of a descriptor field type.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Element<'a> {
-    /// A primitive base type (`B`, `C`, `D`, `F`, `I`, `J`, `S`, `Z`).
-    Primitive(Primitive),
-    /// An object type (`L...;`), spelled as its dotted binary name.
-    Object(Cow<'a, str>),
-}
-
-impl fmt::Display for Element<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Primitive(primitive) => f.write_str(primitive.java_name()),
-            Self::Object(name) => f.write_str(name),
-        }
-    }
+    })
 }
 
 /// A primitive JNI descriptor base type.
@@ -245,4 +205,77 @@ impl Primitive {
             _ => None,
         }
     }
+}
+
+/// One element of an encoded name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Token {
+    /// A byte the mangling leaves unescaped.
+    Literal(u8),
+    /// A bare `_`: a binary-name separator, or `/` inside a descriptor name.
+    Separator,
+    /// `_1` or `_0xxxx`: an escaped character.
+    Escaped(char),
+    /// `_2`: `;`, the end of an object type.
+    Semicolon,
+    /// `_3`: `[`, one array dimension.
+    Bracket,
+    /// A truncated, malformed or unpaired-surrogate escape.
+    Invalid,
+}
+
+/// Classify the element at the start of `bytes`, returning it with the number
+/// of bytes it occupies.
+pub(super) fn token(bytes: &[u8]) -> (Token, usize) {
+    let Some(&first) = bytes.first() else {
+        return (Token::Invalid, 0);
+    };
+    if first != b'_' {
+        return (Token::Literal(first), 1);
+    }
+    match bytes.get(1) {
+        Some(b'1') => (Token::Escaped('_'), 2),
+        Some(b'2') => (Token::Semicolon, 2),
+        Some(b'3') => (Token::Bracket, 2),
+        Some(b'0') => escaped_scalar(bytes).map_or((Token::Invalid, 1), |(scalar, length)| {
+            (Token::Escaped(scalar), length)
+        }),
+        // A separator is never followed by a digit: the escape set covers `_0`
+        // to `_3`, and no Java identifier starts with a digit, so `_4` to `_9`
+        // are malformed escapes rather than separator-plus-name.
+        Some(byte) if byte.is_ascii_digit() => (Token::Invalid, 1),
+        // A trailing `_` is a separator too: `Java_foo_bar__` ends with an
+        // empty signature, so the second `_` of the delimiter is the last byte.
+        None | Some(_) => (Token::Separator, 1),
+    }
+}
+
+/// Decode the `_0xxxx` escape at the start of `bytes`, pairing surrogates.
+///
+/// A high surrogate must be followed by a low-surrogate escape; a lone low
+/// surrogate is rejected. The returned length covers both halves of a pair.
+fn escaped_scalar(bytes: &[u8]) -> Option<(char, usize)> {
+    let high = hex4(bytes.get(2..6))?;
+    if (0xD800..=0xDBFF).contains(&high) {
+        let low = hex4(bytes.get(8..12))?;
+        if bytes.get(6) != Some(&b'_') || bytes.get(7) != Some(&b'0') {
+            return None;
+        }
+        if !(0xDC00..=0xDFFF).contains(&low) {
+            return None;
+        }
+        let scalar = 0x1_0000 + ((high - 0xD800) << 10) + (low - 0xDC00);
+        return char::from_u32(scalar).map(|scalar| (scalar, 12));
+    }
+    char::from_u32(high).map(|scalar| (scalar, 6))
+}
+
+/// Read exactly four hexadecimal digits, in either case.
+fn hex4(bytes: Option<&[u8]>) -> Option<u32> {
+    let bytes = bytes?;
+    let mut value = 0;
+    for &byte in bytes {
+        value = value * 16 + char::from(byte).to_digit(16)?;
+    }
+    Some(value)
 }

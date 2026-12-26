@@ -8,14 +8,11 @@
 //!
 //! The grammar is matched on bytes through the shared [`Cursor`]: a symbol name
 //! is a byte string, so the parser never requires the whole input to be UTF-8.
-//! Text is interpreted only when it is printed (see [`super::text`]).
+//! Text is interpreted only when it is printed.
 
-use alloc::boxed::Box;
-use alloc::vec::Vec;
-
-use super::node::{
-    Ast, Function, ParseLimits, Symbol, Type, TypeArgument, TypeParameter, Variance,
-};
+use super::Ast;
+use super::node::{Kind, Modifiers, NodeData, ParseLimits, Pool, Storage, Tree, Variance};
+use crate::arena::{List, Loan, Mark, NodeId};
 use crate::parse::{Cursor, State, find, rfind};
 use crate::{ParseError, ParseErrorKind};
 
@@ -24,41 +21,31 @@ use crate::{ParseError, ParseErrorKind};
 const SECTION_SIGN: &[u8] = "§".as_bytes();
 
 /// The known Kotlin/Native symbol prefixes.
-const PREFIXES: [(&[u8], Prefix); 10] = [
-    (b"kfun:", Prefix::Function),
-    (b"ktype:", Prefix::Type),
-    (b"kclass:", Prefix::Class),
-    (b"kproperty:", Prefix::Property),
-    (b"kobj:", Prefix::Object),
-    (b"kfield:", Prefix::Field),
-    (b"ktypealias:", Prefix::TypeAlias),
-    (b"kpackage:", Prefix::Package),
-    (b"knamespace:", Prefix::Namespace),
-    (b"kvar:", Prefix::Variable),
+const PREFIXES: [(&[u8], Kind); 10] = [
+    (b"kfun:", Kind::Function),
+    (b"ktype:", Kind::TypeSymbol),
+    (b"kclass:", Kind::Class),
+    (b"kproperty:", Kind::Property),
+    (b"kobj:", Kind::Object),
+    (b"kfield:", Kind::Field),
+    (b"ktypealias:", Kind::TypeAlias),
+    (b"kpackage:", Kind::Package),
+    (b"knamespace:", Kind::Namespace),
+    (b"kvar:", Kind::Variable),
 ];
 
-/// A recognised prefix family.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Prefix {
-    Function,
-    Type,
-    Class,
-    Property,
-    Object,
-    Field,
-    TypeAlias,
-    Package,
-    Namespace,
-    Variable,
-}
-
-/// Parse a Kotlin/Native symbol name from raw bytes within `limits`.
-pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseError> {
+/// Parse a Kotlin/Native symbol name from raw bytes within `limits`, in memory
+/// from `pool` when there is one.
+pub fn parse_bytes<'a>(
+    symbol: &'a [u8],
+    limits: ParseLimits,
+    pool: Option<&Pool>,
+) -> Result<Ast<'a>, ParseError> {
     if symbol.is_empty() {
         return Err(ParseError::new(ParseErrorKind::Invalid));
     }
     let symbol = strip_platform_underscores(symbol);
-    let (prefix, body) =
+    let (kind, body) =
         split_prefix(symbol).ok_or(ParseError::new(ParseErrorKind::NotThisScheme))?;
 
     let mut state = State::new(limits.cursor());
@@ -67,19 +54,44 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     // Offset of the body inside the symbol the cursor scans.
     let body_offset = symbol.len() - body.len();
 
-    let symbol = match prefix {
-        Prefix::Function => Symbol::Function(parse_function(&mut cursor, body, body_offset)?),
-        Prefix::Type => Symbol::Type(parse_type_body(&mut cursor, body, body_offset)?),
-        Prefix::Class => Symbol::Class(parse_named(&cursor, body, false)?),
-        Prefix::Property => Symbol::Property(parse_named(&cursor, body, true)?),
-        Prefix::Object => Symbol::Object(parse_named(&cursor, body, false)?),
-        Prefix::Field => Symbol::Field(parse_named(&cursor, body, false)?),
-        Prefix::TypeAlias => Symbol::TypeAlias(parse_named(&cursor, body, false)?),
-        Prefix::Package => Symbol::Package(parse_named(&cursor, body, false)?),
-        Prefix::Namespace => Symbol::Namespace(parse_named(&cursor, body, false)?),
-        Prefix::Variable => Symbol::Variable(parse_named(&cursor, body, false)?),
+    let mut tree = Tree::begin(symbol, pool);
+    let root = match kind {
+        Kind::Function | Kind::TypeSymbol => {
+            let mut loan = Loan::new(pool);
+            loan.scratch.clear();
+            let builder = Builder {
+                tree: &mut tree,
+                loan,
+            };
+            if kind == Kind::Function {
+                parse_function(&mut cursor, builder, body, body_offset)?
+            } else {
+                parse_type_body(&mut cursor, builder, body, body_offset)?
+            }
+        }
+        _ => {
+            let path = parse_named(&cursor, body, kind == Kind::Property)?;
+            tree.text(kind, NodeData::None, path)
+        }
     };
-    Ok(Ast { symbol })
+    Ok(Ast { tree, root })
+}
+
+/// Where one parse builds its nodes.
+struct Builder<'t, 'i> {
+    tree: &'t mut Tree<'i>,
+    loan: Loan<Storage>,
+}
+
+impl Builder<'_, '_> {
+    fn append(&mut self, list: &mut List, node: NodeId) {
+        self.loan.scratch.append(list, node);
+    }
+
+    /// Store a node with the children `list`.
+    fn list(&mut self, kind: Kind, data: NodeData, list: List) -> NodeId {
+        self.tree.parent(kind, data, self.loan.scratch.iter(list))
+    }
 }
 
 /// Charge `units` of work against the shared budget without moving the cursor.
@@ -112,7 +124,7 @@ fn strip_platform_underscores(name: &[u8]) -> &[u8] {
 }
 
 /// Split a known prefix from the body.
-fn split_prefix(name: &[u8]) -> Option<(Prefix, &[u8])> {
+fn split_prefix(name: &[u8]) -> Option<(Kind, &[u8])> {
     PREFIXES
         .iter()
         .find_map(|(prefix, kind)| name.strip_prefix(*prefix).map(|body| (*kind, body)))
@@ -125,9 +137,10 @@ fn split_prefix(name: &[u8]) -> Option<(Prefix, &[u8])> {
 )]
 fn parse_function<'a>(
     cursor: &mut Cursor<'a, '_>,
+    mut builder: Builder<'_, 'a>,
     body: &'a [u8],
     body_offset: usize,
-) -> Result<Function<'a>, ParseError> {
+) -> Result<NodeId, ParseError> {
     let (body, internal, is_impl) = strip_function_markers(body);
     if body.is_empty() {
         return Err(cursor.invalid_in(body, 0));
@@ -135,12 +148,17 @@ fn parse_function<'a>(
     let (path, name, rest) = split_function_head(cursor, body, internal)?;
     let path = validate_path(cursor, path, false)?;
     let name = validate_name(cursor, name)?;
+    let path = builder.tree.text(Kind::Path, NodeData::None, path);
+    let name = builder.tree.text(Kind::Name, NodeData::None, name);
+    let mut children = List::new();
+    builder.append(&mut children, path);
+    builder.append(&mut children, name);
 
     // The signature starts where the head ends; the cursor scans it in place,
     // bounded by the marker-stripped body.
     let signature_offset = body_offset + (body.len() - rest.len());
     let _ = cursor.advance(signature_offset)?;
-    let mut parser = Parser::new(cursor, body_offset + body.len());
+    let mut parser = Parser::new(cursor, builder, body_offset + body.len());
     let mut is_static = false;
     let mut is_suspend = false;
     let mut companion = None;
@@ -152,15 +170,15 @@ fn parse_function<'a>(
             is_suspend = true;
         } else if parser.eat_marker(b"#companion")? {
             if !parser.eat_at_marker()? {
-                return Err(cursor.invalid());
+                return Err(parser.invalid());
             }
             companion = Some(parser.parse_path(false)?);
         } else if parser.eat_marker(b"#internal")? {
             // A marker in the middle of a signature is only produced by
             // private declarations; treat it like the trailing marker.
-            return Err(cursor.invalid());
+            return Err(parser.invalid());
         } else if parser.peek_is(b'#') {
-            return Err(cursor.invalid());
+            return Err(parser.invalid());
         } else {
             break;
         }
@@ -172,13 +190,18 @@ fn parse_function<'a>(
         None
     };
 
-    let mut groups: Vec<Vec<Type<'a>>> = Vec::new();
+    let mut groups = [List::new(); 2];
+    let mut group_count = 0_usize;
     loop {
         if parser.eat_char(b'(')? {
-            groups.push(parser.parse_parameters()?);
+            let group = parser.parse_parameters()?;
+            if let Some(slot) = groups.get_mut(group_count) {
+                *slot = group;
+            }
+            group_count += 1;
         } else if parser.eat_at_marker()? {
             if receiver.is_some() {
-                return Err(cursor.invalid());
+                return Err(parser.invalid());
             }
             receiver = Some(parser.parse_type()?);
         } else {
@@ -186,27 +209,22 @@ fn parse_function<'a>(
         }
     }
 
-    let saw_params = !groups.is_empty();
-    let (context_params, params) = match groups.len() {
-        0 => (Vec::new(), Vec::new()),
-        1 => (Vec::new(), groups.pop().unwrap_or_default()),
-        2 => {
-            let params = groups.pop().unwrap_or_default();
-            let context = groups.pop().unwrap_or_default();
-            (context, params)
-        }
-        _ => return Err(cursor.invalid()),
+    let [first, second] = groups;
+    let (context, params) = match group_count {
+        0 | 1 => (List::new(), first),
+        2 => (first, second),
+        _ => return Err(parser.invalid()),
     };
 
-    let mut signature = saw_params || receiver.is_some() || is_static || is_suspend;
+    let mut signature = group_count > 0 || receiver.is_some() || is_static || is_suspend;
     let type_params = if parser.eat_char(b'{')? {
         signature = true;
         parser.parse_type_parameters()?
     } else {
-        Vec::new()
+        List::new()
     };
 
-    let return_type = if signature && !parser.is_end() && !parser.peek_is(b'%') {
+    let result = if signature && !parser.is_end() && !parser.peek_is(b'%') {
         Some(parser.parse_type()?)
     } else {
         None
@@ -216,6 +234,7 @@ fn parse_function<'a>(
     // bridge's own signature follows it. Parse the outer signature so the
     // symbol is accepted; the canonical spelling shows the target signature.
     if !parser.is_end() && parser.peek_is(b'(') {
+        let mark = parser.mark();
         parser.expect_char(b'(')?;
         let _ = parser.parse_parameters()?;
         if parser.eat_char(b'{')? {
@@ -224,12 +243,13 @@ fn parse_function<'a>(
         if !parser.is_end() && !parser.peek_is(b'%') {
             let _ = parser.parse_type()?;
         }
+        parser.rewind(mark);
     }
 
     let platform = if parser.eat_char(b'%')? {
         let suffix = parser.remaining();
         if suffix.is_empty() || suffix.iter().copied().any(is_platform_suffix_stop) {
-            return Err(cursor.invalid());
+            return Err(parser.invalid());
         }
         parser.skip_to_end()?;
         Some(suffix)
@@ -238,25 +258,37 @@ fn parse_function<'a>(
     };
 
     if !parser.is_end() {
-        return Err(cursor.invalid());
+        return Err(parser.invalid());
     }
 
-    Ok(Function {
-        path,
-        name,
-        receiver,
-        context_params,
-        params,
-        type_params,
-        ret: return_type,
+    if let Some(companion) = companion {
+        parser.child(&mut children, Kind::Companion, companion);
+    }
+    if !context.is_empty() {
+        parser.group(&mut children, Kind::ContextParameters, context);
+    }
+    if let Some(receiver) = receiver {
+        parser.wrapped(&mut children, Kind::Receiver, receiver);
+    }
+    if signature {
+        parser.group(&mut children, Kind::Parameters, params);
+    }
+    if !type_params.is_empty() {
+        parser.group(&mut children, Kind::TypeParameters, type_params);
+    }
+    if let Some(result) = result {
+        parser.wrapped(&mut children, Kind::Result, result);
+    }
+    if let Some(platform) = platform {
+        parser.child(&mut children, Kind::Platform, platform);
+    }
+    let modifiers = NodeData::Function(Modifiers {
         is_static,
         is_suspend,
         is_internal: internal,
         is_impl,
-        companion,
-        platform,
-        signature,
-    })
+    });
+    Ok(parser.builder.list(Kind::Function, modifiers, children))
 }
 
 /// Strip the trailing `-impl`, `#internal` and `#internal.<n>` markers from a
@@ -404,20 +436,22 @@ fn is_marker(text: &[u8]) -> bool {
 /// Parse a `ktype:` body.
 fn parse_type_body<'a>(
     cursor: &mut Cursor<'a, '_>,
+    builder: Builder<'_, 'a>,
     body: &'a [u8],
     body_offset: usize,
-) -> Result<Type<'a>, ParseError> {
+) -> Result<NodeId, ParseError> {
     let (body, _) = strip_internal_marker(body);
     if body.is_empty() {
         return Err(cursor.invalid_in(body, 0));
     }
     let _ = cursor.advance(body_offset)?;
-    let mut parser = Parser::new(cursor, body_offset + body.len());
+    let mut parser = Parser::new(cursor, builder, body_offset + body.len());
     let ty = parser.parse_type()?;
     if !parser.is_end() {
-        return Err(cursor.invalid());
+        return Err(parser.invalid());
     }
-    Ok(ty)
+    let tree = parser.builder.tree;
+    Ok(tree.parent(Kind::TypeSymbol, NodeData::None, [ty]))
 }
 
 /// Parse a path-only body (`kclass:`, `kfield:`, `kvar:`, …).
@@ -512,6 +546,7 @@ const fn is_path_byte(byte: u8) -> bool {
 /// (`#internal`, `-impl`) are stripped before the signature is parsed.
 struct Parser<'i, 's, 'c> {
     cursor: &'c mut Cursor<'i, 's>,
+    builder: Builder<'c, 'i>,
     end: usize,
 }
 
@@ -521,8 +556,40 @@ impl<'i, 's, 'c> Parser<'i, 's, 'c> {
         self.cursor.invalid()
     }
 
-    const fn new(cursor: &'c mut Cursor<'i, 's>, end: usize) -> Self {
-        Self { cursor, end }
+    const fn new(cursor: &'c mut Cursor<'i, 's>, builder: Builder<'c, 'i>, end: usize) -> Self {
+        Self {
+            cursor,
+            builder,
+            end,
+        }
+    }
+
+    const fn mark(&self) -> Mark {
+        self.builder.tree.arena().mark(&self.builder.loan.scratch)
+    }
+
+    /// Forget the nodes built since `mark`.
+    fn rewind(&mut self, mark: Mark) {
+        let arena = self.builder.tree.arena_mut();
+        arena.rewind(&mut self.builder.loan.scratch, mark);
+    }
+
+    /// Add a child with text to `children`.
+    fn child(&mut self, children: &mut List, kind: Kind, text: &[u8]) {
+        let node = self.builder.tree.text(kind, NodeData::None, text);
+        self.builder.append(children, node);
+    }
+
+    /// Add a child whose own children are `list` to `children`.
+    fn group(&mut self, children: &mut List, kind: Kind, list: List) {
+        let node = self.builder.list(kind, NodeData::None, list);
+        self.builder.append(children, node);
+    }
+
+    /// Add a child whose only child is `ty` to `children`.
+    fn wrapped(&mut self, children: &mut List, kind: Kind, ty: NodeId) {
+        let node = self.builder.tree.parent(kind, NodeData::None, [ty]);
+        self.builder.append(children, node);
     }
 
     fn remaining(&self) -> &'i [u8] {
@@ -651,13 +718,14 @@ impl<'i, 's, 'c> Parser<'i, 's, 'c> {
     }
 
     /// Parse one value-parameter list, after the opening `(`.
-    fn parse_parameters(&mut self) -> Result<Vec<Type<'i>>, ParseError> {
-        let mut params = Vec::new();
+    fn parse_parameters(&mut self) -> Result<List, ParseError> {
+        let mut params = List::new();
         if self.eat_char(b')')? {
             return Ok(params);
         }
         loop {
-            params.push(self.parse_type()?);
+            let ty = self.parse_type()?;
+            self.builder.append(&mut params, ty);
             if self.eat_char(b';')? {
                 if self.peek_is(b')') {
                     return Err(self.invalid());
@@ -672,8 +740,8 @@ impl<'i, 's, 'c> Parser<'i, 's, 'c> {
     }
 
     /// Parse a type-parameter list, after the opening `{`.
-    fn parse_type_parameters(&mut self) -> Result<Vec<TypeParameter<'i>>, ParseError> {
-        let mut params = Vec::new();
+    fn parse_type_parameters(&mut self) -> Result<List, ParseError> {
+        let mut params = List::new();
         if self.eat_char(b'}')? {
             return Ok(params);
         }
@@ -681,10 +749,11 @@ impl<'i, 's, 'c> Parser<'i, 's, 'c> {
             let index = self.parse_u32()?;
             self.expect_str(SECTION_SIGN)?;
             self.expect_char(b'<')?;
-            let mut bounds = Vec::new();
+            let mut bounds = List::new();
             if !self.eat_char(b'>')? {
                 loop {
-                    bounds.push(self.parse_type()?);
+                    let bound = self.parse_type()?;
+                    self.builder.append(&mut bounds, bound);
                     if self.eat_char(b'&')? {
                         continue;
                     }
@@ -692,7 +761,9 @@ impl<'i, 's, 'c> Parser<'i, 's, 'c> {
                     break;
                 }
             }
-            params.push(TypeParameter { index, bounds });
+            let index = NodeData::Index(index);
+            let param = self.builder.list(Kind::TypeParameter, index, bounds);
+            self.builder.append(&mut params, param);
             if self.eat_char(b';')? {
                 continue;
             }
@@ -703,7 +774,7 @@ impl<'i, 's, 'c> Parser<'i, 's, 'c> {
     }
 
     /// Parse one type.
-    fn parse_type(&mut self) -> Result<Type<'i>, ParseError> {
+    fn parse_type(&mut self) -> Result<NodeId, ParseError> {
         self.cursor.enter()?;
         let result = self.parse_type_inner();
         self.cursor.leave();
@@ -711,22 +782,20 @@ impl<'i, 's, 'c> Parser<'i, 's, 'c> {
     }
 
     /// Parse a type without changing the recursion counter.
-    fn parse_type_inner(&mut self) -> Result<Type<'i>, ParseError> {
+    fn parse_type_inner(&mut self) -> Result<NodeId, ParseError> {
         if self.eat_str(b"<dynamic>")? {
-            return Ok(Type::Dynamic);
+            return Ok(self.builder.tree.leaf(Kind::Dynamic, NodeData::None));
         }
         if self.eat_str(b"<ERROR CLASS>")? {
-            return Ok(Type::Error);
+            return Ok(self.builder.tree.leaf(Kind::Error, NodeData::None));
         }
         if self.eat_char(b'[')? {
             let lower = self.parse_type()?;
             self.expect_char(b'~')?;
             let upper = self.parse_type()?;
             self.expect_char(b']')?;
-            return Ok(Type::Flexible {
-                lower: Box::new(lower),
-                upper: Box::new(upper),
-            });
+            let tree = &mut *self.builder.tree;
+            return Ok(tree.parent(Kind::Flexible, NodeData::None, [lower, upper]));
         }
         if let Some(reference) = self.try_type_parameter_reference()? {
             return self.finish_type(reference);
@@ -736,27 +805,30 @@ impl<'i, 's, 'c> Parser<'i, 's, 'c> {
         let arguments = if self.eat_char(b'<')? {
             self.parse_type_arguments()?
         } else {
-            Vec::new()
+            List::new()
         };
-        let nullable = self.eat_char(b'?')?;
-        self.finish_type(Type::Class {
-            name,
-            arguments,
-            nullable,
-        })
+        let data = if self.eat_char(b'?')? {
+            NodeData::Nullable
+        } else {
+            NodeData::None
+        };
+        let Builder { tree, loan } = &mut self.builder;
+        let arguments = loan.scratch.iter(arguments);
+        let ty = tree.text_parent(Kind::ClassType, data, name, arguments);
+        self.finish_type(ty)
     }
 
     /// Attach a trailing `...` vararg marker, if present.
-    fn finish_type(&mut self, ty: Type<'i>) -> Result<Type<'i>, ParseError> {
+    fn finish_type(&mut self, ty: NodeId) -> Result<NodeId, ParseError> {
         if self.eat_str(b"...")? {
-            Ok(Type::Vararg(Box::new(ty)))
+            Ok(self.builder.tree.parent(Kind::Vararg, NodeData::None, [ty]))
         } else {
             Ok(ty)
         }
     }
 
     /// Parse a type-parameter reference (`0:0`) when the input has that shape.
-    fn try_type_parameter_reference(&mut self) -> Result<Option<Type<'i>>, ParseError> {
+    fn try_type_parameter_reference(&mut self) -> Result<Option<NodeId>, ParseError> {
         let rest = self.remaining();
         let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
         if digits == 0 || rest.get(digits) != Some(&b':') {
@@ -766,11 +838,13 @@ impl<'i, 's, 'c> Parser<'i, 's, 'c> {
         let _ = self.cursor.advance(digits + 1)?;
         let index = self.parse_u32()?;
         let nullable = self.eat_char(b'?')?;
-        Ok(Some(Type::TypeParameter {
+        let reference = NodeData::Reference {
             container,
             index,
             nullable,
-        }))
+        };
+        let tree = &mut *self.builder.tree;
+        Ok(Some(tree.leaf(Kind::TypeParameterType, reference)))
     }
 
     /// Parse a qualified type name.
@@ -793,29 +867,33 @@ impl<'i, 's, 'c> Parser<'i, 's, 'c> {
     }
 
     /// Parse a type-argument list, after the opening `<`.
-    fn parse_type_arguments(&mut self) -> Result<Vec<TypeArgument<'i>>, ParseError> {
-        let mut arguments = Vec::new();
+    fn parse_type_arguments(&mut self) -> Result<List, ParseError> {
+        let mut arguments = List::new();
         if self.eat_char(b'>')? {
             return Err(self.invalid());
         }
         loop {
             if self.eat_char(b'*')? {
-                arguments.push(TypeArgument::Star);
+                let star = self.builder.tree.leaf(Kind::Star, NodeData::None);
+                self.builder.append(&mut arguments, star);
             } else {
                 let variance = if self.eat_str(b"out|")? {
-                    Variance::Out
+                    Some(Variance::Out)
                 } else if self.eat_str(b"in|")? {
-                    Variance::In
+                    Some(Variance::In)
                 } else {
                     if is_bare_variance(self.remaining()) {
                         return Err(self.invalid());
                     }
-                    Variance::Invariant
+                    None
                 };
-                arguments.push(TypeArgument::Type {
-                    variance,
-                    ty: self.parse_type()?,
-                });
+                let mut argument = self.parse_type()?;
+                if let Some(variance) = variance {
+                    let data = NodeData::Variance(variance);
+                    let tree = &mut *self.builder.tree;
+                    argument = tree.parent(Kind::Projection, data, [argument]);
+                }
+                self.builder.append(&mut arguments, argument);
             }
             if self.eat_char(b',')? {
                 continue;

@@ -95,40 +95,35 @@ fn parses_compiler_symbols() {
     );
 }
 
-#[test]
-fn parses_type_descriptors() {
-    let parsed =
-        parse_bytes_with_budget(b"type:.eq.main.Pair[string,int]", DEFAULT_BUDGET).unwrap();
-    let Name::TypeDescriptor(descriptor) = parsed.name() else {
-        panic!("not a type descriptor");
-    };
-    assert_eq!(descriptor.kind(), TypeKind::Equal);
-    assert_eq!(descriptor.payload(), "main.Pair[string,int]");
-
-    let parsed = parse_bytes_with_budget(b"type:*", DEFAULT_BUDGET).unwrap();
-    let Name::TypeDescriptor(descriptor) = parsed.name() else {
-        panic!("not a type descriptor");
-    };
-    assert_eq!(descriptor.kind(), TypeKind::Pointer);
-    assert_eq!(descriptor.payload(), "");
-
-    let parsed =
-        parse_bytes_with_budget(b"type:.importpath.example.com/x.", DEFAULT_BUDGET).unwrap();
-    let Name::TypeDescriptor(descriptor) = parsed.name() else {
-        panic!("not a type descriptor");
-    };
-    assert_eq!(descriptor.kind(), TypeKind::ImportPath);
-    assert_eq!(descriptor.payload(), "example.com/x.");
-
-    assert_eq!(
-        text("type:.namedata.*func() int-"),
-        "type:.namedata.*func() int-"
-    );
+/// Check the root of `name` and the kinds and texts of its children.
+fn check(name: &str, root: (Kind, NodeData, Option<&str>), parts: &[(Kind, &str)]) {
+    let parsed = parse_bytes_with_budget(name.as_bytes(), DEFAULT_BUDGET).unwrap();
+    let (kind, data, text) = root;
+    let root = parsed.root();
+    assert_eq!((root.kind(), root.data()), (kind, data), "{name}");
+    assert_eq!(root.text(), text.map(str::as_bytes), "{name}");
+    let found = root.children().iter().map(|part| {
+        assert!(part.is_leaf());
+        (part.kind(), part.text().unwrap_or_default())
+    });
+    let parts = parts.iter().map(|&(kind, text)| (kind, text.as_bytes()));
+    assert!(found.eq(parts), "{name}: {root:?}");
 }
 
 #[test]
-fn parses_equality_and_hash_closures() {
+fn parses_type_descriptors() {
     for (name, kind, payload) in [
+        (
+            "type:.eq.main.Pair[string,int]",
+            TypeKind::Equal,
+            "main.Pair[string,int]",
+        ),
+        ("type:*", TypeKind::Pointer, ""),
+        (
+            "type:.importpath.example.com/x.",
+            TypeKind::ImportPath,
+            "example.com/x.",
+        ),
         ("type:.eqfunc96", TypeKind::EqualFunc, "96"),
         (
             "type:.eqfunc.go/types.importKey",
@@ -140,94 +135,158 @@ fn parses_equality_and_hash_closures() {
             TypeKind::HashFunc,
             ".go/types.importKey",
         ),
+        (
+            "type:.namedata.*func() int-",
+            TypeKind::NameData,
+            "*func() int-",
+        ),
     ] {
-        let parsed = parse_bytes_with_budget(name.as_bytes(), DEFAULT_BUDGET).unwrap();
-        let Name::TypeDescriptor(descriptor) = parsed.name() else {
-            panic!("not a type descriptor: {name}");
-        };
-        assert_eq!(descriptor.kind(), kind);
-        assert_eq!(descriptor.payload(), payload);
-        assert_eq!(parsed.to_string(), name);
+        let data = NodeData::Type(kind);
+        check(name, (Kind::TypeDescriptor, data, Some(payload)), &[]);
+        assert_eq!(text(name), name);
     }
 }
 
 #[test]
-fn parses_static_temps_and_jump_tables() {
-    let parsed = parse_bytes_with_budget(b"example.com/x..stmp_31<1>", DEFAULT_BUDGET).unwrap();
-    assert_eq!(parsed.version().as_deref(), Some("1"));
-    let Name::Symbol(symbol) = parsed.name() else {
-        panic!("not a symbol");
-    };
-    let Local::StaticTemp { index } = symbol.local() else {
-        panic!("not a static temp");
-    };
-    assert_eq!(index, b"31");
-    assert_eq!(parsed.to_string(), "example.com/x..stmp_31<1>");
-
-    let parsed = parse_bytes_with_budget(b"fmt.(*pp).printArg.jump41<1>", DEFAULT_BUDGET).unwrap();
-    let Name::Symbol(symbol) = parsed.name() else {
-        panic!("not a symbol");
-    };
-    let Local::Function(function) = symbol.local() else {
-        panic!("not a function");
-    };
-    assert!(matches!(function.suffixes(), [Suffix::JumpTable(b"41")]));
-    assert_eq!(parsed.to_string(), "fmt.(*pp).printArg.jump41<1>");
+fn parses_functions() {
+    let function = (Kind::Function, NodeData::None, None);
+    for (name, parts) in [
+        (
+            "fmt.(*pp).printArg.jump41<1>",
+            &[
+                (Kind::Package, "fmt"),
+                (Kind::Receiver, "pp"),
+                (Kind::Name, "printArg"),
+                (Kind::JumpTable, "41"),
+                (Kind::Version, "1"),
+            ][..],
+        ),
+        // A method may be qualified by its package.
+        (
+            "regexp.(*onePassInst).regexp/syntax.op",
+            &[
+                (Kind::Package, "regexp"),
+                (Kind::Receiver, "onePassInst"),
+                (Kind::Name, "regexp/syntax.op"),
+            ],
+        ),
+        (
+            "text/template.(*Template).text/template/parse.action.arginfo1<1>",
+            &[
+                (Kind::Package, "text/template"),
+                (Kind::Receiver, "Template"),
+                (Kind::Name, "text/template/parse.action"),
+                (Kind::Internal, "arginfo1"),
+                (Kind::Version, "1"),
+            ],
+        ),
+        // More parts than are stored inline.
+        (
+            "pkg.F.func1.gowrap2.deferwrap3-range4.5.G-fm",
+            &[
+                (Kind::Package, "pkg"),
+                (Kind::Name, "F"),
+                (Kind::Closure, "1"),
+                (Kind::GoWrap, "2"),
+                (Kind::DeferWrap, "3"),
+                (Kind::Range, "4"),
+                (Kind::Nested, "5"),
+                (Kind::Inlined, "G"),
+                (Kind::MethodValue, ""),
+            ],
+        ),
+    ] {
+        check(name, function, parts);
+        assert_eq!(text(name), name);
+    }
 }
 
 #[test]
-fn parses_package_qualified_methods() {
-    let name = "text/template.(*Template).text/template/parse.action.arginfo1<1>";
-    assert_eq!(text(name), name);
-
-    let parsed =
-        parse_bytes_with_budget(b"regexp.(*onePassInst).regexp/syntax.op", DEFAULT_BUDGET).unwrap();
-    let Name::Symbol(symbol) = parsed.name() else {
-        panic!("not a symbol");
-    };
-    let Local::Function(function) = symbol.local() else {
-        panic!("not a function");
-    };
-    assert_eq!(function.name(), "regexp/syntax.op");
-    assert_eq!(function.receiver().unwrap().ty, b"onePassInst");
+fn parses_other_local_symbols() {
+    let package = (Kind::Package, "main");
+    for (name, kind, parts) in [
+        ("main..inittask", Kind::InitTask, &[package][..]),
+        (
+            "main..stmp_31<1>",
+            Kind::StaticTemp,
+            &[package, (Kind::Index, "31"), (Kind::Version, "1")],
+        ),
+        (
+            "main..dict.F[int]",
+            Kind::Dictionary,
+            &[package, (Kind::Type, "F[int]")],
+        ),
+        (
+            "main..interfaceSwitch.0",
+            Kind::InterfaceSwitch,
+            &[package, (Kind::Index, "0")],
+        ),
+        (
+            "main..typeAssert.1",
+            Kind::TypeAssert,
+            &[package, (Kind::Index, "1")],
+        ),
+        (
+            "main..gobytes.2",
+            Kind::GoBytes,
+            &[package, (Kind::Index, "2")],
+        ),
+        (
+            "main.glob..func1",
+            Kind::GlobalClosure,
+            &[package, (Kind::Name, "func1")],
+        ),
+        (
+            "gcbits.0100",
+            Kind::Data,
+            &[(Kind::Name, "gcbits"), (Kind::Payload, "0100")],
+        ),
+    ] {
+        check(name, (kind, NodeData::None, None), parts);
+        assert_eq!(text(name), name);
+    }
 }
 
 #[test]
 fn splits_object_file_versions() {
-    assert_eq!(
-        parse_bytes_with_budget(b"fmt.Println", DEFAULT_BUDGET)
-            .unwrap()
-            .version(),
-        None
-    );
-    let parsed = parse_bytes_with_budget(b"fmt.Println<1>", DEFAULT_BUDGET).unwrap();
-    assert_eq!(parsed.version().as_deref(), Some("1"));
-    assert_eq!(parsed.to_string(), "fmt.Println<1>");
+    let version = |name: &str| {
+        let parsed = parse_bytes_with_budget(name.as_bytes(), DEFAULT_BUDGET).unwrap();
+        parsed.version().map(String::from)
+    };
+    assert_eq!(version("fmt.Println"), None);
+    assert_eq!(version("fmt.Println<1>").as_deref(), Some("1"));
+    assert_eq!(text("fmt.Println<1>"), "fmt.Println<1>");
     assert!(parse_bytes_with_budget(b"fmt.Println<x>", DEFAULT_BUDGET).is_err());
     assert!(parse_bytes_with_budget(b"fmt.Println<>", DEFAULT_BUDGET).is_err());
 }
 
 #[test]
 fn parses_specials() {
-    let parsed = parse_bytes_with_budget(b"go:itab.*os.File,io.Writer", DEFAULT_BUDGET).unwrap();
-    let Name::Special(Special::Itab { concrete, iface }) = parsed.name() else {
-        panic!("not an itab");
-    };
-    assert_eq!(concrete, b"*os.File");
-    assert_eq!(iface, b"io.Writer");
-
-    let parsed = parse_bytes_with_budget(b"go:string.\"100%\"", DEFAULT_BUDGET).unwrap();
-    let Name::Special(Special::String { payload }) = parsed.name() else {
-        panic!("not a string symbol");
-    };
-    assert_eq!(payload, b"\"100%\"");
-
-    let parsed = parse_bytes_with_budget(b"go:buildid", DEFAULT_BUDGET).unwrap();
-    let Name::Special(Special::Other { kind, payload }) = parsed.name() else {
-        panic!("not a special");
-    };
-    assert_eq!(kind, b"buildid");
-    assert_eq!(payload, b"");
+    check(
+        "go:itab.*os.File,io.Writer",
+        (Kind::InterfaceTable, NodeData::None, None),
+        &[(Kind::Type, "*os.File"), (Kind::Type, "io.Writer")],
+    );
+    check(
+        "go:string.\"100%\"",
+        (Kind::String, NodeData::None, Some("\"100%\"")),
+        &[],
+    );
+    check(
+        "go:buildid",
+        (Kind::Special, NodeData::None, None),
+        &[(Kind::Name, "buildid")],
+    );
+    check(
+        "go:info.int",
+        (Kind::Special, NodeData::None, None),
+        &[(Kind::Name, "info"), (Kind::Payload, "int")],
+    );
+    check(
+        "go.shape.int",
+        (Kind::Shape, NodeData::None, Some("int")),
+        &[],
+    );
 }
 
 #[test]
@@ -262,11 +321,10 @@ fn strips_abi_markers() {
 #[test]
 fn parses_constants() {
     let parsed = parse_bytes_with_budget(b"$f64.3ff0000000000000", DEFAULT_BUDGET).unwrap();
-    let Name::Constant(constant) = parsed.name() else {
-        panic!("not a constant");
-    };
-    assert_eq!(constant.class(), ConstantClass::F64);
-    assert_eq!(constant.value(), "3ff0000000000000");
+    let root = parsed.root();
+    assert_eq!(root.kind(), Kind::Constant);
+    assert_eq!(root.data(), NodeData::Constant(ConstantClass::F64));
+    assert_eq!(root.text(), Some(&b"3ff0000000000000"[..]));
     assert_eq!(text("$i64.0000000000000001"), "$i64.0000000000000001");
 }
 
@@ -338,12 +396,8 @@ fn middle_dot_separators_are_accepted() {
 fn package_paths_are_decoded() {
     let parsed =
         parse_bytes_with_budget(b"gopkg.in/yaml%2ev3.F[go.shape.int]", DEFAULT_BUDGET).unwrap();
-    let Name::Symbol(symbol) = parsed.name() else {
-        panic!("not a symbol");
-    };
-    let package = symbol.package().unwrap();
-    assert_eq!(package.raw(), "gopkg.in/yaml%2ev3");
-    assert_eq!(package.decoded().to_string(), "gopkg.in/yaml.v3");
+    let package = parsed.root().child(0).unwrap();
+    assert_eq!(package.text(), Some(&b"gopkg.in/yaml%2ev3"[..]));
     assert_eq!(parsed.to_string(), "gopkg.in/yaml.v3.F[go.shape.int]");
 }
 
@@ -415,17 +469,4 @@ fn valid_unicode_text_stays_verbatim() {
     assert_eq!(ast.to_string(), "runtime.memequal64.f");
     let ast = parse_with("type:.eq.pkg.Föö".as_bytes()).unwrap();
     assert_eq!(ast.to_string(), "type:.eq.pkg.Föö");
-}
-
-#[test]
-fn suffix_lists_are_reported() {
-    let parsed = parse_bytes_with_budget(b"pkg.F.func1.func2.func3", DEFAULT_BUDGET).unwrap();
-    let Name::Symbol(symbol) = parsed.name() else {
-        panic!("not a symbol");
-    };
-    let Local::Function(function) = symbol.local() else {
-        panic!("not a function");
-    };
-    assert_eq!(function.suffixes().len(), 3);
-    assert!(matches!(function.suffixes()[0], Suffix::Closure(b"1")));
 }

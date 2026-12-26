@@ -19,12 +19,13 @@ use core::panic::{RefUnwindSafe, UnwindSafe};
     feature = "cpp-msvc",
     feature = "cpp-gnu-v2",
     feature = "swift",
+    feature = "kotlin-native",
     feature = "d"
 ))]
 mod list;
 #[cfg(target_has_atomic = "ptr")]
 mod lock;
-#[cfg(feature = "d")]
+#[cfg(any(feature = "kotlin-native", feature = "d"))]
 mod plain;
 #[cfg(target_has_atomic = "ptr")]
 mod pool;
@@ -44,6 +45,7 @@ mod text;
     feature = "cpp-msvc",
     feature = "cpp-gnu-v2",
     feature = "swift",
+    feature = "kotlin-native",
     feature = "d"
 ))]
 pub use list::Links;
@@ -52,14 +54,15 @@ pub use list::Links;
     feature = "cpp-msvc",
     feature = "cpp-gnu-v2",
     feature = "swift",
+    feature = "kotlin-native",
     feature = "d"
 ))]
 pub use list::List;
-#[cfg(feature = "d")]
+#[cfg(any(feature = "kotlin-native", feature = "d"))]
 pub use plain::Mark;
-#[cfg(feature = "d")]
+#[cfg(any(feature = "kotlin-native", feature = "d"))]
 pub(crate) use plain::plain_nodes;
-#[cfg(feature = "d")]
+#[cfg(any(feature = "kotlin-native", feature = "d"))]
 pub use plain::{Plain, Vocabulary};
 use pool::Lease;
 pub use pool::{Loan, Pool, SharedPool};

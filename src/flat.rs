@@ -1,7 +1,11 @@
-//! Trees of the backends whose symbols are a root and a few parts.
+//! Trees of the backends whose symbols are a root and its parts.
 //!
-//! Such a tree is stored in its `Ast` and needs no allocator. `flat_nodes`
-//! gives it the same public `NodeRef` as a tree in an arena.
+//! Such a tree is stored in its `Ast`. A [`Flat`] has a fixed number of parts at
+//! most and needs no allocator; a [`Long`] allocates only for a long list.
+//! `flat_nodes` gives both the same public `NodeRef` as a tree in an arena.
+
+#[cfg(any(feature = "go", feature = "jni", feature = "ada", feature = "delphi"))]
+use alloc::vec::Vec;
 
 /// One node.
 #[derive(Debug, Clone, Copy)]
@@ -11,7 +15,14 @@ pub struct Node<'a, K, D> {
     pub(crate) data: D,
 }
 
+impl<'a, K, D> Node<'a, K, D> {
+    pub(crate) const fn new(kind: K, data: D, text: Option<&'a [u8]>) -> Self {
+        Self { text, kind, data }
+    }
+}
+
 /// A root and up to `N` children, which have none.
+#[cfg(any(feature = "objc", feature = "fortran", feature = "ocaml"))]
 #[derive(Debug, Clone, Copy)]
 pub struct Flat<'a, K, D, const N: usize> {
     pub(crate) root: Node<'a, K, D>,
@@ -20,14 +31,10 @@ pub struct Flat<'a, K, D, const N: usize> {
     len: usize,
 }
 
+#[cfg(any(feature = "objc", feature = "fortran", feature = "ocaml"))]
 impl<'a, K: Copy, D: Copy, const N: usize> Flat<'a, K, D, N> {
-    /// A tree of one node with text.
-    pub(crate) const fn leaf(kind: K, data: D, text: &'a [u8]) -> Self {
-        let root = Node {
-            text: Some(text),
-            kind,
-            data,
-        };
+    /// A tree of one node.
+    pub(crate) const fn leaf(root: Node<'a, K, D>) -> Self {
         Self {
             root,
             parts: [root; N],
@@ -35,17 +42,21 @@ impl<'a, K: Copy, D: Copy, const N: usize> Flat<'a, K, D, N> {
         }
     }
 
-    /// A tree whose root has the children `parts`.
-    pub(crate) const fn parent(kind: K, data: D, parts: [Node<'a, K, D>; N]) -> Self {
-        Self {
-            root: Node {
-                text: None,
-                kind,
-                data,
-            },
-            parts,
-            len: N,
+    /// A tree whose root has the children `parts`, at most `N` of them.
+    pub(crate) fn parent(
+        kind: K,
+        data: D,
+        parts: impl IntoIterator<Item = Node<'a, K, D>>,
+    ) -> Self {
+        let mut tree = Self::leaf(Node::new(kind, data, None));
+        for part in parts {
+            debug_assert!(tree.len < N, "no room for a part");
+            if let Some(slot) = tree.parts.get_mut(tree.len) {
+                *slot = part;
+                tree.len += 1;
+            }
         }
+        tree
     }
 
     /// The children of the root.
@@ -54,11 +65,71 @@ impl<'a, K: Copy, D: Copy, const N: usize> Flat<'a, K, D, N> {
     }
 }
 
+/// A root and its children, which have none. More than `N` are allocated.
+#[cfg(any(feature = "go", feature = "jni", feature = "ada", feature = "delphi"))]
+#[derive(Debug, Clone)]
+pub struct Long<'a, K, D, const N: usize> {
+    pub(crate) root: Node<'a, K, D>,
+    /// The children, then fillers.
+    few: [Node<'a, K, D>; N],
+    len: usize,
+    /// All of them when there are more than `N`.
+    many: Vec<Node<'a, K, D>>,
+}
+
+#[cfg(any(feature = "go", feature = "jni", feature = "ada", feature = "delphi"))]
+impl<'a, K: Copy, D: Copy, const N: usize> Long<'a, K, D, N> {
+    /// A tree of one node so far.
+    pub(crate) const fn new(root: Node<'a, K, D>) -> Self {
+        Self {
+            root,
+            few: [root; N],
+            len: 0,
+            many: Vec::new(),
+        }
+    }
+
+    /// Add a child after the others.
+    pub(crate) fn push(&mut self, part: Node<'a, K, D>) {
+        if let Some(slot) = self.few.get_mut(self.len) {
+            *slot = part;
+            self.len += 1;
+            return;
+        }
+        if self.many.is_empty() {
+            self.many.reserve(2 * N);
+            self.many.extend_from_slice(&self.few);
+        }
+        self.many.push(part);
+    }
+
+    /// The children of the root.
+    pub(crate) fn parts(&self) -> &[Node<'a, K, D>] {
+        if self.many.is_empty() {
+            self.few.get(..self.len).unwrap_or_default()
+        } else {
+            &self.many
+        }
+    }
+}
+
+#[cfg(any(feature = "ada", feature = "delphi"))]
+impl<K, D, const N: usize> crate::symbol::flat::Scopes for Long<'_, K, D, N>
+where
+    K: core::fmt::Debug + Copy + Send + Sync + core::panic::RefUnwindSafe,
+    D: core::fmt::Debug + Copy + Send + Sync + core::panic::RefUnwindSafe,
+{
+    fn scope(&self, index: usize) -> &[u8] {
+        let part = self.parts().get(index);
+        part.and_then(|part| part.text).unwrap_or_default()
+    }
+}
+
 /// Define the public `NodeRef`, `Children` and `ChildIter` of a backend, whose
 /// module has `Kind` and `NodeData` in scope.
 macro_rules! flat_nodes {
     () => {
-        type Stored<'t> = $crate::flat::Node<'t, Kind, NodeData>;
+        pub(super) type Stored<'t> = $crate::flat::Node<'t, Kind, NodeData>;
 
         /// A handle to one node, borrowed from its [`Ast`](super::Ast).
         ///
@@ -71,14 +142,10 @@ macro_rules! flat_nodes {
         }
 
         impl<'t> NodeRef<'t> {
-            pub(super) fn root<const N: usize>(
-                tree: &'t $crate::flat::Flat<'_, Kind, NodeData, N>,
-            ) -> Self {
+            pub(super) const fn root(node: &'t Stored<'t>, nodes: &'t [Stored<'t>]) -> Self {
                 Self {
-                    node: &tree.root,
-                    children: Children {
-                        nodes: tree.parts(),
-                    },
+                    node,
+                    children: Children { nodes },
                 }
             }
 
@@ -251,3 +318,9 @@ macro_rules! flat_nodes {
 }
 
 pub(crate) use flat_nodes;
+
+#[cfg(all(
+    test,
+    any(feature = "go", feature = "jni", feature = "ada", feature = "delphi")
+))]
+mod tests;

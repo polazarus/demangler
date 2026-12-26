@@ -6,182 +6,150 @@
 
 use core::fmt;
 
-use super::node::{Function, Symbol, Type, TypeArgument, TypeParameter, Variance};
-use super::text::text;
-use crate::parse::Escape;
+use super::node::{Children, Kind, NodeData, NodeRef};
+use crate::parse::{Escape, write_escaped};
 
-/// Write a parsed symbol.
-pub fn print<W: fmt::Write + ?Sized>(symbol: &Symbol<'_>, out: &mut W) -> fmt::Result {
-    match symbol {
-        Symbol::Function(function) => print_function(function, out),
-        Symbol::Type(ty) => print_type(ty, out),
-        Symbol::Class(path)
-        | Symbol::Property(path)
-        | Symbol::Object(path)
-        | Symbol::Field(path)
-        | Symbol::TypeAlias(path)
-        | Symbol::Package(path)
-        | Symbol::Namespace(path)
-        | Symbol::Variable(path) => print_path(path, out),
+/// Write the parsed symbol `root`.
+pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    match root.kind() {
+        Kind::Function => print_function(root, out),
+        Kind::TypeSymbol => print_list(root.children(), "", out),
+        _ => print_path(root, out),
     }
 }
 
+/// Write the text of `node`.
+fn print_text<W: fmt::Write + ?Sized>(node: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    write_escaped(out, node.text().unwrap_or_default(), Escape::Identifier)
+}
+
 /// Write a qualified path, decoding the `#` member separator to `.`.
-fn print_path<W: fmt::Write + ?Sized>(path: &[u8], out: &mut W) -> fmt::Result {
-    for ch in text(path, Escape::Identifier).chars() {
-        if ch == '#' {
+fn print_path<W: fmt::Write + ?Sized>(node: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    let path = node.text().unwrap_or_default();
+    for (index, part) in path.split(|byte| *byte == b'#').enumerate() {
+        if index > 0 {
             out.write_char('.')?;
-        } else {
-            out.write_char(ch)?;
         }
+        write_escaped(out, part, Escape::Identifier)?;
     }
     Ok(())
 }
 
 /// Write a parsed function.
-fn print_function<W: fmt::Write + ?Sized>(function: &Function<'_>, out: &mut W) -> fmt::Result {
-    if function.is_static() {
-        out.write_str("static ")?;
-    }
-    if function.is_suspend() {
-        out.write_str("suspend ")?;
-    }
-    print_path(function.path, out)?;
-    out.write_char('.')?;
-    out.write_str(&function.name())?;
-    if let Some(companion) = function.companion() {
-        out.write_str(" companion@")?;
-        out.write_str(&companion)?;
-    }
-    if function.has_signature() {
-        if !function.context_params().is_empty() {
-            out.write_str(" context(")?;
-            print_types(function.context_params(), out)?;
-            out.write_char(')')?;
+fn print_function<W: fmt::Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    if let NodeData::Function(modifiers) = root.data() {
+        if modifiers.is_static {
+            out.write_str("static ")?;
         }
-        if let Some(receiver) = function.receiver() {
-            out.write_char('@')?;
-            print_type(receiver, out)?;
-        }
-        out.write_char('(')?;
-        print_types(function.params(), out)?;
-        out.write_char(')')?;
-        if !function.type_params().is_empty() {
-            print_type_parameters(function.type_params(), out)?;
-        }
-        if let Some(ret) = function.return_type() {
-            out.write_str(": ")?;
-            print_type(ret, out)?;
+        if modifiers.is_suspend {
+            out.write_str("suspend ")?;
         }
     }
-    if let Some(platform) = function.platform() {
-        out.write_str(" %")?;
-        out.write_str(&platform)?;
+    for part in root.children() {
+        let children = part.children();
+        match part.kind() {
+            Kind::Path => print_path(part, out)?,
+            Kind::Name => {
+                out.write_char('.')?;
+                print_text(part, out)?;
+            }
+            Kind::Companion => {
+                out.write_str(" companion@")?;
+                print_text(part, out)?;
+            }
+            Kind::ContextParameters => {
+                out.write_str(" context(")?;
+                print_list(children, ", ", out)?;
+                out.write_char(')')?;
+            }
+            Kind::Receiver => {
+                out.write_char('@')?;
+                print_list(children, "", out)?;
+            }
+            Kind::Parameters => {
+                out.write_char('(')?;
+                print_list(children, ", ", out)?;
+                out.write_char(')')?;
+            }
+            Kind::TypeParameters => {
+                out.write_char('<')?;
+                print_list(children, ", ", out)?;
+                out.write_char('>')?;
+            }
+            Kind::Result => {
+                out.write_str(": ")?;
+                print_list(children, "", out)?;
+            }
+            // The suffix is compiler data, so it is printed as written.
+            _ => {
+                out.write_str(" %")?;
+                write_escaped(out, part.text().unwrap_or_default(), Escape::Verbatim)?;
+            }
+        }
     }
     Ok(())
 }
 
-/// Write a comma-separated list of types.
-fn print_types<W: fmt::Write + ?Sized>(types: &[Type<'_>], out: &mut W) -> fmt::Result {
-    for (index, ty) in types.iter().enumerate() {
-        if index > 0 {
-            out.write_str(", ")?;
-        }
-        print_type(ty, out)?;
-    }
-    Ok(())
-}
-
-/// Write a type-parameter list.
-fn print_type_parameters<W: fmt::Write + ?Sized>(
-    parameters: &[TypeParameter<'_>],
+/// Write `nodes` with `separator` between them.
+fn print_list<W: fmt::Write + ?Sized>(
+    nodes: Children<'_>,
+    separator: &str,
     out: &mut W,
 ) -> fmt::Result {
-    out.write_char('<')?;
-    for (index, parameter) in parameters.iter().enumerate() {
+    for (index, node) in nodes.iter().enumerate() {
         if index > 0 {
-            out.write_str(", ")?;
+            out.write_str(separator)?;
         }
-        out.write_char('T')?;
-        write!(out, "{}", parameter.index())?;
-        if !parameter.bounds().is_empty() {
-            out.write_str(": ")?;
-            for (bound_index, bound) in parameter.bounds().iter().enumerate() {
-                if bound_index > 0 {
-                    out.write_str(" & ")?;
-                }
-                print_type(bound, out)?;
-            }
-        }
+        print_node(node, out)?;
     }
-    out.write_char('>')
+    Ok(())
 }
 
-/// Write one type.
-fn print_type<W: fmt::Write + ?Sized>(ty: &Type<'_>, out: &mut W) -> fmt::Result {
-    match ty {
-        Type::Class {
-            name,
-            arguments,
-            nullable,
-        } => {
-            out.write_str(&text(name, Escape::Identifier))?;
-            if !arguments.is_empty() {
-                print_type_arguments(arguments, out)?;
+/// Write one type, type argument or type parameter.
+fn print_node<W: fmt::Write + ?Sized>(node: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    let children = node.children();
+    match (node.kind(), node.data()) {
+        (Kind::TypeParameter, NodeData::Index(index)) => {
+            write!(out, "T{index}")?;
+            if !children.is_empty() {
+                out.write_str(": ")?;
             }
-            if *nullable {
-                out.write_char('?')?;
-            }
-            Ok(())
+            print_list(children, " & ", out)
         }
-        Type::TypeParameter {
-            container,
-            index,
-            nullable,
-        } => {
-            out.write_char('T')?;
-            write!(out, "{container}:{index}")?;
-            if *nullable {
-                out.write_char('?')?;
-            }
-            Ok(())
+        (
+            Kind::TypeParameterType,
+            NodeData::Reference {
+                container,
+                index,
+                nullable,
+            },
+        ) => {
+            write!(out, "T{container}:{index}")?;
+            out.write_str(if nullable { "?" } else { "" })
         }
-        Type::Dynamic => out.write_str("dynamic"),
-        Type::Error => out.write_str("<ERROR CLASS>"),
-        Type::Flexible { lower, upper } => {
-            print_type(lower, out)?;
-            out.write_str("..")?;
-            print_type(upper, out)
+        (Kind::Projection, NodeData::Variance(variance)) => {
+            out.write_str(variance.as_str())?;
+            out.write_char(' ')?;
+            print_list(children, "", out)
         }
-        Type::Vararg(inner) => {
+        (Kind::Star, _) => out.write_char('*'),
+        (Kind::Dynamic, _) => out.write_str("dynamic"),
+        (Kind::Error, _) => out.write_str("<ERROR CLASS>"),
+        (Kind::Flexible, _) => print_list(children, "..", out),
+        (Kind::Vararg, _) => {
             out.write_str("vararg ")?;
-            print_type(inner, out)
+            print_list(children, "", out)
         }
-    }
-}
-
-/// Write a type-argument list.
-fn print_type_arguments<W: fmt::Write + ?Sized>(
-    arguments: &[TypeArgument<'_>],
-    out: &mut W,
-) -> fmt::Result {
-    out.write_char('<')?;
-    for (index, argument) in arguments.iter().enumerate() {
-        if index > 0 {
-            out.write_str(", ")?;
-        }
-        match argument {
-            TypeArgument::Star => out.write_char('*')?,
-            TypeArgument::Type { variance, ty } => {
-                if *variance != Variance::Invariant {
-                    out.write_str(variance.as_str())?;
-                    out.write_char(' ')?;
-                }
-                print_type(ty, out)?;
+        (_, data) => {
+            print_text(node, out)?;
+            if !children.is_empty() {
+                out.write_char('<')?;
+                print_list(children, ", ", out)?;
+                out.write_char('>')?;
             }
+            out.write_str(if data == NodeData::Nullable { "?" } else { "" })
         }
     }
-    out.write_char('>')
 }
 
 #[cfg(test)]

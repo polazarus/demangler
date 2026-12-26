@@ -69,17 +69,11 @@ const PART_FRAGMENT: &[u8] = b".part.";
 
 /// A symbol that is one name.
 const fn leaf(kind: Kind, text: &[u8]) -> Tree<'_> {
-    Tree::leaf(kind, NodeData::None, text)
+    Tree::leaf(Node::new(kind, NodeData::None, Some(text)))
 }
 
 /// A symbol made of `unit` and something in it.
-const fn pair<'a>(
-    kind: Kind,
-    data: NodeData,
-    unit: &'a [u8],
-    part: Kind,
-    text: &'a [u8],
-) -> Tree<'a> {
+fn pair<'a>(kind: Kind, data: NodeData, unit: &'a [u8], part: Kind, text: &'a [u8]) -> Tree<'a> {
     let unit = Node {
         text: Some(unit),
         kind: Kind::Unit,

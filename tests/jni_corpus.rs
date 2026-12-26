@@ -224,26 +224,33 @@ fn primitive_byte(primitive: demangler::jni::Primitive) -> char {
 
 /// Re-encode a parsed name with the JNI escaping rules.
 fn encode(ast: &demangler::jni::Ast<'_>) -> String {
+    use demangler::jni::NodeData;
+
     let mut symbol = String::from("Java_");
-    encode_name(ast.class(), &mut symbol);
+    encode_name(&ast.class(), &mut symbol);
     symbol.push('_');
-    encode_name(ast.method(), &mut symbol);
-    if let Some(descriptor) = ast.descriptor() {
+    encode_name(&ast.method(), &mut symbol);
+    let root = ast.root();
+    if root.data() == NodeData::Signature {
         symbol.push_str("__");
-        for argument in descriptor.args() {
-            for _ in 0..argument.dimensions() {
-                symbol.push_str("_3");
+    }
+    for argument in root.children().iter().skip(2) {
+        let text = std::str::from_utf8(argument.text().unwrap()).unwrap();
+        match argument.data() {
+            NodeData::Primitive {
+                element,
+                dimensions,
+            } => {
+                symbol.push_str(&"_3".repeat(dimensions.into()));
+                symbol.push(primitive_byte(element));
             }
-            match argument.element() {
-                demangler::jni::Element::Primitive(primitive) => {
-                    symbol.push(primitive_byte(*primitive));
-                }
-                demangler::jni::Element::Object(name) => {
-                    symbol.push('L');
-                    encode_name(name, &mut symbol);
-                    symbol.push_str("_2");
-                }
+            NodeData::Object { dimensions } => {
+                symbol.push_str(&"_3".repeat(dimensions.into()));
+                symbol.push('L');
+                symbol.push_str(text);
+                symbol.push_str("_2");
             }
+            data => panic!("not an argument: {data:?}"),
         }
     }
     symbol

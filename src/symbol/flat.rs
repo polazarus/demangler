@@ -19,6 +19,13 @@ pub struct Escapes {
     pub(crate) write: Write,
 }
 
+/// A tree some of whose parts are scopes.
+#[cfg(any(feature = "ada", feature = "delphi"))]
+pub trait Scopes: fmt::Debug + Send + Sync + core::panic::RefUnwindSafe {
+    /// The text of the part at `index`.
+    fn scope(&self, index: usize) -> &[u8];
+}
+
 /// One name.
 #[derive(Debug, Clone, Copy)]
 pub struct Name<'d> {
@@ -100,11 +107,14 @@ pub struct Names<'d> {
     pub(crate) args: bool,
     /// The name directly around it.
     pub(crate) near: &'d [u8],
-    /// Further scopes, outermost first.
-    pub(crate) scopes: &'d [&'d [u8]],
+    /// Further scopes: a tree, and the range of its parts they are, outermost
+    /// first.
+    #[cfg(any(feature = "ada", feature = "delphi"))]
+    pub(crate) scopes: Option<(&'d dyn Scopes, core::ops::Range<usize>)>,
     /// The outermost scope.
     pub(crate) outer: &'d [u8],
-    /// The bytes that separate names in `outer`; none when it is one name.
+    /// The bytes that separate names in `outer`; none when it is one name. One
+    /// that also starts an escape separates nothing before a digit.
     pub(crate) separators: &'static [u8],
     pub(crate) escapes: Option<Escapes>,
 }
@@ -127,14 +137,17 @@ impl<'d> Names<'d> {
             name = core::mem::take(&mut self.near);
         }
         while name.is_empty() {
-            name = if let Some((last, rest)) = self.scopes.split_last() {
-                self.scopes = rest;
-                last
-            } else if self.outer.is_empty() {
+            #[cfg(any(feature = "ada", feature = "delphi"))]
+            if let Some((tree, range)) = &mut self.scopes
+                && let Some(index) = range.next_back()
+            {
+                name = tree.scope(index);
+                continue;
+            }
+            if self.outer.is_empty() {
                 return None;
-            } else {
-                self.last_segment()
-            };
+            }
+            name = self.last_segment();
         }
         Some(Name::new(name, args, self.escapes))
     }
@@ -142,7 +155,11 @@ impl<'d> Names<'d> {
     /// Take the last name off `outer`.
     fn last_segment(&mut self) -> &'d [u8] {
         let path = self.outer;
-        let separator = path.iter().rposition(|byte| self.separators.contains(byte));
+        let escape = self.escapes.map(|escapes| escapes.marker);
+        let separator = (0..path.len()).rev().find(|&at| {
+            self.separators.contains(&path[at])
+                && (escape != Some(path[at]) || !path.get(at + 1).is_some_and(u8::is_ascii_digit))
+        });
         let (rest, name) =
             separator.map_or((&path[..0], path), |at| (&path[..at], &path[at + 1..]));
         self.outer = rest;

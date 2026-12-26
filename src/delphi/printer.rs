@@ -8,60 +8,49 @@
 
 use core::fmt;
 
-use super::node::{Kind, Name, Type};
+use super::node::{Kind, NodeData, NodeRef};
 use crate::parse::{Escape, write_escaped};
 
-/// Render one linker name.
-pub fn print<W: fmt::Write + ?Sized>(name: &Name<'_>, out: &mut W) -> fmt::Result {
-    match name.kind {
-        Kind::Routine => {}
-        Kind::UnitVariable => out.write_str("U_$")?,
-        Kind::VirtualMethodTable => out.write_str("VMT_$")?,
-        Kind::RuntimeTypeInfo => out.write_str("RTTI_$")?,
-        Kind::TypeInit => out.write_str("INIT_$")?,
-        Kind::UnitInit => out.write_str("INIT$_$")?,
-        Kind::UnitFinalize => out.write_str("FINALIZE$_$")?,
-    }
-    if name.program {
-        out.write_str("P$")?;
-    }
-    write_escaped(out, name.unit, Escape::Identifier)?;
-    for scope in &name.scopes {
-        out.write_str(".")?;
-        write_escaped(out, scope, Escape::Identifier)?;
-    }
-    if let Some(member) = name.member {
-        out.write_str(".")?;
-        write_escaped(out, member, Escape::Identifier)?;
-        if name.kind == Kind::Routine {
-            out.write_str("(")?;
-            for (index, param) in name.params.iter().enumerate() {
-                if index > 0 {
-                    out.write_str(", ")?;
-                }
-                print_type(out, param)?;
+/// Render the linker name `root`.
+pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    out.write_str(match root.kind() {
+        Kind::UnitVariable => "U_$",
+        Kind::VirtualMethodTable => "VMT_$",
+        Kind::RuntimeTypeInfo => "RTTI_$",
+        Kind::TypeInit => "INIT_$",
+        Kind::UnitInit => "INIT$_$",
+        Kind::UnitFinalize => "FINALIZE$_$",
+        _ => "",
+    })?;
+    let mut parameters = 0;
+    for part in root.children() {
+        match part.kind() {
+            Kind::Unit => {}
+            Kind::Program => out.write_str("P$")?,
+            Kind::Parameter => {
+                out.write_str(if parameters == 0 { "(" } else { ", " })?;
+                parameters += 1;
             }
-            out.write_str(")")?;
-            if let Some(result) = &name.ret {
-                out.write_str(": ")?;
-                print_type(out, result)?;
-            }
+            Kind::Result => out.write_str(if parameters == 0 { "(): " } else { "): " })?,
+            _ => out.write_str(".")?,
         }
-        if name.indirect {
-            out.write_str("$indirect")?;
+        match part.data() {
+            NodeData::ArrayOf => out.write_str("array of ")?,
+            NodeData::ArrayOfConst => out.write_str("array of const")?,
+            _ => {}
         }
+        write_escaped(out, part.text().unwrap_or_default(), Escape::Identifier)?;
+    }
+    if root.kind() == Kind::Routine {
+        // A result has closed the list.
+        match root.children().last().map(NodeRef::kind) {
+            Some(Kind::Result) => {}
+            Some(Kind::Parameter) => out.write_str(")")?,
+            _ => out.write_str("()")?,
+        }
+    }
+    if root.data() == NodeData::Indirect {
+        out.write_str("$indirect")?;
     }
     Ok(())
-}
-
-/// Render one parameter or result type token.
-fn print_type<W: fmt::Write + ?Sized>(out: &mut W, ty: &Type<'_>) -> fmt::Result {
-    match ty {
-        Type::Named(name) => write_escaped(out, name, Escape::Identifier),
-        Type::ArrayOf(element) => {
-            out.write_str("array of ")?;
-            write_escaped(out, element, Escape::Identifier)
-        }
-        Type::ArrayOfConst => out.write_str("array of const"),
-    }
 }

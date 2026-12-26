@@ -916,3 +916,251 @@ fn coff_decorations_are_not_decoded_without_their_feature() {
         assert_eq!(demangled.to_string(), symbol, "{symbol}");
     }
 }
+
+/// Seeds of the backends whose trees are a root and its parts, plus the nested
+/// trees that are not shared.
+#[cfg(any(
+    feature = "go",
+    feature = "objc",
+    feature = "kotlin-native",
+    feature = "d",
+    feature = "jni",
+    feature = "ada",
+    feature = "fortran",
+    feature = "delphi",
+    feature = "ocaml"
+))]
+const TREE_SEEDS: &[(Scheme, &str)] = &[
+    #[cfg(feature = "go")]
+    (
+        Scheme::Go,
+        "a%2eb/c.(*T[int]).M.func1.gowrap2-range3.4.N.jump5-fm<1>",
+    ),
+    #[cfg(feature = "go")]
+    (Scheme::Go, "go:itab.*os.File,io.Writer"),
+    #[cfg(feature = "go")]
+    (Scheme::Go, "type:.eq.main.Pair[string,int]"),
+    #[cfg(feature = "objc")]
+    (Scheme::ObjC, "-[Foo(Bar) a:b:]"),
+    #[cfg(feature = "objc")]
+    (Scheme::ObjC, "_OBJC_IVAR_$_Foo._ivar"),
+    #[cfg(feature = "kotlin-native")]
+    (
+        Scheme::KotlinNative,
+        "kfun:a.B#f@kotlin.Array<out|a.C>(kotlin.Int?;0:1...){0\u{a7}<a.D&a.E>}[a.F~<dynamic>]",
+    ),
+    #[cfg(feature = "kotlin-native")]
+    (
+        Scheme::KotlinNative,
+        "kfun:a#f(kotlin.A){}kotlin.B(kotlin.C){}kotlin.D",
+    ),
+    #[cfg(feature = "d")]
+    (Scheme::D, "_D3app__T3BoxTiZQh3getMFHAyaiZi"),
+    #[cfg(feature = "jni")]
+    (
+        Scheme::Jni,
+        "Java_a_1b_C_00024D_m_0d83d_0de00__I_3_3Ljava_lang_String_2JZ_3BLa_b_2",
+    ),
+    #[cfg(feature = "ada")]
+    (Scheme::Ada, "a__b__c__d__e_1__f___elabb"),
+    #[cfg(feature = "ada")]
+    (Scheme::Ada, "pkg__prot__wait_B4s"),
+    #[cfg(feature = "fortran")]
+    (Scheme::Fortran, "__fprobe_MOD___vtab_fprobe_Point"),
+    #[cfg(feature = "delphi")]
+    (
+        Scheme::Delphi,
+        "U1$_$TA_$_TB_$__$$_F$LONGINT$array_of_BYTE$array_of_const$X$Y$Z$$BOOLEAN",
+    ),
+    #[cfg(feature = "ocaml")]
+    (Scheme::OCaml, "camlOps.$2b$2b_270"),
+];
+
+/// The number of nodes in a tree, and its nodes, whose text must be a part of
+/// `symbol`.
+#[cfg(any(
+    feature = "go",
+    feature = "objc",
+    feature = "kotlin-native",
+    feature = "d",
+    feature = "jni",
+    feature = "ada",
+    feature = "fortran",
+    feature = "delphi",
+    feature = "ocaml"
+))]
+fn read_tree(demangled: &demangler::Demangled<'_>, symbol: &[u8]) -> (usize, String) {
+    use demangler::{AstRef, Node};
+
+    fn walk<'t>(node: impl Node<'t>, symbol: &[u8], nodes: &mut usize) {
+        *nodes += 1;
+        if let Some(text) = node.text_bytes() {
+            let inside = symbol.as_ptr_range();
+            assert!(text.is_empty() || inside.contains(&text.as_ptr()));
+        }
+        for child in node.children() {
+            walk(child, symbol, nodes);
+        }
+    }
+
+    let mut nodes = 0;
+    let shown = match demangled.ast().expect("a tree") {
+        #[cfg(feature = "go")]
+        AstRef::Go(ast) => {
+            walk(ast.root(), symbol, &mut nodes);
+            format!("{:?}", ast.root())
+        }
+        #[cfg(feature = "objc")]
+        AstRef::ObjC(ast) => {
+            walk(ast.root(), symbol, &mut nodes);
+            format!("{:?}", ast.root())
+        }
+        #[cfg(feature = "kotlin-native")]
+        AstRef::KotlinNative(ast) => {
+            walk(ast.root(), symbol, &mut nodes);
+            format!("{:?}", ast.root())
+        }
+        #[cfg(feature = "d")]
+        AstRef::D(ast) => {
+            walk(ast.root(), symbol, &mut nodes);
+            format!("{:?}", ast.root())
+        }
+        #[cfg(feature = "jni")]
+        AstRef::Jni(ast) => {
+            walk(ast.root(), symbol, &mut nodes);
+            format!("{:?}", ast.root())
+        }
+        #[cfg(feature = "ada")]
+        AstRef::Ada(ast) => {
+            walk(ast.root(), symbol, &mut nodes);
+            format!("{:?}", ast.root())
+        }
+        #[cfg(feature = "fortran")]
+        AstRef::Fortran(ast) => {
+            walk(ast.root(), symbol, &mut nodes);
+            format!("{:?}", ast.root())
+        }
+        #[cfg(feature = "delphi")]
+        AstRef::Delphi(ast) => {
+            walk(ast.root(), symbol, &mut nodes);
+            format!("{:?}", ast.root())
+        }
+        #[cfg(feature = "ocaml")]
+        AstRef::OCaml(ast) => {
+            walk(ast.root(), symbol, &mut nodes);
+            format!("{:?}", ast.root())
+        }
+        other => panic!("{other:?}"),
+    };
+    (nodes, shown)
+}
+
+/// Parse `symbol`, read its tree and print it. The tree must have no more nodes than
+/// the symbol can spell, and stay the same when its memory comes from an earlier
+/// result.
+#[cfg(any(
+    feature = "go",
+    feature = "objc",
+    feature = "kotlin-native",
+    feature = "d",
+    feature = "jni",
+    feature = "ada",
+    feature = "fortran",
+    feature = "delphi",
+    feature = "ocaml"
+))]
+fn check_tree(warm: &Demangler, scheme: Scheme, symbol: &[u8]) -> bool {
+    let Ok(demangled) = warm.demangle_bytes_with_scheme(scheme, symbol) else {
+        return false;
+    };
+    let tree = read_tree(&demangled, symbol);
+    // D back references repeat a part, within the budget of nodes.
+    let most = 2 * symbol.len() + 8;
+    assert!(
+        tree.0 <= most || scheme == Scheme::D,
+        "{} nodes: {}",
+        tree.0,
+        symbol.escape_ascii()
+    );
+    let fresh = Demangler::new();
+    let fresh = fresh.demangle_bytes_with_scheme(scheme, symbol).unwrap();
+    assert_eq!(demangled.to_string(), fresh.to_string());
+    assert_eq!(tree, read_tree(&fresh, symbol));
+    true
+}
+
+#[cfg(any(
+    feature = "go",
+    feature = "objc",
+    feature = "kotlin-native",
+    feature = "d",
+    feature = "jni",
+    feature = "ada",
+    feature = "fortran",
+    feature = "delphi",
+    feature = "ocaml"
+))]
+#[test]
+fn fuzz_trees() {
+    let mut rng = Rng::new(0x7E_AF5E_u64);
+    let warm = Demangler::new();
+    for &(scheme, seed) in TREE_SEEDS {
+        let seed = seed.as_bytes();
+        assert!(check_tree(&warm, scheme, seed), "{}", seed.escape_ascii());
+        for end in 0..seed.len() {
+            let _ = check_tree(&warm, scheme, &seed[..end]);
+        }
+        for _ in 0..ITERATIONS {
+            let mut symbol = seed.to_vec();
+            for _ in 0..=rng.below(3) {
+                let at = rng.below(symbol.len());
+                let from = rng.below(symbol.len());
+                match rng.below(4) {
+                    // Any byte, a byte of the symbol, a repeated part or a cut.
+                    0 => symbol[at] = u8::try_from(rng.below(256)).unwrap(),
+                    1 => symbol[at] = symbol[from],
+                    2 => {
+                        let part = symbol[from.min(at)..=from.max(at)].to_vec();
+                        let _ = symbol.splice(at..at, part);
+                    }
+                    _ if symbol.len() > 1 => {
+                        let _ = symbol.remove(at);
+                    }
+                    _ => {}
+                }
+            }
+            let _ = check_tree(&warm, scheme, &symbol);
+        }
+    }
+}
+
+/// Symbols with a part that may be repeated.
+#[cfg(any(feature = "go", feature = "jni", feature = "ada", feature = "delphi"))]
+const LONG_SEEDS: &[(Scheme, &str, &str)] = &[
+    #[cfg(feature = "go")]
+    (Scheme::Go, "a.F", ".func1"),
+    #[cfg(feature = "jni")]
+    (Scheme::Jni, "Java_a_B_c__", "I"),
+    #[cfg(feature = "ada")]
+    (Scheme::Ada, "a", "__b"),
+    #[cfg(feature = "delphi")]
+    (Scheme::Delphi, "U_$$_F", "$X"),
+];
+
+/// Lists far longer than the room in a result, up to the input budget.
+#[cfg(any(feature = "go", feature = "jni", feature = "ada", feature = "delphi"))]
+#[test]
+fn long_lists_are_kept_whole() {
+    let warm = Demangler::new();
+    for &(scheme, start, part) in LONG_SEEDS {
+        let mut printed = 0;
+        for count in [1, 3, 4, 5, 6, 7, 8, 9, 10_000] {
+            let symbol = format!("{start}{}", part.repeat(count));
+            assert!(check_tree(&warm, scheme, symbol.as_bytes()), "{symbol}");
+            let text = warm.demangle_with_scheme(scheme, &symbol).unwrap();
+            let length = text.to_string().len();
+            assert!(length > printed, "{symbol}");
+            printed = length;
+        }
+    }
+}

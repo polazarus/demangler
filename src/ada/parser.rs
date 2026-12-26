@@ -13,9 +13,8 @@
 //! `_`; anything else is rejected. That is also why a compiler suffix can be
 //! recognised safely: an uppercase byte can never be part of a user identifier.
 
-use alloc::vec::Vec;
-
-use super::node::{Ast, MAX_INPUT_LEN, Name, ParseLimits, Suffix};
+use super::Ast;
+use super::node::{Kind, MAX_INPUT_LEN, NodeData, ParseLimits, Stored, Suffix, Tree};
 use crate::parse::{Cursor, State};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
@@ -39,19 +38,18 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     let base = u32::try_from(symbol.len() - qualified.len()).unwrap_or(u32::MAX);
     let mut cursor = Cursor::new(qualified, base, &mut state)?;
     charge(&mut cursor, qualified.len())?;
-    let (segments, generated) = parse_qualified(&mut cursor)?;
+    let mut tree = Tree::new(Stored::new(Kind::Name, NodeData::None, None));
+    let generated = parse_qualified(&mut cursor, &mut tree)?;
     // A name carries one suffix. An elaboration suffix attaches to a package or
     // subprogram name, not to a generated operation, entry or task subprogram;
     // rejecting the combination avoids inventing a name.
     if elab.is_some() && generated.is_some() {
         return Err(cursor.invalid());
     }
-    Ok(Ast {
-        name: Name {
-            segments,
-            suffix: elab.or(generated),
-        },
-    })
+    if let Some(suffix) = elab.or(generated) {
+        tree.root.data = NodeData::Suffix(suffix);
+    }
+    Ok(Ast { tree })
 }
 
 /// Charge `units` of work against the shared budget without moving the cursor.
@@ -96,47 +94,41 @@ fn split_elab_suffix(symbol: &[u8]) -> (&[u8], Option<Suffix>) {
 
 /// Parse the `__`-separated qualified name.
 ///
-/// Returns the identifier segments and the generated-subprogram suffix
+/// Adds the identifiers to `tree` and returns the generated-subprogram suffix
 /// (`N`/`P`, `_B<digits>s`, `_E<digits>s` or `TKB`) stripped from the last
 /// segment, if any.
 fn parse_qualified<'a>(
     cursor: &mut Cursor<'a, '_>,
-) -> Result<(Vec<&'a [u8]>, Option<Suffix>), ParseError> {
-    let mut segments = Vec::new();
+    tree: &mut Tree<'a>,
+) -> Result<Option<Suffix>, ParseError> {
     loop {
         let segment = parse_identifier(cursor)?;
+        tree.push(Stored::new(Kind::Identifier, NodeData::None, Some(segment)));
         match cursor.peek() {
-            None => {
-                segments.push(segment);
-                break;
-            }
+            None => break,
             Some(b'_') if cursor.peek_at(1) == Some(b'_') => {
                 advance(cursor, 2)?;
                 if cursor.peek().is_none() {
                     return Err(cursor.invalid());
                 }
-                segments.push(segment);
             }
             Some(b'_') => {
                 let Some((suffix, len)) = entry_suffix(cursor.remaining()) else {
                     return Err(cursor.invalid());
                 };
                 advance(cursor, len)?;
-                segments.push(segment);
-                return Ok((segments, Some(suffix)));
+                return Ok(Some(suffix));
             }
             Some(b'N' | b'P') => {
                 advance(cursor, 1)?;
                 if cursor.peek().is_some() {
                     return Err(cursor.invalid());
                 }
-                segments.push(segment);
-                return Ok((segments, Some(Suffix::ProtectedOp)));
+                return Ok(Some(Suffix::ProtectedOp));
             }
             Some(b'T') if cursor.remaining() == b"TKB" => {
                 advance(cursor, 3)?;
-                segments.push(segment);
-                return Ok((segments, Some(Suffix::TaskBody)));
+                return Ok(Some(Suffix::TaskBody));
             }
             Some(_) => return Err(cursor.invalid()),
         }
@@ -144,7 +136,7 @@ fn parse_qualified<'a>(
     if !cursor.remaining().is_empty() {
         return Err(cursor.invalid());
     }
-    Ok((segments, None))
+    Ok(None)
 }
 
 /// Match an entry barrier or entry body suffix on the remaining bytes.

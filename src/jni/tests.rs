@@ -107,28 +107,52 @@ fn exposes_the_parsed_structure() {
     .unwrap();
     assert_eq!(ast.class(), "com.example.Foo");
     assert_eq!(ast.method(), "bar");
-    let descriptor = ast.descriptor().unwrap();
-    assert_eq!(descriptor.args().len(), 2);
 
-    let array = &descriptor.args()[0];
-    assert_eq!(array.dimensions(), 1);
-    assert_eq!(array.element(), &Element::Object("java.lang.String".into()));
-    assert_eq!(array.to_string(), "java.lang.String[]");
-
-    let int = &descriptor.args()[1];
-    assert_eq!(int.dimensions(), 0);
-    assert_eq!(int.element(), &Element::Primitive(Primitive::Int));
-    assert_eq!(int.to_string(), "int");
+    let root = ast.root();
+    assert_eq!(
+        (root.kind(), root.data()),
+        (Kind::Method, NodeData::Signature)
+    );
+    let parts = root
+        .children()
+        .iter()
+        .map(|part| (part.kind(), part.data(), part.text().unwrap()));
+    let int = NodeData::Primitive {
+        element: Primitive::Int,
+        dimensions: 0,
+    };
+    assert!(parts.eq([
+        (Kind::Class, NodeData::None, &b"com_example_Foo"[..]),
+        (Kind::Name, NodeData::None, b"bar"),
+        (
+            Kind::Object,
+            NodeData::Object { dimensions: 1 },
+            b"java_lang_String",
+        ),
+        (Kind::Primitive, int, b"I"),
+    ]));
     assert_eq!(Primitive::Int.java_name(), "int");
     assert_eq!(Primitive::Boolean.java_name(), "boolean");
 
-    // A short name carries no descriptor.
-    assert!(
-        parse_bytes_with_budget(b"Java_com_example_Foo_plain", DEFAULT_BUDGET)
-            .unwrap()
-            .descriptor()
-            .is_none()
-    );
+    // A short name has no signature, and a signature may be empty.
+    for (symbol, data) in [
+        ("Java_com_example_Foo_plain", NodeData::None),
+        ("Java_com_example_Foo_plain__", NodeData::Signature),
+    ] {
+        let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+        assert_eq!(ast.root().data(), data);
+        assert_eq!(ast.root().child_count(), 2);
+    }
+}
+
+#[test]
+fn escapes_are_decoded_on_request() {
+    let symbol = b"Java_a_1b_C_00024D_x_1_000e9";
+    let ast = parse_bytes_with_budget(symbol, DEFAULT_BUDGET).unwrap();
+    assert_eq!(ast.class(), "a_b.C$D");
+    assert_eq!(ast.method(), "x_é");
+    let class = ast.root().child(0).unwrap();
+    assert_eq!(class.text(), Some(&b"a_1b_C_00024D"[..]));
 }
 
 #[test]
@@ -220,4 +244,16 @@ fn parse_errors_carry_the_offset() {
     let error = parse_bytes_with_budget(b"Java_p_C_m!", DEFAULT_BUDGET).unwrap_err();
     assert_eq!(error.kind(), crate::ParseErrorKind::Invalid);
     assert_eq!(error.offset(), Some(10), "{error}");
+}
+
+#[test]
+fn names_are_decoded_with_controls_escaped() {
+    let shared = crate::Demangler::new();
+    let demangled = shared.demangle("Java_a_1b_C_x_0001by").unwrap();
+    let symbol = demangled.symbol().unwrap();
+    let name = symbol.name().unwrap();
+    assert_eq!(name.to_string(), "x\\x1by");
+    assert_eq!(name.as_str(), None);
+    let scopes: Vec<_> = symbol.scope().map(|name| name.to_string()).collect();
+    assert_eq!(scopes, ["C", "a_b"]);
 }

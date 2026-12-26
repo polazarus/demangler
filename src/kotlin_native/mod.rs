@@ -106,15 +106,25 @@ pub(crate) mod names;
 mod node;
 mod parser;
 mod printer;
-mod text;
 
 use core::fmt;
 
+use crate::arena::NodeId;
 use crate::budget::{EffectiveBudget, Limit};
-use node::ParseLimits;
-pub use node::{Ast, Function, Symbol, Type, TypeArgument, TypeParameter, Variance};
+pub use node::{ChildIter, Children, Kind, Modifiers, NodeData, NodeRef, Variance};
 pub(crate) use node::{MAX_DEPTH, MAX_INPUT_LEN, MAX_WORK};
+use node::{ParseLimits, Tree};
+pub(crate) use node::{Pool, Storage};
 pub use parser::is_kotlin_native;
+
+/// A parsed Kotlin/Native symbol.
+///
+/// Dropping it gives its memory back to the [`crate::Demangler`] that made it.
+#[derive(Clone, Debug)]
+pub struct Ast<'a> {
+    tree: Tree<'a>,
+    root: NodeId,
+}
 
 impl fmt::Display for Ast<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -125,11 +135,20 @@ impl fmt::Display for Ast<'_> {
 impl Ast<'_> {
     /// Render the parsed symbol into `out`; the printer has no cap.
     pub(crate) fn print<W: fmt::Write + ?Sized>(&self, out: &mut W) -> fmt::Result {
-        printer::print(&self.symbol, out)
+        printer::print(self.root(), out)
     }
 }
 
 impl Ast<'_> {
+    /// The root node.
+    #[must_use]
+    pub const fn root(&self) -> NodeRef<'_> {
+        NodeRef {
+            tree: &self.tree,
+            id: self.root,
+        }
+    }
+
     /// The scheme this tree was parsed from: always [`crate::Scheme::KotlinNative`].
     #[must_use]
     pub const fn scheme(&self) -> crate::Scheme {
@@ -191,7 +210,17 @@ pub(crate) fn parse_bytes_with_budget(
     symbol: &[u8],
     budget: EffectiveBudget,
 ) -> Result<Ast<'_>, crate::ParseError> {
-    parser::parse_bytes(symbol, ParseLimits::from_effective(budget))
+    parse_pooled(symbol, budget, None)
+}
+
+/// [`parse_bytes_with_budget`] in memory from `pool`, when there is one, to which
+/// the tree returns it.
+pub(crate) fn parse_pooled<'a>(
+    symbol: &'a [u8],
+    budget: EffectiveBudget,
+    pool: Option<&Pool>,
+) -> Result<Ast<'a>, crate::ParseError> {
+    parser::parse_bytes(symbol, ParseLimits::from_effective(budget), pool)
 }
 
 #[cfg(test)]

@@ -5,16 +5,12 @@
 //! The model therefore mirrors the name's own structure instead of inventing a
 //! source-level syntax.
 //!
-//! Every parser allocation is proportional to the input: each suffix consumes
-//! input, so the input budget (`MAX_INPUT_LEN` by default) bounds the suffix
-//! list.
+//! The list of parts is proportional to the input: each suffix consumes input, so
+//! the input budget (`MAX_INPUT_LEN` by default) bounds it.
 
-use alloc::borrow::Cow;
-use alloc::vec::Vec;
-
-use super::text::{decoded, text};
 use crate::budget::{EffectiveBudget, clamp};
-use crate::parse::{Escape, Limits};
+use crate::flat::{Long, flat_nodes};
+use crate::parse::Limits;
 
 /// Maximum accepted input length.
 ///
@@ -93,41 +89,141 @@ impl ParseLimits {
     }
 }
 
-/// A parsed Go symbol name plus the ABI marker stripped from it.
-#[derive(Clone, Debug)]
-pub struct Ast<'a> {
-    pub(crate) name: Name<'a>,
-    pub(crate) abi: Option<Abi>,
-    pub(crate) version: Option<&'a [u8]>,
+flat_nodes!();
+
+/// The nodes of one symbol. Few functions have more than three suffixes.
+pub(super) type Tree<'a> = Long<'a, Kind, NodeData, 5>;
+
+/// What a Go node is.
+///
+/// Text is as the linker spells it: `%XX` escapes in package paths and type
+/// strings are not decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Kind {
+    /// A function, method, closure or compiler-generated wrapper, at the root.
+    /// Children: the [`Self::Package`], the [`Self::Receiver`], the
+    /// [`Self::Name`], the components the compiler appended (from
+    /// [`Self::Closure`] to [`Self::Internal`]) and the [`Self::Version`]. Only the
+    /// name is always there. It may have a [`NodeData::Abi`], as may the next
+    /// seven kinds.
+    Function,
+    /// `glob..<name>`, at the root: a package-scope closure. Children, as for the
+    /// next seven kinds: the [`Self::Package`] if there is one, what is said here
+    /// and the [`Self::Version`] if there is one. Here, the [`Self::Name`].
+    GlobalClosure,
+    /// `..inittask`, at the root: the package initialisation task.
+    InitTask,
+    /// `..dict.<type>`, at the root: a generic dictionary, for its [`Self::Type`].
+    Dictionary,
+    /// `..interfaceSwitch.<n>`, at the root: an interface switch table, with its
+    /// [`Self::Index`].
+    InterfaceSwitch,
+    /// `..typeAssert.<n>`, at the root: a type assertion descriptor, with its
+    /// [`Self::Index`].
+    TypeAssert,
+    /// `..gobytes.<n>`, at the root: read-only bytes backing a constant, with
+    /// their [`Self::Index`].
+    GoBytes,
+    /// `..stmp_<n>`, at the root: a static temporary variable, with its
+    /// [`Self::Index`].
+    StaticTemp,
+    /// `gcbits.0100` or `gclocals.<base64>`, at the root: compiler data, with its
+    /// [`Self::Name`] and its [`Self::Payload`].
+    Data,
+    /// `type:<tag><type>`, at the root: a runtime type descriptor. The text is the
+    /// type string or name after the tag, which [`NodeData::Type`] tells.
+    TypeDescriptor,
+    /// `go:itab.<concrete>,<interface>`, at the root: an interface table.
+    /// Children: the concrete and the interface [`Self::Type`].
+    InterfaceTable,
+    /// `go:string.<payload>`, at the root: string data. The text is its quoted or
+    /// `.gostring.` contents.
+    String,
+    /// Any other `go:<kind>.<payload>`, at the root: `go:buildid`, `go:info.<type>`,
+    /// `go:func.*`... Children: the [`Self::Name`] of its kind and, unless empty, the
+    /// [`Self::Payload`].
+    Special,
+    /// `go.shape.<type>`, at the root: a generic shape type. The text is the type.
+    Shape,
+    /// `$f64.<bits>`, at the root: a compiler constant, of a
+    /// [`NodeData::Constant`] class. The text is the hexadecimal bits, plus any
+    /// architecture suffix.
+    Constant,
+
+    /// The path of a package.
+    Package,
+    /// The type of a method's receiver; with [`NodeData::Pointer`], a pointer to
+    /// it, written `(*T)`.
+    Receiver,
+    /// A name. A function's includes its generic arguments.
+    Name,
+    /// A type string.
+    Type,
+    /// The decimal number of something without a name.
+    Index,
+    /// What the compiler wrote after a name.
+    Payload,
+    /// The object-file symbol version `<N>` that `go tool nm` appends to static
+    /// symbols; see [`Ast::version`](super::Ast::version).
+    Version,
+
+    /// `.funcN`: a function literal. The text is the number, as for the next
+    /// three.
+    Closure,
+    /// `.gowrapN`: a `go` statement wrapper.
+    GoWrap,
+    /// `.deferwrapN`: a `defer` statement wrapper.
+    DeferWrap,
+    /// `-rangeN`: a range-over-func wrapper.
+    Range,
+    /// `-fm`: a method value wrapper. It has no text.
+    MethodValue,
+    /// `·f`: a function value symbol. It has no text.
+    FuncValue,
+    /// `.N`: a nested closure. The text is the number.
+    Nested,
+    /// `.name`: an inlined function. The text is its name.
+    Inlined,
+    /// `.jumpN`: a jump table for the `N`th SSA block (`makeJumpTableSym`). The
+    /// text is the number.
+    JumpTable,
+    /// `.arginfo1<1>`, `.stkobj` and other compiler-internal suffixes. The text is
+    /// the suffix.
+    Internal,
 }
 
-impl<'a> Ast<'a> {
-    /// The classified symbol name.
-    #[must_use]
-    pub const fn name(&self) -> &Name<'a> {
-        &self.name
+impl Kind {
+    /// What a local symbol of this kind starts with, after its package and dot.
+    pub(super) const fn local_prefix(self) -> &'static str {
+        match self {
+            Self::GlobalClosure => "glob..",
+            Self::InitTask => ".inittask",
+            Self::Dictionary => ".dict.",
+            Self::InterfaceSwitch => ".interfaceSwitch.",
+            Self::TypeAssert => ".typeAssert.",
+            Self::GoBytes => ".gobytes.",
+            Self::StaticTemp => ".stmp_",
+            _ => "",
+        }
     }
+}
 
-    /// The ABI marker removed from the symbol, if it had one.
-    ///
-    /// ABI markers (`.abi0`, `.abiinternal`, `.abiwrap`) are linker plumbing
-    /// and are not part of the printed name.
-    #[must_use]
-    pub const fn abi(&self) -> Option<Abi> {
-        self.abi
-    }
-
-    /// The object-file symbol version (`<N>`), if the name carried one.
-    ///
-    /// `go tool nm` appends `<1>` to static symbols read from a compiler
-    /// object file or export archive (see `goobjName` in
-    /// `cmd/internal/objfile`). The marker is kept in the printed name, as it
-    /// distinguishes static symbols from their text counterparts.
-    #[must_use]
-    pub fn version(&self) -> Option<Cow<'a, str>> {
-        self.version
-            .map(|version| text(version, Escape::Identifier))
-    }
+/// What a Go node carries besides text and children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NodeData {
+    /// Nothing.
+    None,
+    /// The ABI marker removed from the symbol; see
+    /// [`Ast::abi`](super::Ast::abi).
+    Abi(Abi),
+    /// The tag of a [`Kind::TypeDescriptor`].
+    Type(TypeKind),
+    /// The class of a [`Kind::Constant`].
+    Constant(ConstantClass),
+    /// The [`Kind::Receiver`] is a pointer.
+    Pointer,
 }
 
 /// The ABI marker a symbol carried.
@@ -150,216 +246,6 @@ impl Abi {
             Self::Internal => ".abiinternal",
             Self::Wrap => ".abiwrap",
         }
-    }
-}
-
-/// A classified Go symbol name.
-#[derive(Clone, Debug)]
-pub enum Name<'a> {
-    /// A package-qualified or package-local symbol.
-    Symbol(Symbol<'a>),
-    /// A `type:` runtime type descriptor.
-    TypeDescriptor(TypeDescriptor<'a>),
-    /// A `go:` linker special symbol.
-    Special(Special<'a>),
-    /// A `go.shape.` generic shape type.
-    Shape(&'a [u8]),
-    /// A `$f64.`/`$i64.` compiler constant.
-    Constant(Constant<'a>),
-}
-
-/// A package-qualified or package-local symbol.
-#[derive(Clone, Debug)]
-pub struct Symbol<'a> {
-    pub(crate) package: Option<Package<'a>>,
-    pub(crate) local: Local<'a>,
-}
-
-impl<'a> Symbol<'a> {
-    /// The package path, when the symbol is package-qualified.
-    #[must_use]
-    pub const fn package(&self) -> Option<&Package<'a>> {
-        self.package.as_ref()
-    }
-
-    /// The local part of the symbol.
-    #[must_use]
-    pub const fn local(&self) -> &Local<'a> {
-        &self.local
-    }
-}
-
-/// An escaped package path exactly as written in the symbol.
-#[derive(Debug, Clone, Copy)]
-pub struct Package<'a> {
-    raw: &'a [u8],
-}
-
-impl<'a> Package<'a> {
-    pub(crate) const fn new(raw: &'a [u8]) -> Self {
-        Self { raw }
-    }
-
-    /// The path's symbol bytes, still escaped.
-    pub(crate) const fn bytes(&self) -> &'a [u8] {
-        self.raw
-    }
-
-    /// The package path as it appears in the symbol, still escaped.
-    ///
-    /// A path is ASCII, so this is the raw spelling; see [`Package::decoded`]
-    /// for the readable form.
-    #[must_use]
-    pub fn raw(self) -> Cow<'a, str> {
-        text(self.raw, Escape::Identifier)
-    }
-
-    /// The package path with `%XX` escapes decoded.
-    ///
-    /// Decoded bytes that are not valid UTF-8 are escaped as `\xNN`; Go
-    /// import paths are valid UTF-8, so this only affects malformed input.
-    #[must_use]
-    pub fn decoded(self) -> Cow<'a, str> {
-        decoded(self.raw)
-    }
-}
-
-/// The local part of a symbol.
-#[derive(Clone, Debug)]
-pub enum Local<'a> {
-    /// A function, method, closure or compiler-generated function wrapper.
-    Function(Function<'a>),
-    /// A `glob..funcN` package-scope closure.
-    GlobalClosure {
-        /// The component after `glob..`, e.g. `func1`.
-        suffix: &'a [u8],
-    },
-    /// `..inittask`: the package initialisation task.
-    InitTask,
-    /// `..dict.<type>`: a generic dictionary.
-    Dictionary {
-        /// The type string the dictionary was built for.
-        ty: &'a [u8],
-    },
-    /// `..interfaceSwitch.<n>`: an interface switch table.
-    InterfaceSwitch {
-        /// The table index.
-        index: &'a [u8],
-    },
-    /// `..typeAssert.<n>`: a type assertion descriptor.
-    TypeAssert {
-        /// The descriptor index.
-        index: &'a [u8],
-    },
-    /// `..gobytes.<n>`: read-only bytes backing a constant.
-    GoBytes {
-        /// The constant index.
-        index: &'a [u8],
-    },
-    /// `..stmp_<n>`: a static temporary variable (`obj.StaticNamePrefix`).
-    StaticTemp {
-        /// The variable index.
-        index: &'a [u8],
-    },
-    /// A compiler data symbol such as `gcbits.0100` or `gclocals.<base64>`.
-    Data(DataName<'a>),
-}
-
-/// A compiler data symbol: an identifier and an opaque payload.
-#[derive(Debug, Clone, Copy)]
-pub struct DataName<'a> {
-    /// The symbol's identifier, e.g. `gcbits`.
-    pub name: &'a [u8],
-    /// The payload after the separator, e.g. `0100` or `*`.
-    pub payload: &'a [u8],
-}
-
-/// A function, method, closure or wrapper.
-#[derive(Clone, Debug)]
-pub struct Function<'a> {
-    pub(crate) receiver: Option<Receiver<'a>>,
-    pub(crate) name: &'a [u8],
-    pub(crate) suffixes: Vec<Suffix<'a>>,
-}
-
-impl<'a> Function<'a> {
-    /// The method receiver, for methods and method wrappers.
-    #[must_use]
-    pub const fn receiver(&self) -> Option<&Receiver<'a>> {
-        self.receiver.as_ref()
-    }
-
-    /// The function name, including generic arguments when instantiated.
-    ///
-    /// `%XX` escapes are decoded; bytes that are not valid UTF-8 are escaped
-    /// as `\xNN`.
-    #[must_use]
-    pub fn name(&self) -> Cow<'a, str> {
-        decoded(self.name)
-    }
-
-    /// The compiler-generated components appended to the name.
-    #[must_use]
-    pub fn suffixes(&self) -> &[Suffix<'a>] {
-        &self.suffixes
-    }
-}
-
-/// A method receiver.
-#[derive(Debug, Clone, Copy)]
-pub struct Receiver<'a> {
-    /// True for pointer receivers, written `(*T)`.
-    pub pointer: bool,
-    /// The receiver type string.
-    pub ty: &'a [u8],
-}
-
-/// A compiler-generated component appended to a function name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Suffix<'a> {
-    /// `.funcN`: a function literal.
-    Closure(&'a [u8]),
-    /// `.gowrapN`: a `go` statement wrapper.
-    GoWrap(&'a [u8]),
-    /// `.deferwrapN`: a `defer` statement wrapper.
-    DeferWrap(&'a [u8]),
-    /// `-rangeN`: a range-over-func wrapper.
-    Range(&'a [u8]),
-    /// `-fm`: a method value wrapper.
-    MethodValue,
-    /// `·f`: a function value symbol.
-    FuncValue,
-    /// `.N`: a nested closure index.
-    Nested(&'a [u8]),
-    /// `.name`: an inlined function name.
-    Inlined(&'a [u8]),
-    /// `.jumpN`: a jump table for the `N`th SSA block (`makeJumpTableSym`).
-    JumpTable(&'a [u8]),
-    /// `.arginfo1<1>`, `.stkobj` and other compiler-internal suffixes.
-    Internal(&'a [u8]),
-}
-
-/// A `type:` runtime type descriptor.
-#[derive(Clone, Debug)]
-pub struct TypeDescriptor<'a> {
-    pub(crate) kind: TypeKind,
-    pub(crate) payload: &'a [u8],
-}
-
-impl<'a> TypeDescriptor<'a> {
-    /// The descriptor kind, i.e. the tag between `type:` and the payload.
-    #[must_use]
-    pub const fn kind(&self) -> TypeKind {
-        self.kind
-    }
-
-    /// The type string or name after the kind tag.
-    ///
-    /// `%XX` escapes are decoded; bytes that are not valid UTF-8 are escaped
-    /// as `\xNN`.
-    #[must_use]
-    pub fn payload(&self) -> Cow<'a, str> {
-        decoded(self.payload)
     }
 }
 
@@ -415,51 +301,6 @@ impl TypeKind {
     #[must_use]
     pub const fn is_opaque(self) -> bool {
         matches!(self, Self::NameData)
-    }
-}
-
-/// A `go:` linker special symbol.
-#[derive(Clone, Debug)]
-pub enum Special<'a> {
-    /// `go:itab.<concrete>,<interface>`: an interface table.
-    Itab {
-        /// The concrete type string.
-        concrete: &'a [u8],
-        /// The interface type string.
-        iface: &'a [u8],
-    },
-    /// `go:string.<payload>`: string data named by its quoted contents.
-    String {
-        /// The quoted or `.gostring.` payload, opaque.
-        payload: &'a [u8],
-    },
-    /// Any other `go:` symbol: `go:buildid`, `go:info.<type>`, `go:func.*`, …
-    Other {
-        /// The kind between `go:` and the first `.`.
-        kind: &'a [u8],
-        /// The rest of the name, empty when there is no `.`.
-        payload: &'a [u8],
-    },
-}
-
-/// A `$f32.`/`$f64.`/`$i32.`/`$i64.`/`$i128.` compiler constant.
-#[derive(Clone, Debug)]
-pub struct Constant<'a> {
-    pub(crate) class: ConstantClass,
-    pub(crate) value: &'a [u8],
-}
-
-impl<'a> Constant<'a> {
-    /// The constant's class.
-    #[must_use]
-    pub const fn class(&self) -> ConstantClass {
-        self.class
-    }
-
-    /// The hexadecimal bits, plus any architecture suffix.
-    #[must_use]
-    pub fn value(&self) -> Cow<'a, str> {
-        text(self.value, Escape::Identifier)
     }
 }
 

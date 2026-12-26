@@ -134,37 +134,9 @@ fn parse_errors_carry_the_offset() {
 fn ast_exposes_structure() {
     let ast = parse_bytes_with_budget(b"runtime.memmove.abi0", DEFAULT_BUDGET).unwrap();
     assert_eq!(ast.abi(), Some(Abi::Abi0));
-    let Name::Symbol(symbol) = ast.name() else {
-        panic!("not a symbol");
-    };
-    assert_eq!(symbol.package().unwrap().raw(), "runtime");
-    assert!(matches!(symbol.local(), Local::Function(_)));
-}
-
-#[test]
-fn local_variants_are_exposed() {
-    assert!(matches!(
-        parse_bytes_with_budget(b"main..inittask", DEFAULT_BUDGET)
-            .unwrap()
-            .name(),
-        Name::Symbol(Symbol {
-            local: Local::InitTask,
-            ..
-        })
-    ));
-    assert!(matches!(
-        parse_bytes_with_budget(b"go.shape.int", DEFAULT_BUDGET)
-            .unwrap()
-            .name(),
-        Name::Shape(b"int")
-    ));
-    assert!(matches!(
-        parse_bytes_with_budget(b"main..stmp_3", DEFAULT_BUDGET)
-            .unwrap()
-            .name(),
-        Name::Symbol(Symbol {
-            local: Local::StaticTemp { index: b"3" },
-            ..
-        })
-    ));
+    let root = ast.root();
+    assert_eq!(root.kind(), Kind::Function);
+    assert_eq!(root.data(), NodeData::Abi(Abi::Abi0));
+    assert_eq!(root.child(0).unwrap().text(), Some(&b"runtime"[..]));
+    assert_eq!(root.child(1).unwrap().kind(), Kind::Name);
 }

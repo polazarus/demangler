@@ -21,7 +21,8 @@
 //! generated derived-type helper, which gfortran writes with its first letter
 //! upper-cased.
 
-use super::node::{Ast, HelperTag, MAX_INPUT_LEN, Name, ParseLimits};
+use super::Ast;
+use super::node::{HelperTag, Kind, MAX_INPUT_LEN, NodeData, ParseLimits, Stored, Tree};
 use crate::parse::{Cursor, State, find};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
@@ -43,16 +44,21 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
 
     let mut state = State::new(limits.cursor());
     let mut cursor = Cursor::new(symbol, 0, &mut state)?;
-    let name = classify(symbol)?;
+    let tree = classify(symbol)?;
     // The parser makes one bounded pass over the symbol; charge it as work.
     let _ = cursor.advance(symbol.len())?;
-    Ok(Ast { name })
+    Ok(Ast { tree })
+}
+
+/// A node with text.
+const fn part(kind: Kind, text: &[u8]) -> Stored<'_> {
+    Stored::new(kind, NodeData::None, Some(text))
 }
 
 /// Classify one decoration-stripped symbol.
-fn classify(symbol: &[u8]) -> Result<Name<'_>, ParseError> {
+fn classify(symbol: &[u8]) -> Result<Tree<'_>, ParseError> {
     if symbol == MAIN_PROGRAM {
-        return Ok(Name::Main);
+        return Ok(Tree::leaf(part(Kind::Main, symbol)));
     }
     if symbol.starts_with(b"__") {
         // A `__` prefix is the module form. There is no external reading of it
@@ -64,16 +70,20 @@ fn classify(symbol: &[u8]) -> Result<Name<'_>, ParseError> {
         // helpers start with `__` and carry the type name in gfortran's
         // capitalized spelling, so they are matched before the identifier rule.
         if let Some((tag, type_name)) = helper_shape(module, member) {
-            return Ok(Name::TypeHelper {
-                module,
-                tag,
-                type_name,
-            });
+            return Ok(Tree::parent(
+                Kind::TypeHelper,
+                NodeData::Helper(tag),
+                [part(Kind::Module, module), part(Kind::Type, type_name)],
+            ));
         }
         if !is_identifier(member) {
             return Err(ParseError::new(ParseErrorKind::Invalid));
         }
-        return Ok(Name::Module { module, member });
+        return Ok(Tree::parent(
+            Kind::Member,
+            NodeData::None,
+            [part(Kind::Module, module), part(Kind::Name, member)],
+        ));
     }
     external_name(symbol)
 }
@@ -154,7 +164,7 @@ fn split_module(body: &[u8]) -> Option<(&[u8], &[u8])> {
 /// `x_y_` (one appended underscore) and `x_y` (second-underscore mode). Such a
 /// name is rejected. `x__` is not ambiguous: second-underscore mode only doubles
 /// an underscore that is already there, so `x__` is `x_` in the default mode.
-fn external_name(symbol: &[u8]) -> Result<Name<'_>, ParseError> {
+fn external_name(symbol: &[u8]) -> Result<Tree<'_>, ParseError> {
     let base = symbol
         .strip_suffix(b"_")
         .ok_or(ParseError::new(ParseErrorKind::Invalid))?;
@@ -166,7 +176,7 @@ fn external_name(symbol: &[u8]) -> Result<Name<'_>, ParseError> {
     if !is_identifier(base) {
         return Err(ParseError::new(ParseErrorKind::Invalid));
     }
-    Ok(Name::External { name: base })
+    Ok(Tree::leaf(part(Kind::External, base)))
 }
 
 /// True for a Fortran identifier as gfortran writes it: a lowercase letter

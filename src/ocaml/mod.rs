@@ -153,7 +153,7 @@ impl Ast<'_> {
     /// The root node.
     #[must_use]
     pub fn root(&self) -> NodeRef<'_> {
-        NodeRef::root(&self.tree)
+        NodeRef::root(&self.tree.root, self.tree.parts())
     }
 
     /// The scheme this tree was parsed from: always [`crate::Scheme::OCaml`].

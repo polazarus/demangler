@@ -8,28 +8,25 @@
 
 use core::fmt;
 
-use super::node::Name;
+use super::node::{Kind, NodeData, NodeRef};
 use crate::parse::{Escape, write_escaped};
 
-/// Write the dotted spelling of `name`.
-pub fn print<W: fmt::Write + ?Sized>(name: &Name<'_>, out: &mut W) -> fmt::Result {
-    match name {
-        Name::Module { module, member } => {
-            write_escaped(out, module, Escape::Identifier)?;
+/// Write the dotted spelling of the symbol `root`.
+pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    if root.kind() == Kind::Main {
+        return out.write_str("main");
+    }
+    if let Some(name) = root.text() {
+        return write_escaped(out, name, Escape::Identifier);
+    }
+    for (index, part) in root.children().iter().enumerate() {
+        if index > 0 {
             out.write_str(".")?;
-            write_escaped(out, member, Escape::Identifier)
         }
-        Name::External { name } => write_escaped(out, name, Escape::Identifier),
-        Name::Main => out.write_str("main"),
-        Name::TypeHelper {
-            module,
-            tag,
-            type_name,
-        } => {
-            write_escaped(out, module, Escape::Identifier)?;
-            out.write_str(".")?;
-            write_escaped(out, type_name, Escape::Identifier)?;
-            out.write_str(tag.suffix())
-        }
+        write_escaped(out, part.text().unwrap_or_default(), Escape::Identifier)?;
+    }
+    match root.data() {
+        NodeData::Helper(tag) => out.write_str(tag.suffix()),
+        NodeData::None => Ok(()),
     }
 }

@@ -24,6 +24,10 @@ use crate::scheme::scheme_for_cpp_dialect;
 
 /// A tree parsed while detecting a scheme, when that parse is also the one the
 /// backend would perform.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one flat tree next to small variants, in some feature sets; it is moved out at once"
+)]
 pub enum Parsed<'a> {
     /// A legacy C++ tree; Itanium and MSVC detection is prefix-only.
     #[cfg(feature = "cpp-gnu-v2")]

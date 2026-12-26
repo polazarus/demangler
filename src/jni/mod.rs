@@ -72,7 +72,7 @@
 //! [`crate::jni::parse`] keeps the compiled-in defaults, and a
 //! [`crate::Demangler`] passes the configured budget, clamped to the hard
 //! ceilings of 16 MiB input, 1024 array dimensions and 64M work units. A parsed
-//! [`crate::jni::Type`] stores its dimension count in a `u16`, comfortably
+//! argument stores its dimension count in a `u16`, comfortably
 //! above the parser ceiling.
 //! Input and work are independent: raising the input limit alone keeps the
 //! default work allowance, so a caller that raises the input for a long symbol
@@ -101,12 +101,19 @@ mod node;
 mod parser;
 mod printer;
 
+use alloc::string::String;
 use core::fmt;
 
 use crate::budget::{EffectiveBudget, Limit};
-use node::ParseLimits;
-pub use node::{Ast, Descriptor, Element, Primitive, Type};
+pub use node::{ChildIter, Children, Kind, NodeData, NodeRef, Primitive};
 pub(crate) use node::{MAX_DEPTH, MAX_INPUT_LEN, MAX_WORK};
+use node::{ParseLimits, Tree};
+
+/// A parsed JNI native-method name.
+#[derive(Clone, Debug)]
+pub struct Ast<'a> {
+    tree: Tree<'a>,
+}
 
 impl fmt::Display for Ast<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -117,11 +124,38 @@ impl fmt::Display for Ast<'_> {
 impl Ast<'_> {
     /// Render the parsed name into `out`, without a print cap.
     pub(crate) fn print<W: fmt::Write + ?Sized>(&self, out: &mut W) -> fmt::Result {
-        printer::print(self, out)
+        printer::print(self.root(), out)
     }
 }
 
 impl Ast<'_> {
+    /// The root node.
+    #[must_use]
+    pub fn root(&self) -> NodeRef<'_> {
+        NodeRef::root(&self.tree.root, self.tree.parts())
+    }
+
+    /// The class and its package in Java-like spelling, such as
+    /// `com.example.Foo$Inner`.
+    ///
+    /// The unescaped `_` of the symbol stands for both `.` and `/`; the last part
+    /// is always the method, so every earlier one belongs to the class.
+    #[must_use]
+    pub fn class(&self) -> String {
+        self.name(0)
+    }
+
+    /// The method name in Java-like spelling, such as `under_score`.
+    #[must_use]
+    pub fn method(&self) -> String {
+        self.name(1)
+    }
+
+    fn name(&self, part: usize) -> String {
+        let name = self.root().child(part).and_then(NodeRef::text);
+        node::decoded(name.unwrap_or_default(), '.').collect()
+    }
+
     /// The scheme this tree was parsed from: always [`crate::Scheme::Jni`].
     #[must_use]
     pub const fn scheme(&self) -> crate::Scheme {

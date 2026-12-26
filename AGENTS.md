@@ -143,7 +143,8 @@ src/
   symbol.rs, symbol/     name/scope/kind view (`names.rs` in each backend)
   arena.rs, arena/, pools.rs
                          node storage a Demangler reuses, for nested trees
-  flat.rs                the same node API for a root and a few parts, no alloc
+  flat.rs                the same node API for a root and its parts, stored inline
+  node.rs                the `Node` trait every backend's `NodeRef` implements
   parse/                 shared byte cursor, limits, escapes, combinators
   cpp/ rust/ swift/ go/ objc/ kotlin_native/ d/ jni/ ada/ fortran/ delphi/ ocaml/
                          one backend each (parser, AST, printer)

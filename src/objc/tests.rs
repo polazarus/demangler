@@ -267,38 +267,52 @@ fn accepts_gnustep_abi2_decorations() {
 
 #[test]
 fn exposes_structure() {
-    let ast = parse_bytes_with_budget(b"_OBJC_CLASS_$_Foo", DEFAULT_BUDGET).unwrap();
-    let metadata = ast.metadata().expect("metadata");
-    assert_eq!(metadata.kind(), MetadataKind::Class);
-    assert_eq!(metadata.subject().as_deref(), Some("Foo"));
-    assert_eq!(metadata.category(), None);
-    assert_eq!(metadata.member(), None);
-
-    let ast = parse_bytes_with_budget(b"__OBJC_$_CATEGORY_Foo_$_Bar", DEFAULT_BUDGET).unwrap();
-    let metadata = ast.metadata().expect("metadata");
-    assert_eq!(metadata.kind(), MetadataKind::Category);
-    assert_eq!(metadata.subject().as_deref(), Some("Foo"));
-    assert_eq!(metadata.category().as_deref(), Some("Bar"));
-
-    let ast = parse_bytes_with_budget(b"_OBJC_IVAR_$_Foo._ivar", DEFAULT_BUDGET).unwrap();
-    let metadata = ast.metadata().expect("metadata");
-    assert_eq!(metadata.kind(), MetadataKind::Ivar);
-    assert_eq!(metadata.subject().as_deref(), Some("Foo"));
-    assert_eq!(metadata.member().as_deref(), Some("_ivar"));
-
-    let ast = parse_bytes_with_budget(b"-[Foo bar:]", DEFAULT_BUDGET).unwrap();
-    let method = ast.method().expect("method");
-    assert_eq!(method.kind(), MethodKind::Instance);
-    assert_eq!(method.class(), "Foo");
-    assert_eq!(method.category(), None);
-    assert_eq!(method.selector(), "bar:");
+    let metadata = |kind| (Kind::Metadata, NodeData::Metadata(kind));
+    let method = |kind| (Kind::Method, NodeData::Method(kind));
+    for (symbol, root, parts) in [
+        (
+            "_OBJC_CLASS_$_Foo",
+            metadata(MetadataKind::Class),
+            &[(Kind::Subject, "Foo")][..],
+        ),
+        (
+            "__OBJC_$_CATEGORY_Foo_$_Bar",
+            metadata(MetadataKind::Category),
+            &[(Kind::Subject, "Foo"), (Kind::Category, "Bar")],
+        ),
+        (
+            "_OBJC_IVAR_$_Foo._ivar",
+            metadata(MetadataKind::Ivar),
+            &[(Kind::Subject, "Foo"), (Kind::Member, "_ivar")],
+        ),
+        ("_OBJC_Module", metadata(MetadataKind::Module), &[]),
+        (
+            "-[Foo bar:]",
+            method(MethodKind::Instance),
+            &[(Kind::Class, "Foo"), (Kind::Selector, "bar:")],
+        ),
+        (
+            "+[Foo(Bar) baz]",
+            method(MethodKind::Class),
+            &[
+                (Kind::Class, "Foo"),
+                (Kind::Category, "Bar"),
+                (Kind::Selector, "baz"),
+            ],
+        ),
+    ] {
+        let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+        assert_eq!((ast.root().kind(), ast.root().data()), root, "{symbol}");
+        let found = ast.root().children().iter();
+        let found = found.map(|part| (part.kind(), part.text().unwrap()));
+        let parts = parts.iter().map(|&(kind, text)| (kind, text.as_bytes()));
+        assert!(found.eq(parts), "{symbol}");
+    }
 
     let ast =
         parse_bytes_with_budget(b"__block_descriptor_40_8_32r_e5_v8?0l", DEFAULT_BUDGET).unwrap();
-    assert_eq!(
-        ast.block_descriptor().expect("descriptor").payload(),
-        "40_8_32r_e5_v8?0l"
-    );
+    assert_eq!(ast.root().kind(), Kind::BlockDescriptor);
+    assert_eq!(ast.root().text(), Some(&b"40_8_32r_e5_v8?0l"[..]));
 }
 
 #[test]

@@ -6,7 +6,7 @@ use crate::kotlin_native::{DEFAULT_BUDGET, MAX_DEPTH, parse};
 
 /// Parse with the compiled-in budget, the way the public entry point does.
 fn parse_with(symbol: &[u8]) -> Result<Ast<'_>, ParseError> {
-    parse_bytes(symbol, ParseLimits::from_effective(DEFAULT_BUDGET))
+    parse_bytes(symbol, ParseLimits::from_effective(DEFAULT_BUDGET), None)
 }
 
 #[test]

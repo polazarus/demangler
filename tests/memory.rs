@@ -1,8 +1,9 @@
-//! A `Demangler` reuses its memory: once warm, C++, Rust, Swift
-//! and D symbols allocate nothing.
+//! A `Demangler` reuses its memory: once warm, C++, Rust, Swift,
+//! Kotlin/Native and D symbols allocate nothing.
 #![cfg(any(
     feature = "rust",
     feature = "swift",
+    feature = "kotlin-native",
     feature = "d",
     feature = "cpp-itanium",
     feature = "cpp-msvc",
@@ -56,6 +57,8 @@ const SYMBOLS: &[&str] = &[
     "$s4main1AVSDyACAC_G_ACt",
     #[cfg(feature = "swift")]
     "_TFC3red11BaseClassEHcfzT1aSi_S0_",
+    #[cfg(feature = "kotlin-native")]
+    "kfun:a.B#f@kotlin.Array<out|a.C>(kotlin.Int?;0:1...){0\u{a7}<a.D&a.E>}kotlin.Int",
     #[cfg(feature = "d")]
     "_D3foo3barFAiG5iHAyaiZi",
     #[cfg(feature = "d")]
@@ -101,6 +104,7 @@ fn a_selection_shares_the_memory() {
         .selection()
         .allow(Language::Rust)
         .allow(Language::Swift)
+        .allow(Language::KotlinNative)
         .allow(Language::D)
         .allow(Language::Cpp);
     for _ in 0..2 {

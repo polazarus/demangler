@@ -679,9 +679,10 @@ impl Demangler {
                 .map(|parsed| Demangled::go(scheme, parsed))
                 .map_err(|error| parse_error(scheme, error)),
             #[cfg(feature = "kotlin-native")]
-            Scheme::KotlinNative => crate::kotlin_native::parse_bytes_with_budget(
+            Scheme::KotlinNative => crate::kotlin_native::parse_pooled(
                 stripped,
                 self.effective_budget(scheme),
+                self.pools.kotlin_native.get().as_ref(),
             )
             .map(|parsed| Demangled::kotlin_native(scheme, parsed))
             .map_err(|error| parse_error(scheme, error)),

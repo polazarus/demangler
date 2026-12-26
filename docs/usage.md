@@ -127,10 +127,11 @@ The byte twins are `demangle_bytes_with_language` and
 ## Reuse
 
 Keep one `Demangler` for many symbols. It reuses the memory of dropped C++,
-Rust, Swift and D results, so once warm it demangles their symbols without
+Rust, Swift, Kotlin/Native and D results, so once warm it demangles their symbols without
 allocating, with three exceptions: some Itanium templates, to check that they
 print; function names inside legacy Swift specializations; and Swift text that
-needs escapes. Results do not borrow it: they may be kept, dropped in any order
+needs escapes. The other languages have flat trees stored in the result, which
+allocate only for a long list of parts. Results do not borrow it: they may be kept, dropped in any order
 or on any thread, or outlive it.
 
 Threads may share a `Demangler` or its clones. None waits for another: when the
@@ -282,11 +283,11 @@ if let Some(AstRef::Cpp(ast)) = demangled.ast() {
 assert!(demangled.as_rust().is_none());
 ```
 
-The C++, Rust, Swift, D and OCaml trees are read in the same way. `root()` gives a
+All trees are read in the same way. `root()` gives a
 `NodeRef`, a small `Copy` handle with `kind()`, `text()`, `data()`, `children()`,
 `child(index)`, `child_count()` and `is_leaf()`. Each language has its own `Kind`,
 which documents the children of each node. `text()` is a `str` in C++ and Swift,
-and bytes elsewhere:
+and bytes elsewhere, as the symbol spells them:
 
 ```rust
 use demangler::{Budget, d};
@@ -296,6 +297,25 @@ let function = ast.root().children().last().unwrap();
 assert_eq!(function.kind(), d::Kind::Function);
 assert_eq!(function.child(0).unwrap().text(), Some(&b"bar"[..]));
 assert_eq!(function.child(1).unwrap().kind(), d::Kind::Parameter);
+```
+
+The `Node` trait has what these handles share, so one function can walk every
+language's tree. C++, Rust and Swift trees store a repeated part once, and a walk
+visits it each time: bound a walk of symbols you do not trust.
+
+```rust
+use demangler::{Budget, Node, d, jni};
+
+fn print<'t>(node: impl Node<'t>, depth: usize) {
+    let text = node.text_bytes().map(String::from_utf8_lossy);
+    println!("{:depth$}{:?} {text:?}", "", node.kind());
+    for child in node.children() {
+        print(child, depth + 2);
+    }
+}
+
+print(d::parse(b"_D3foo3barFiZv", Budget::default())?.root(), 0);
+print(jni::parse(b"Java_a_B_run__I", Budget::default())?.root(), 0);
 ```
 
 The backend modules parse raw bytes directly, without detection:

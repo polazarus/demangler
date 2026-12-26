@@ -256,6 +256,24 @@ impl<'t> NodeRef<'t> {
         }
     }
 
+    /// The child at `index`, if present.
+    #[must_use]
+    pub fn child(self, index: usize) -> Option<Self> {
+        self.children().get(index)
+    }
+
+    /// The number of children.
+    #[must_use]
+    pub fn child_count(self) -> usize {
+        self.children().len()
+    }
+
+    /// True when the node has no children.
+    #[must_use]
+    pub fn is_leaf(self) -> bool {
+        self.children().is_empty()
+    }
+
     /// The typed payload.
     #[must_use]
     pub fn data(self) -> NodeData<'t> {

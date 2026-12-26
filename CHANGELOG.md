@@ -12,16 +12,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Demangled::symbol()` gives a symbol's name, enclosing scope and kind
   (`SymbolInfo`, `Name`, `Scope`, `SymbolKind`) in every language, without walking
   the scheme-specific tree. It adds nothing to the tree.
-- `d::Ast` and `ocaml::Ast` can be inspected: `root()` gives a `NodeRef` with the
-  same methods as those of C++, Rust and Swift.
+- Every language's tree is read in the same way: `Ast::root()` gives a `NodeRef` with
+  `kind()`, `text()`, `data()`, `children()`, `child()`, `child_count()` and
+  `is_leaf()`. The trees of D, Ada, Fortran, Delphi and OCaml could not be inspected
+  before.
+- The `Node` trait lets one function walk the tree of any language.
+- `rust::NodeRef` has `child()`, `child_count()` and `is_leaf()`, and `swift::Kind` is
+  `Hash`.
 - `Demangled` and every `Ast` are `Send`, `Sync` and `UnwindSafe`, also for C++, Rust
   and Swift.
 
 ### Changed
 
-- **Breaking:** a `Demangler` reuses the memory of dropped C++, Rust, Swift
-  and D results, so a warm one demangles their symbols without allocating, except to check
-  that some Itanium templates print, for function names inside legacy Swift
+- **Breaking:** a `Demangler` reuses the memory of dropped C++, Rust, Swift,
+  Kotlin/Native and D results, so a warm one demangles their symbols without
+  allocating, except to check that some Itanium templates print, for function names inside legacy Swift
   specializations, and for Swift text that needs escapes. `Demangler` and
   `Selection` are no longer `Copy`: clone them. `Demangler::selection` is no longer
   `const`.
@@ -35,6 +40,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaces the reference-counted `swift::Node`. `children()` returns
   `swift::Children` and `data()` returns `NodeData` by value. Cloning a `swift::Ast`
   copies its nodes.
+- **Breaking:** the typed trees of `go`, `objc`, `kotlin_native` and `jni` are replaced
+  by nodes: `Ast::root()` replaces `go::Ast::name`, `objc::Ast::item`,
+  `kotlin_native::Ast::symbol` and `jni::Ast::descriptor`, and the types they
+  returned are gone. `jni::Ast::class` and `method` return a `String`, and
+  `go::Ast::version` a `&str`.
+- Demangle Go, JNI, Ada and Delphi symbols without allocating, unless they have a
+  long list of parts.
 - Speed up Swift parsing: about twice as fast with a reused `Demangler`.
 
 ## [0.5.1] - 2026-12-24

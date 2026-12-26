@@ -41,8 +41,8 @@
 //! path is unescaped and `·` becomes `.`. Unescaping is lossy for one corner:
 //! `%2e` inside the last package path segment becomes `.`, which is
 //! indistinguishable from the package/local separator, so the printed text is
-//! meant for humans rather than for re-parsing. [`crate::go::Package::decoded`] exposes
-//! the same decoding structurally.
+//! meant for humans rather than for re-parsing. The text of a [`crate::go::Kind::Package`] is the
+//! original spelling.
 //!
 //! `reflect.name` blobs (`type:.namedata.`) and `go:string.` payloads are
 //! opaque: struct tags and string data may contain `%` and arbitrary bytes, so
@@ -97,13 +97,16 @@ mod text;
 use core::fmt;
 
 use crate::budget::{EffectiveBudget, Limit};
-use node::ParseLimits;
+use node::{ParseLimits, Tree};
 
-pub use node::{
-    Abi, Ast, Constant, ConstantClass, DataName, Function, Local, Name, Package, Receiver, Special,
-    Suffix, Symbol, TypeDescriptor, TypeKind,
-};
+pub use node::{Abi, ChildIter, Children, ConstantClass, Kind, NodeData, NodeRef, TypeKind};
 pub(crate) use node::{MAX_DEPTH, MAX_INPUT_LEN, MAX_WORK};
+
+/// A parsed Go symbol name.
+#[derive(Clone, Debug)]
+pub struct Ast<'a> {
+    tree: Tree<'a>,
+}
 
 impl fmt::Display for Ast<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -114,12 +117,42 @@ impl fmt::Display for Ast<'_> {
 impl Ast<'_> {
     /// Render the parsed name into `out`.
     pub(crate) fn print<W: fmt::Write + ?Sized>(&self, out: &mut W) -> fmt::Result {
-        printer::print(&self.name, out)?;
-        printer::print_version(self.version, out)
+        printer::print(self.root(), out)
     }
 }
 
 impl Ast<'_> {
+    /// The root node.
+    #[must_use]
+    pub fn root(&self) -> NodeRef<'_> {
+        NodeRef::root(&self.tree.root, self.tree.parts())
+    }
+
+    /// The ABI marker removed from the symbol, if it had one.
+    ///
+    /// ABI markers (`.abi0`, `.abiinternal`, `.abiwrap`) are linker plumbing
+    /// and are not part of the printed name.
+    #[must_use]
+    pub const fn abi(&self) -> Option<Abi> {
+        match self.tree.root.data {
+            NodeData::Abi(abi) => Some(abi),
+            _ => None,
+        }
+    }
+
+    /// The object-file symbol version (`N` of `<N>`), if the name carried one.
+    ///
+    /// `go tool nm` appends `<1>` to static symbols read from a compiler
+    /// object file or export archive (see `goobjName` in
+    /// `cmd/internal/objfile`). The marker is kept in the printed name, as it
+    /// distinguishes static symbols from their text counterparts.
+    #[must_use]
+    pub fn version(&self) -> Option<&str> {
+        let last = self.root().children().last()?;
+        let version = last.text().filter(|_| last.kind() == Kind::Version)?;
+        core::str::from_utf8(version).ok()
+    }
+
     /// The scheme this tree was parsed from: always [`crate::Scheme::Go`].
     #[must_use]
     pub const fn scheme(&self) -> crate::Scheme {

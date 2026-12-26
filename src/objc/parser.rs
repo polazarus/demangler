@@ -9,11 +9,10 @@
 //!
 //! The grammar is matched on bytes: a symbol name is a byte string, so the
 //! parser never requires the whole input to be UTF-8. Text is interpreted only
-//! when it is printed (see [`super::text`]).
+//! when it is printed.
 
-use super::node::{
-    Ast, BlockDescriptor, Item, Metadata, MetadataKind, Method, MethodKind, ParseLimits,
-};
+use super::Ast;
+use super::node::{Kind, MetadataKind, MethodKind, NodeData, ParseLimits, Stored, Tree};
 use crate::parse::{Cursor, State, find, rfind};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
@@ -34,21 +33,23 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     check_brackets(&mut cursor)?;
 
     if symbol.starts_with(b"-") || symbol.starts_with(b"+") {
-        return Ok(Ast {
-            item: Item::Method(parse_method(symbol, &mut cursor)?),
-        });
+        let tree = parse_method(symbol, &mut cursor)?;
+        return Ok(Ast { tree });
     }
     if BLOCK_PREFIXES
         .iter()
         .any(|prefix| symbol.starts_with(prefix))
     {
-        return Ok(Ast {
-            item: Item::BlockDescriptor(parse_block_descriptor(symbol, &mut cursor)?),
-        });
+        let tree = parse_block_descriptor(symbol, &mut cursor)?;
+        return Ok(Ast { tree });
     }
-    Ok(Ast {
-        item: Item::Metadata(parse_metadata(symbol, &mut cursor)?),
-    })
+    let tree = parse_metadata(symbol, &mut cursor)?;
+    Ok(Ast { tree })
+}
+
+/// A node with text.
+const fn part(kind: Kind, text: &[u8]) -> Stored<'_> {
+    Stored::new(kind, NodeData::None, Some(text))
 }
 
 /// Charge `units` of work against the shared budget without moving the cursor.
@@ -96,10 +97,7 @@ fn scan_brackets(cursor: &mut Cursor<'_, '_>) -> Result<(), ParseError> {
 }
 
 /// Parse a `-[Class selector:]` or `+[Class selector:]` display form.
-fn parse_method<'a>(
-    symbol: &'a [u8],
-    cursor: &mut Cursor<'_, '_>,
-) -> Result<Method<'a>, ParseError> {
+fn parse_method<'a>(symbol: &'a [u8], cursor: &mut Cursor<'_, '_>) -> Result<Tree<'a>, ParseError> {
     let kind = match symbol.first() {
         Some(b'-') => MethodKind::Instance,
         Some(b'+') => MethodKind::Class,
@@ -124,12 +122,16 @@ fn parse_method<'a>(
 
     let (class, category) = parse_receiver(receiver, cursor)?;
     let selector = validate_selector(selector, cursor)?;
-    Ok(Method {
-        kind,
-        class,
-        category,
-        selector,
-    })
+    let parts = [
+        Some(part(Kind::Class, class)),
+        category.map(|category| part(Kind::Category, category)),
+        Some(part(Kind::Selector, selector)),
+    ];
+    Ok(Tree::parent(
+        Kind::Method,
+        NodeData::Method(kind),
+        parts.into_iter().flatten(),
+    ))
 }
 
 /// Parse `Class` or `Class(Category)` from a method display form.
@@ -183,7 +185,7 @@ fn validate_selector<'a>(
 fn parse_block_descriptor<'a>(
     symbol: &'a [u8],
     cursor: &mut Cursor<'_, '_>,
-) -> Result<BlockDescriptor<'a>, ParseError> {
+) -> Result<Tree<'a>, ParseError> {
     let payload = BLOCK_PREFIXES
         .iter()
         .find_map(|prefix| symbol.strip_prefix(*prefix))
@@ -201,14 +203,14 @@ fn parse_block_descriptor<'a>(
             return Err(cursor.invalid_in(payload, index));
         }
     }
-    Ok(BlockDescriptor { payload })
+    Ok(Tree::leaf(part(Kind::BlockDescriptor, payload)))
 }
 
 /// Parse a runtime metadata name.
 fn parse_metadata<'a>(
     symbol: &'a [u8],
     cursor: &mut Cursor<'_, '_>,
-) -> Result<Metadata<'a>, ParseError> {
+) -> Result<Tree<'a>, ParseError> {
     // GNUstep ABI 2 metadata is decorated by the object format, so the
     // decoration is removed before the namespace is matched.
     let symbol = strip_abi2_decoration(symbol);
@@ -250,10 +252,7 @@ pub(super) fn strip_abi2_decoration(symbol: &[u8]) -> &[u8] {
 }
 
 /// Parse the part after `_OBJC_` / `__OBJC_` / `OBJC_`.
-fn parse_apple<'a>(
-    rest: &'a [u8],
-    cursor: &mut Cursor<'_, '_>,
-) -> Result<Metadata<'a>, ParseError> {
+fn parse_apple<'a>(rest: &'a [u8], cursor: &mut Cursor<'_, '_>) -> Result<Tree<'a>, ParseError> {
     // Apple's `$`-separated metadata first, so `CLASS_$_Foo` is not read as a
     // GNUstep `CLASS_Foo`. Longer prefixes come before their prefixes.
     if let Some(name) = rest.strip_prefix(b"CLASS_PROTOCOLS_$_") {
@@ -351,7 +350,7 @@ const NEIGHSTEP_PREFIXES: [(&[u8], MetadataKind); 7] = [
 fn parse_apple_dollar<'a>(
     rest: &'a [u8],
     cursor: &mut Cursor<'_, '_>,
-) -> Result<Metadata<'a>, ParseError> {
+) -> Result<Tree<'a>, ParseError> {
     if let Some(name) = rest.strip_prefix(b"CATEGORY_INSTANCE_METHODS_") {
         return category(MetadataKind::CategoryInstanceMethods, name, cursor);
     }
@@ -423,10 +422,7 @@ const PROTOCOL_PREFIXES: [(&[u8], MetadataKind); 10] = [
 ];
 
 /// Parse the part after GNUstep's `__objc_`.
-fn parse_gnustep<'a>(
-    rest: &'a [u8],
-    cursor: &mut Cursor<'_, '_>,
-) -> Result<Metadata<'a>, ParseError> {
+fn parse_gnustep<'a>(rest: &'a [u8], cursor: &mut Cursor<'_, '_>) -> Result<Tree<'a>, ParseError> {
     if let Some(name) = rest.strip_prefix(b"class_name_") {
         return single(MetadataKind::Class, name, cursor);
     }
@@ -463,23 +459,19 @@ fn single<'a>(
     kind: MetadataKind,
     name: &'a [u8],
     cursor: &mut Cursor<'_, '_>,
-) -> Result<Metadata<'a>, ParseError> {
-    Ok(Metadata {
-        kind,
-        subject: Some(validate_name(name, cursor)?),
-        category: None,
-        member: None,
-    })
+) -> Result<Tree<'a>, ParseError> {
+    let subject = part(Kind::Subject, validate_name(name, cursor)?);
+    Ok(record(kind, [subject]))
+}
+
+/// Build a record.
+fn record<'a>(kind: MetadataKind, parts: impl IntoIterator<Item = Stored<'a>>) -> Tree<'a> {
+    Tree::parent(Kind::Metadata, NodeData::Metadata(kind), parts)
 }
 
 /// Build a record with no subject.
-const fn no_subject(kind: MetadataKind) -> Metadata<'static> {
-    Metadata {
-        kind,
-        subject: None,
-        category: None,
-        member: None,
-    }
+fn no_subject(kind: MetadataKind) -> Tree<'static> {
+    record(kind, [])
 }
 
 /// Build a category record from `Class_$_Category`.
@@ -487,17 +479,14 @@ fn category<'a>(
     kind: MetadataKind,
     rest: &'a [u8],
     cursor: &mut Cursor<'_, '_>,
-) -> Result<Metadata<'a>, ParseError> {
+) -> Result<Tree<'a>, ParseError> {
     let (class, category) = split_once(rest, b"_$_").ok_or_else(|| cursor.invalid_in(rest, 0))?;
     if contains(category, b"_$_") {
         return Err(cursor.invalid_in(category, 0));
     }
-    Ok(Metadata {
-        kind,
-        subject: Some(validate_name(class, cursor)?),
-        category: Some(validate_name(category, cursor)?),
-        member: None,
-    })
+    let subject = part(Kind::Subject, validate_name(class, cursor)?);
+    let category = part(Kind::Category, validate_name(category, cursor)?);
+    Ok(record(kind, [subject, category]))
 }
 
 /// Build a method/property/ivar list that may name several categories as
@@ -506,17 +495,14 @@ fn optional_category_group<'a>(
     kind: MetadataKind,
     rest: &'a [u8],
     cursor: &mut Cursor<'_, '_>,
-) -> Result<Metadata<'a>, ParseError> {
+) -> Result<Tree<'a>, ParseError> {
     if let Some((class, category)) = split_once(rest, b"_$_") {
         if contains(category, b"_$_") {
             return Err(cursor.invalid_in(category, 0));
         }
-        return Ok(Metadata {
-            kind,
-            subject: Some(validate_name(class, cursor)?),
-            category: Some(validate_name(category, cursor)?),
-            member: None,
-        });
+        let subject = part(Kind::Subject, validate_name(class, cursor)?);
+        let category = part(Kind::Category, validate_name(category, cursor)?);
+        return Ok(record(kind, [subject, category]));
     }
     if let Some((class, group)) = split_once(rest, b"(") {
         let group = group
@@ -528,13 +514,9 @@ fn optional_category_group<'a>(
         for part in group.split(|byte| *byte == b'|') {
             let _ = validate_name(part, cursor)?;
         }
-        return Ok(Metadata {
-            kind,
-            subject: Some(validate_name(class, cursor)?),
-            // The group keeps its `|` separators; each part was validated above.
-            category: Some(group),
-            member: None,
-        });
+        let subject = part(Kind::Subject, validate_name(class, cursor)?);
+        // The group keeps its `|` separators; each part was validated above.
+        return Ok(record(kind, [subject, part(Kind::Category, group)]));
     }
     single(kind, rest, cursor)
 }
@@ -544,14 +526,11 @@ fn member<'a>(
     kind: MetadataKind,
     rest: &'a [u8],
     cursor: &mut Cursor<'_, '_>,
-) -> Result<Metadata<'a>, ParseError> {
+) -> Result<Tree<'a>, ParseError> {
     let (class, member) = rsplit_once(rest, b".").ok_or_else(|| cursor.invalid_in(rest, 0))?;
-    Ok(Metadata {
-        kind,
-        subject: Some(validate_name(class, cursor)?),
-        category: None,
-        member: Some(validate_name(member, cursor)?),
-    })
+    let subject = part(Kind::Subject, validate_name(class, cursor)?);
+    let member = part(Kind::Member, validate_name(member, cursor)?);
+    Ok(record(kind, [subject, member]))
 }
 
 /// Build an indexed method-name/type record.
@@ -559,17 +538,12 @@ fn index<'a>(
     kind: MetadataKind,
     index: &'a [u8],
     cursor: &mut Cursor<'_, '_>,
-) -> Result<Metadata<'a>, ParseError> {
+) -> Result<Tree<'a>, ParseError> {
     if index.is_empty() || !index.iter().all(u8::is_ascii_digit) {
         return Err(cursor.invalid_in(index, 0));
     }
     charge(cursor, index.len())?;
-    Ok(Metadata {
-        kind,
-        subject: Some(index),
-        category: None,
-        member: None,
-    })
+    Ok(record(kind, [part(Kind::Subject, index)]))
 }
 
 /// Validate a class, category, protocol, ivar or selector-part name and

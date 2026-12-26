@@ -291,3 +291,31 @@ fn detection_is_precision_only() {
         );
     }
 }
+
+#[test]
+fn the_tree_can_be_inspected() {
+    for (symbol, kind, data, parts) in [
+        (
+            "__fprobe_MOD_add",
+            Kind::Member,
+            NodeData::None,
+            &[(Kind::Module, &b"fprobe"[..]), (Kind::Name, b"add")][..],
+        ),
+        (
+            "__fprobe_MOD___vtab_fprobe_Point",
+            Kind::TypeHelper,
+            NodeData::Helper(HelperTag::Vtab),
+            &[(Kind::Module, b"fprobe"), (Kind::Type, b"Point")],
+        ),
+        ("ext_sub_", Kind::External, NodeData::None, &[]),
+        ("MAIN__", Kind::Main, NodeData::None, &[]),
+    ] {
+        let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+        let root = ast.root();
+        assert_eq!((root.kind(), root.data()), (kind, data), "{symbol}");
+        assert_eq!(root.text().is_some(), root.is_leaf(), "{symbol}");
+        let found = root.children().iter();
+        let found = found.map(|part| (part.kind(), part.text().unwrap()));
+        assert!(found.eq(parts.iter().copied()), "{symbol}");
+    }
+}

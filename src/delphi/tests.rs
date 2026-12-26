@@ -319,3 +319,48 @@ fn detection_requires_a_full_parse() {
         );
     }
 }
+
+#[test]
+fn the_tree_can_be_inspected() {
+    for (symbol, kind, data, parts) in [
+        (
+            "UNIT1$_$TOUTER_$_TINNER_$__$$_FIND$LONGINT$array_of_BYTE$array_of_const$$BOOLEAN",
+            Kind::Routine,
+            NodeData::None,
+            &[
+                (Kind::Unit, NodeData::None, Some("UNIT1")),
+                (Kind::Scope, NodeData::None, Some("TOUTER")),
+                (Kind::Scope, NodeData::None, Some("TINNER")),
+                (Kind::Name, NodeData::None, Some("FIND")),
+                (Kind::Parameter, NodeData::None, Some("LONGINT")),
+                (Kind::Parameter, NodeData::ArrayOf, Some("BYTE")),
+                (Kind::Parameter, NodeData::ArrayOfConst, None),
+                (Kind::Result, NodeData::None, Some("BOOLEAN")),
+            ][..],
+        ),
+        (
+            "VMT_$P$PROG_$$_TFOO$indirect",
+            Kind::VirtualMethodTable,
+            NodeData::Indirect,
+            &[
+                (Kind::Program, NodeData::None, Some("PROG")),
+                (Kind::Name, NodeData::None, Some("TFOO")),
+            ],
+        ),
+        (
+            "INIT$_$UNIT1",
+            Kind::UnitInit,
+            NodeData::None,
+            &[(Kind::Unit, NodeData::None, Some("UNIT1"))],
+        ),
+    ] {
+        let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+        let root = ast.root();
+        assert_eq!((root.kind(), root.data(), root.text()), (kind, data, None));
+        let found = root.children().iter();
+        let found = found.map(|part| (part.kind(), part.data(), part.text()));
+        let parts = parts.iter().copied();
+        let parts = parts.map(|(kind, data, text)| (kind, data, text.map(str::as_bytes)));
+        assert!(found.eq(parts), "{symbol}: {root:?}");
+    }
+}

@@ -115,8 +115,11 @@ fn raising_the_depth_budget_accepts_a_deeper_array() {
     let raised = Budget::new().with_parse_depth(MAX_DEPTH + 1);
     let ast = parse_with(symbol.as_bytes(), raised).expect("raised depth budget");
     assert_eq!(
-        ast.descriptor().expect("a long-form name").args()[0].dimensions(),
-        u16::try_from(MAX_DEPTH + 1).unwrap()
+        ast.root().child(2).expect("an argument").data(),
+        NodeData::Primitive {
+            element: Primitive::Int,
+            dimensions: u16::try_from(MAX_DEPTH + 1).unwrap()
+        }
     );
 }
 
@@ -135,8 +138,11 @@ fn the_depth_ceiling_is_the_generic_hard_cap() {
     let deepest = array_of(1024);
     let ast = parse_with(deepest.as_bytes(), over_hard).expect("1024 dimensions fit a `u16`");
     assert_eq!(
-        ast.descriptor().expect("a long-form name").args()[0].dimensions(),
-        1024
+        ast.root().child(2).expect("an argument").data(),
+        NodeData::Primitive {
+            element: Primitive::Int,
+            dimensions: 1024
+        }
     );
 
     let too_deep = array_of(1025);
