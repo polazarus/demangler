@@ -3,7 +3,6 @@
 //! The parser stores nodes in a [`Graph`]. Substitution entries are node IDs, so
 //! a back-reference shares the referenced node instead of copying it.
 
-use alloc::rc::Rc;
 use core::fmt;
 
 use crate::parse::{Cursor, State};
@@ -81,7 +80,7 @@ impl<'a, 's> Parser<'a, 's> {
         prefix: usize,
         state: &'s mut State,
         limits: ParseLimits,
-        pool: Option<&Rc<Pool>>,
+        pool: Option<&Pool>,
     ) -> Result<Self, ParseError> {
         if bytes.len() > limits.input() {
             return Err(ParseError::budget(BudgetKind::Input));
@@ -122,7 +121,7 @@ impl<'a, 's> Parser<'a, 's> {
         prefix: usize,
         state: &'s mut State,
         limits: ParseLimits,
-        pool: Option<&Rc<Pool>>,
+        pool: Option<&Pool>,
     ) -> Result<Self, ParseError> {
         let mut parser = Self::new(bytes, prefix, state, limits, pool)?;
         parser.alloc_token = true;

@@ -23,7 +23,7 @@ const SYMBOLS: &[&str] = &[
     "foo__XA9bar__3baz_Fv",
 ];
 
-fn parse<'a>(symbol: &'a str, pool: &Rc<Pool>) -> Ast<'a> {
+fn parse<'a>(symbol: &'a str, pool: &Pool) -> Ast<'a> {
     parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, Some(pool)).unwrap()
 }
 
@@ -39,7 +39,7 @@ fn leaf(graph: &mut Graph<'_>, text: &str) -> NodeId {
 
 #[test]
 fn live_trees_never_share_memory() {
-    let pool = Rc::new(Pool::default());
+    let pool = Pool::default();
     let mut live = Vec::new();
     for round in 0..200 {
         let symbol = SYMBOLS[round % SYMBOLS.len()];
@@ -55,7 +55,7 @@ fn live_trees_never_share_memory() {
 
 #[test]
 fn a_failed_parse_returns_its_arena() {
-    let pool = Rc::new(Pool::default());
+    let pool = Pool::default();
     for symbol in ["_ZN3foo3ba", "?x@@3", "foo__", "foo__3ba", "__ct__Zq"] {
         assert!(parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, Some(&pool)).is_err());
         assert!(pool.pooled() <= 1);
@@ -69,7 +69,7 @@ fn a_failed_parse_returns_its_arena() {
 /// One huge symbol must not leave its memory behind.
 #[test]
 fn oversized_memory_is_not_kept() {
-    let pool = Rc::new(Pool::default());
+    let pool = Pool::default();
     let huge = [
         #[cfg(feature = "cpp-itanium")]
         alloc::format!("_Z1f{}", "Pi".repeat(3000)),
@@ -88,7 +88,7 @@ fn oversized_memory_is_not_kept() {
 #[test]
 fn a_tree_outlives_its_pool_and_its_original() {
     for symbol in SYMBOLS {
-        let pool = Rc::new(Pool::default());
+        let pool = Pool::default();
         let ast = parse(symbol, &pool);
         let copy = ast.clone();
         drop(pool);

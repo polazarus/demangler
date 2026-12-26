@@ -1,6 +1,5 @@
 //! The shape of the trees, and the memory they take.
 
-use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -15,7 +14,7 @@ const SYMBOLS: &[&str] = &[
     "_D4test3Foo6__initZ",
 ];
 
-fn parse_in<'a>(symbol: &'a str, pool: &Rc<Pool>) -> Result<Ast<'a>, crate::ParseError> {
+fn parse_in<'a>(symbol: &'a str, pool: &Pool) -> Result<Ast<'a>, crate::ParseError> {
     parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, Some(pool))
 }
 
@@ -112,7 +111,7 @@ fn payloads_are_typed() {
 
 #[test]
 fn live_trees_never_share_memory() {
-    let pool = Rc::new(Pool::default());
+    let pool = Pool::default();
     let mut live = Vec::new();
     for round in 0..200 {
         let symbol = SYMBOLS[round % SYMBOLS.len()];
@@ -128,7 +127,7 @@ fn live_trees_never_share_memory() {
 
 #[test]
 fn a_failed_parse_returns_its_memory_clean() {
-    let pool = Rc::new(Pool::default());
+    let pool = Pool::default();
     for symbol in [
         "_D3foo3barFAiG5iHAyai",
         "_D3app__T3BoxTiVi",
@@ -146,7 +145,7 @@ fn a_failed_parse_returns_its_memory_clean() {
 
 #[test]
 fn oversized_memory_is_not_kept() {
-    let pool = Rc::new(Pool::default());
+    let pool = Pool::default();
     let symbol = alloc::format!("_D3foo3barF{}Zv", "i".repeat(5000));
     drop(parse_in(&symbol, &pool).unwrap());
     assert_eq!(pool.pooled(), 0);

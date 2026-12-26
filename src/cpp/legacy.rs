@@ -134,7 +134,6 @@
 //! by depth, visit and output-byte budgets. A symbol that exceeds a budget is
 //! rejected, never truncated.
 
-use alloc::rc::Rc;
 use core::fmt::{self, Write};
 
 use super::graph::{ChildIds, Graph, List, Pool, Text};
@@ -188,7 +187,7 @@ pub fn is_legacy_name_bytes(symbol: &[u8]) -> bool {
 pub fn parse_if_legacy_with<'a>(
     symbol: &'a [u8],
     budget: EffectiveBudget,
-    pool: Option<&Rc<Pool>>,
+    pool: Option<&Pool>,
 ) -> Option<Ast<'a>> {
     if !looks_like_legacy_bytes(symbol) {
         return None;
@@ -234,7 +233,7 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 pub fn parse_pooled<'a>(
     symbol: &'a [u8],
     budget: EffectiveBudget,
-    pool: Option<&Rc<Pool>>,
+    pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
     let limits = ParseLimits::legacy(budget);
     if symbol.len() > limits.input() {
@@ -303,12 +302,7 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(
-        bytes: &'a [u8],
-        dialect: Dialect,
-        limits: ParseLimits,
-        pool: Option<&Rc<Pool>>,
-    ) -> Self {
+    fn new(bytes: &'a [u8], dialect: Dialect, limits: ParseLimits, pool: Option<&Pool>) -> Self {
         // The allowance is derived from the symbol length and capped by the
         // resolved work budget, so raising the input budget alone does not
         // raise the work allowance.

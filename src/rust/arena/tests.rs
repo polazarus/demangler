@@ -1,4 +1,3 @@
-use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -15,8 +14,8 @@ const SYMBOLS: [&str; 6] = [
     "_RNvC3foo3bar",
 ];
 
-fn parse<'a>(symbol: &'a str, pool: &Rc<Pool>) -> crate::rust::Ast<'a> {
-    parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, pool).unwrap()
+fn parse<'a>(symbol: &'a str, pool: &Pool) -> crate::rust::Ast<'a> {
+    parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, Some(pool)).unwrap()
 }
 
 fn expected(symbol: &str) -> String {
@@ -27,7 +26,7 @@ fn expected(symbol: &str) -> String {
 
 #[test]
 fn live_trees_never_share_memory() {
-    let pool = Rc::new(Pool::default());
+    let pool = Pool::default();
     let mut live = Vec::new();
     // Drop from the front, the middle and the back while others are alive.
     for round in 0..200 {
@@ -44,7 +43,7 @@ fn live_trees_never_share_memory() {
 
 #[test]
 fn the_pool_keeps_a_few_arenas_only() {
-    let pool = Rc::new(Pool::default());
+    let pool = Pool::default();
     let trees: Vec<_> = (0..50).map(|_| parse(SYMBOLS[0], &pool)).collect();
     assert_eq!(pool.pooled(), 0);
     drop(trees);
@@ -53,9 +52,9 @@ fn the_pool_keeps_a_few_arenas_only() {
 
 #[test]
 fn a_failed_parse_returns_its_arena() {
-    let pool = Rc::new(Pool::default());
+    let pool = Pool::default();
     for symbol in ["_RNvC3foo3ba", "_ZN3foo3ba", "_RIC0B_E", "plain"] {
-        assert!(parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, &pool).is_err());
+        assert!(parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, Some(&pool)).is_err());
         assert_eq!(pool.pooled(), 1);
     }
     assert_eq!(parse(SYMBOLS[0], &pool).to_string(), expected(SYMBOLS[0]));
@@ -64,7 +63,7 @@ fn a_failed_parse_returns_its_arena() {
 /// One huge symbol must not leave its memory behind.
 #[test]
 fn oversized_memory_is_not_kept() {
-    let pool = Rc::new(Pool::default());
+    let pool = Pool::default();
     let legacy = alloc::format!("_ZN{}E", "1a".repeat(5000));
     let v0 = alloc::format!("_RIC0{}E", "m".repeat(5000));
     let escaped = alloc::format!("_ZN20000{}E", "..".repeat(10_000));
@@ -79,7 +78,7 @@ fn oversized_memory_is_not_kept() {
 
 #[test]
 fn a_tree_outlives_its_pool_and_its_original() {
-    let pool = Rc::new(Pool::default());
+    let pool = Pool::default();
     let ast = parse(SYMBOLS[0], &pool);
     let copy = ast.clone();
     drop(pool);

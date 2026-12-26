@@ -26,7 +26,6 @@
 //! symbol is rejected instead of printed wrongly.
 
 use alloc::borrow::Cow;
-use alloc::rc::Rc;
 use alloc::string::String;
 use core::fmt;
 
@@ -67,7 +66,7 @@ pub fn parse<'a>(
     state: &mut State,
     limits: ParseLimits,
     nodes: &mut usize,
-    pool: Option<&Rc<Pool>>,
+    pool: Option<&Pool>,
 ) -> Result<(Tree<'a>, Envelope, NodeId), usize> {
     let input = Cursor::new(text, 0, state).map_err(|_| 0_usize)?;
     let mut parser = LegacyParser {
@@ -96,7 +95,7 @@ struct LegacyParser<'a, 's, 'p> {
     input: Cursor<'a, 's>,
     context: Context<'a>,
     /// Where a payload's own parse takes its memory.
-    pool: Option<&'p Rc<Pool>>,
+    pool: Option<&'p Pool>,
     /// The budget this parse enforces.
     limits: ParseLimits,
     /// Expansion visits spent rendering nested payload symbols.

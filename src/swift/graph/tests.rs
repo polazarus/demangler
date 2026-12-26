@@ -18,7 +18,7 @@ const SYMBOLS: &[&str] = &[
     "_TtGSqGSaC5sugar7MyClass__",
 ];
 
-fn parse<'a>(symbol: &'a str, pool: &Rc<Pool>) -> Ast<'a> {
+fn parse<'a>(symbol: &'a str, pool: &Pool) -> Ast<'a> {
     parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, Some(pool)).unwrap()
 }
 
@@ -47,7 +47,7 @@ fn parent(context: &mut Context<'_>, children: &[NodeId]) -> NodeId {
 
 #[test]
 fn live_trees_never_share_memory() {
-    let pool = Rc::new(Pool::default());
+    let pool = Pool::default();
     let mut live = Vec::new();
     for round in 0..200 {
         let symbol = SYMBOLS[round % SYMBOLS.len()];
@@ -65,7 +65,7 @@ fn live_trees_never_share_memory() {
 /// behind; none of them may reach the next symbol.
 #[test]
 fn a_failed_parse_returns_its_memory_clean() {
-    let pool = Rc::new(Pool::default());
+    let pool = Pool::default();
     for symbol in [
         "$s4main3fooyySiFq",
         "$sSiIegyyyyyyyy_D",
@@ -93,7 +93,7 @@ fn a_failed_parse_returns_its_memory_clean() {
 /// One huge symbol must not leave its memory behind.
 #[test]
 fn oversized_memory_is_not_kept() {
-    let pool = Rc::new(Pool::default());
+    let pool = Pool::default();
     let budget = Budget::new()
         .with_expansion_bytes(1 << 30)
         .with_expansion_visits(1 << 30)
@@ -112,7 +112,7 @@ fn oversized_memory_is_not_kept() {
 #[test]
 fn a_tree_outlives_its_pool_and_its_original() {
     for symbol in SYMBOLS {
-        let pool = Rc::new(Pool::default());
+        let pool = Pool::default();
         let ast = parse(symbol, &pool);
         let copy = ast.clone();
         drop(pool);
@@ -311,7 +311,7 @@ fn every_payload_family_relabels() {
 /// arena of its own; the pool keeps both.
 #[test]
 fn a_nested_payload_uses_the_pool() {
-    let pool = Rc::new(Pool::default());
+    let pool = Pool::default();
     let symbol = "_TTSf4cpfr20_TF4main6calleeFT_T__n___TF4main3fooFT_T_";
     for _ in 0..3 {
         assert_eq!(parse(symbol, &pool).to_string(), expected(symbol));

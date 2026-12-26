@@ -392,6 +392,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
             cache,
             ..
         } = scratch;
+        stack.clear();
         cached.clear();
         cached.resize(len, 0);
         cache.clear();

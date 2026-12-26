@@ -24,9 +24,7 @@
 //!
 //! [`crate::rust::Ast`] exposes the encoding, the mangling prefix, the vendor suffix and a
 //! graph read through [`crate::rust::NodeRef`] handles. Backrefs share nodes, so the graph is
-//! a DAG. A result keeps a handle to the memory its [`crate::Demangler`] reuses, so `Ast` is
-//! `!Send + !Sync`; demangle again on the target thread instead of moving a tree across
-//! threads.
+//! a DAG. A result returns its memory to the [`crate::Demangler`] that made it.
 //!
 //! # Budgets
 //!
@@ -72,7 +70,6 @@ mod printer;
 mod v0;
 
 use crate::{BudgetKind, ParseError, ParseErrorKind};
-use alloc::rc::Rc;
 use core::fmt;
 
 use crate::arena::NodeId;
@@ -102,7 +99,7 @@ pub(crate) enum Encoding {
 /// The tree is retained and can be printed more than once, but every
 /// `Display` call re-renders it; cache the rendered text if it is printed
 /// repeatedly. Dropping it gives its memory back to the [`crate::Demangler`] that
-/// made it, so `Ast` is `!Send + !Sync`. Parsing rejects a
+/// made it. Parsing rejects a
 /// tree the recursive printer cannot safely descend into, so every `Ast`
 /// prints completely; the printer itself has no depth, visit or output limit.
 #[derive(Clone)]
@@ -291,17 +288,17 @@ pub(crate) fn parse_bytes_with_budget(
 pub(crate) fn parse_pooled<'a>(
     symbol: &'a [u8],
     budget: EffectiveBudget,
-    pool: &Rc<Pool>,
+    pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
-    let mut loan = crate::arena::Loan::new(Some(pool));
-    parse_with_scratch(symbol, budget, Some(pool), &mut loan.scratch)
+    let mut loan = crate::arena::Loan::new(pool);
+    parse_with_scratch(symbol, budget, pool, &mut loan.scratch)
 }
 
 /// The parse behind both entry points.
 fn parse_with_scratch<'a>(
     symbol: &'a [u8],
     budget: EffectiveBudget,
-    pool: Option<&Rc<Pool>>,
+    pool: Option<&Pool>,
     scratch: &mut Scratch,
 ) -> Result<Ast<'a>, ParseError> {
     let limits = ParserLimits::from_effective(budget, v0::prefix(symbol).is_some());

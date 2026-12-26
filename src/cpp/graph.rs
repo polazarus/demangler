@@ -2,7 +2,6 @@
 //! build it and how nodes are read back.
 
 use alloc::borrow::Cow;
-use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
@@ -146,7 +145,7 @@ pub struct Graph<'a> {
 
 impl<'a> Graph<'a> {
     /// An empty graph for `symbol`, in memory from `pool` when there is one.
-    pub(super) fn new(symbol: &'a [u8], pool: Option<&Rc<Pool>>) -> Self {
+    pub(super) fn new(symbol: &'a [u8], pool: Option<&Pool>) -> Self {
         // Text is borrowed from the symbol only if all of it is UTF-8.
         // Otherwise every node's text is copied, which is rare.
         let symbol = core::str::from_utf8(symbol).unwrap_or_default();

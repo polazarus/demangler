@@ -13,7 +13,6 @@
 //! DAG. The parser rejects productions it cannot model instead of emitting
 //! [`Kind::Opaque`] nodes.
 
-use alloc::rc::Rc;
 use alloc::string::String;
 use core::fmt;
 
@@ -54,7 +53,7 @@ const MAX_BACKREFS: usize = 10;
 pub fn parse_msvc_bytes_with_budget<'a>(
     symbol: &'a [u8],
     budget: EffectiveBudget,
-    pool: Option<&Rc<Pool>>,
+    pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
     // `cpp::parse_bytes_with_budget` dispatches only `?` and `.?` names here;
     // anything else is rejected at its first byte.
@@ -315,7 +314,7 @@ impl<'a, 's> Parser<'a, 's> {
         bytes: &'a [u8],
         state: &'s mut State,
         limits: ParseLimits,
-        pool: Option<&Rc<Pool>>,
+        pool: Option<&Pool>,
     ) -> Result<Self, ParseError> {
         if bytes.len() > limits.input() {
             return Err(ParseError::budget(BudgetKind::Input));

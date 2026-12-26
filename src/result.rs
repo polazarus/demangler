@@ -28,9 +28,8 @@ use crate::scheme::{Language, Scheme};
 ///
 /// # Thread safety
 ///
-/// C++, Rust, Swift and D results hold an `Rc` handle to reused memory, so
-/// `Demangled` is `!Send + !Sync`. Demangle again on the target thread instead of moving a
-/// value across threads.
+/// `Demangled` is `Send + Sync`. Any thread may drop it: its memory still goes
+/// back to the [`Demangler`](crate::Demangler) that made it.
 #[derive(Debug, Clone)]
 pub struct Demangled<'a> {
     scheme: Scheme,

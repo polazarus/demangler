@@ -4,19 +4,18 @@
 //! A backend names its [`Vocabulary`], and `plain_nodes` gives it a public
 //! `NodeRef` with the methods every backend's has.
 
-use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::fmt::Debug;
 use core::marker::PhantomData;
 
-use super::{Arena, Links, NodeId, Pool, Range, Storage, Tree};
+use super::{Arena, Links, NodeId, Pool, Range, Shareable, Storage, Tree};
 
 /// What a backend's nodes are, and what they carry.
-pub trait Vocabulary: Debug + Clone + Copy + Default + 'static {
+pub trait Vocabulary: Debug + Clone + Copy + Default + Shareable {
     /// What a node is.
-    type Kind: Debug + Clone + Copy + PartialEq;
+    type Kind: Debug + Clone + Copy + PartialEq + Shareable;
     /// What a node carries besides text and children.
-    type Data: Debug + Clone + Copy;
+    type Data: Debug + Clone + Copy + Shareable;
 }
 
 /// The [`Storage`] of plain nodes.
@@ -48,7 +47,7 @@ const NO_TEXT: Range = Range {
 
 impl<'a, V: Vocabulary> Tree<'a, Plain<V>> {
     /// An empty graph for `symbol`, in memory from `pool` when there is one.
-    pub(crate) fn begin(symbol: &'a [u8], pool: Option<&Rc<Pool<Plain<V>>>>) -> Self {
+    pub(crate) fn begin(symbol: &'a [u8], pool: Option<&Pool<Plain<V>>>) -> Self {
         let mut tree = Self::new(symbol, pool);
         tree.arena_mut().clear();
         tree

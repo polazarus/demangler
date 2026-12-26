@@ -10,8 +10,6 @@
 //! one [`crate::Budget`] before the parse starts, so they are runtime values
 //! clamped to this backend's hard ceilings.
 
-use alloc::rc::Rc;
-
 use super::Ast;
 use super::node::{
     Attribute, CharWidth, Convention, IntegerSuffix, Kind, Modifier, NodeData, ParameterKind,
@@ -26,7 +24,7 @@ use crate::{BudgetKind, ParseError, ParseErrorKind};
 pub fn parse_bytes<'a>(
     symbol: &'a [u8],
     limits: ParseLimits,
-    pool: Option<&Rc<Pool>>,
+    pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
     let mut state = State::new(limits.cursor());
     let mut cursor = Cursor::new(symbol, 0, &mut state)?;

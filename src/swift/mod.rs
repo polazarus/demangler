@@ -73,8 +73,7 @@
 //! [`NodeRef::child`](crate::swift::NodeRef::child) hand out
 //! [`crate::swift::NodeRef`] handles, which borrow the tree and expose a node's
 //! kind, text, children and typed [`crate::swift::NodeData`] payload. The tree
-//! returns its memory to the [`crate::Demangler`] that made it, so it is
-//! `!Send + !Sync`.
+//! returns its memory to the [`crate::Demangler`] that made it.
 
 mod graph;
 mod legacy;
@@ -84,7 +83,6 @@ mod parser;
 mod printer;
 mod text;
 
-use alloc::rc::Rc;
 use core::fmt;
 
 pub use graph::{ChildIter, Children};
@@ -202,7 +200,7 @@ pub(crate) fn legacy_claimed_bytes(symbol: &[u8]) -> bool {
 pub(crate) fn parse_legacy_if_with<'a>(
     symbol: &'a [u8],
     budget: EffectiveBudget,
-    pool: Option<&Rc<Pool>>,
+    pool: Option<&Pool>,
 ) -> Option<Ast<'a>> {
     if symbol.starts_with(b"_T") && !symbol.starts_with(b"_T0") {
         parse_pooled(symbol, budget, pool).ok()
@@ -342,7 +340,7 @@ pub(crate) enum Encoding {
 ///
 /// The graph is retained and can be printed more than once without parsing the
 /// mangled name again. Dropping it gives its memory back to the
-/// [`crate::Demangler`] that made it, so `Ast` is `!Send + !Sync`.
+/// [`crate::Demangler`] that made it.
 #[derive(Clone, Debug)]
 pub struct Ast<'a> {
     encoding: Encoding,
@@ -391,7 +389,7 @@ impl fmt::Display for Ast<'_> {
 fn parse_inner<'a>(
     symbol: &'a [u8],
     limits: ParseLimits,
-    pool: Option<&Rc<Pool>>,
+    pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
     let mut state = State::new(limits.cursor());
     let mut nodes = 0;
@@ -408,7 +406,7 @@ fn parse_counted<'a>(
     limits: ParseLimits,
     state: &mut State,
     nodes: &mut usize,
-    pool: Option<&Rc<Pool>>,
+    pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
     let Some(prefix) = prefix_len_bytes(symbol) else {
         return Err(ParseError::new(ParseErrorKind::NotThisScheme));
@@ -538,7 +536,7 @@ pub(crate) fn parse_bytes_with_budget(
 pub(crate) fn parse_pooled<'a>(
     symbol: &'a [u8],
     budget: EffectiveBudget,
-    pool: Option<&Rc<Pool>>,
+    pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
     let limits = ParseLimits::from_effective(budget);
     let parsed = parse_inner(symbol, limits, pool)?;
@@ -602,7 +600,7 @@ pub(crate) fn demangle_payload(
     symbol: &[u8],
     limits: ParseLimits,
     allowance: PayloadAllowance,
-    pool: Option<&Rc<Pool>>,
+    pool: Option<&Pool>,
 ) -> PayloadOutcome {
     let nested = ParseLimits {
         depth: allowance.depth,

@@ -130,8 +130,13 @@ Keep one `Demangler` for many symbols. It reuses the memory of dropped C++,
 Rust, Swift and D results, so once warm it demangles their symbols without
 allocating, with three exceptions: some Itanium templates, to check that they
 print; function names inside legacy Swift specializations; and Swift text that
-needs escapes. Results do not borrow it: they may be kept, dropped in any order,
-or outlive it. It is neither `Copy` nor `Send` nor `Sync`, so give each thread its own.
+needs escapes. Results do not borrow it: they may be kept, dropped in any order
+or on any thread, or outlive it.
+
+Threads may share a `Demangler` or its clones. None waits for another: when the
+memory is in use, a parse allocates its own. One `Demangler::new()` for each thread is
+faster. Targets without atomic operations, such as Cortex-M0, have the same API and
+allocate for every symbol.
 
 ## Selection
 

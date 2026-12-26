@@ -14,17 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the scheme-specific tree. It adds nothing to the tree.
 - `d::Ast` and `ocaml::Ast` can be inspected: `root()` gives a `NodeRef` with the
   same methods as those of C++, Rust and Swift.
+- `Demangled` and every `Ast` are `Send`, `Sync` and `UnwindSafe`, also for C++, Rust
+  and Swift.
 
 ### Changed
 
 - **Breaking:** a `Demangler` reuses the memory of dropped C++, Rust, Swift
   and D results, so a warm one demangles their symbols without allocating, except to check
   that some Itanium templates print, for function names inside legacy Swift
-  specializations, and for Swift text that needs escapes. It is no longer `Copy`, `Send` or
-  `Sync`, and `Selection` is no longer `Copy`: clone them, and give each thread its
-  own `Demangler`. `Demangler::selection` is no longer `const`. These two, and
-  `Demangled`, are no longer `UnwindSafe`: wrap them in `AssertUnwindSafe` to use
-  them across `catch_unwind`.
+  specializations, and for Swift text that needs escapes. `Demangler` and
+  `Selection` are no longer `Copy`: clone them. `Demangler::selection` is no longer
+  `const`.
 - **Breaking:** `rust::NodeRef` is a `Copy` handle that borrows its `rust::Ast` and
   replaces `rust::Node`. `children()` returns `rust::Children`, `data()` returns
   `NodeData` by value, and `NodeData::Function::abi` is a plain slice.
@@ -35,7 +35,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaces the reference-counted `swift::Node`. `children()` returns
   `swift::Children` and `data()` returns `NodeData` by value. Cloning a `swift::Ast`
   copies its nodes.
-- **Breaking:** `d::Ast` is no longer `Send`, `Sync` or `UnwindSafe`.
 - Speed up Swift parsing: about twice as fast with a reused `Demangler`.
 
 ## [0.5.1] - 2026-12-24

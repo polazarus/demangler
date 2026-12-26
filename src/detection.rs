@@ -123,7 +123,7 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
         && let Some(ast) = probe(
             budget.effective(Scheme::D),
             crate::d::DEFAULT_BUDGET,
-            |limits| crate::d::parse_pooled(parse_symbol, limits, Some(pools.d.get())).ok(),
+            |limits| crate::d::parse_pooled(parse_symbol, limits, pools.d.get().as_ref()).ok(),
         )
     {
         return with_parsed(plain(Scheme::D, name, parse_symbol), Parsed::D(ast));
@@ -237,7 +237,7 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
         budget.effective(Scheme::CppGnuV2),
         Budget::default().effective(Scheme::CppGnuV2),
         |limits| {
-            crate::cpp::legacy::parse_if_legacy_with(parse_symbol, limits, Some(pools.cpp.get()))
+            crate::cpp::legacy::parse_if_legacy_with(parse_symbol, limits, pools.cpp.get().as_ref())
         },
     ) {
         let scheme = scheme_for_cpp_dialect(ast.dialect());
@@ -314,7 +314,7 @@ fn swift_scheme_bytes<'a>(
         if let Some(ast) = probe(
             budget.effective(Scheme::SwiftLegacy),
             crate::swift::DEFAULT_BUDGET,
-            |limits| crate::swift::parse_legacy_if_with(name, limits, Some(pools.swift.get())),
+            |limits| crate::swift::parse_legacy_if_with(name, limits, pools.swift.get().as_ref()),
         ) {
             return Some((Scheme::SwiftLegacy, Some(Parsed::Swift(ast))));
         }

@@ -18,9 +18,8 @@
 //!
 //! # Thread safety
 //!
-//! C++, Rust, Swift and D results share reused memory with their [`Demangler`], so
-//! [`Demangled`] is `!Send + !Sync`. Demangle again on the target thread instead of moving a
-//! value across threads.
+//! [`Demangler`] and [`Demangled`] are `Send + Sync`. Threads may share one [`Demangler`]
+//! and never wait for each other, but each is faster with its own.
 //!
 //! # Threat model
 //!

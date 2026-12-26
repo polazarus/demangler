@@ -6,8 +6,6 @@
 //! owns the work and depth budgets; identifier text borrows the input bytes or
 //! is stored as escaped `Cow` text.
 
-use alloc::rc::Rc;
-
 use crate::BudgetKind;
 use crate::arena::NodeId;
 use crate::parse::Parser as _;
@@ -76,7 +74,7 @@ impl<'a, 's> Parser<'a, 's> {
         rest: &'a [u8],
         old_function_type: bool,
         limits: ParseLimits,
-        pool: Option<&Rc<Pool>>,
+        pool: Option<&Pool>,
     ) -> Self {
         Self {
             input,

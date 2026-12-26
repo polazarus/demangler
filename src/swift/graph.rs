@@ -1,7 +1,6 @@
 //! What the Swift backend stores in an [`Arena`](arena::Arena), how its parsers
 //! build it and how nodes are read back.
 
-use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
@@ -157,7 +156,7 @@ pub struct Context<'a> {
 impl<'a> Context<'a> {
     /// An empty graph for `input`, in memory from `pool` when there is one,
     /// with a node budget.
-    pub(super) fn new(input: &'a [u8], node_budget: usize, pool: Option<&Rc<Pool>>) -> Self {
+    pub(super) fn new(input: &'a [u8], node_budget: usize, pool: Option<&Pool>) -> Self {
         // Text is borrowed from the symbol only if all of it is UTF-8.
         // Otherwise every node's text is copied, which is rare.
         let symbol = core::str::from_utf8(input).unwrap_or_default();

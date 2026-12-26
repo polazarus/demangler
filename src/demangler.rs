@@ -42,8 +42,9 @@ fn parse_error(scheme: Scheme, failure: impl Into<crate::ParseError>) -> Error {
 /// hard caps.
 ///
 /// It keeps the memory of a few dropped results for the next symbols, so use
-/// one `Demangler` for many symbols. Clones share that memory. It is neither
-/// [`Copy`] nor [`Send`] nor [`Sync`]: give each thread its own.
+/// one `Demangler` for many symbols. Clones share that memory. Threads may
+/// share it too, without waiting for each other, but each is faster with its own
+/// `Demangler::new()`.
 #[derive(Debug, Default, Clone)]
 pub struct Demangler {
     budget: Budget,
@@ -383,7 +384,7 @@ impl Demangler {
                     match crate::cpp::parse_pooled(
                         parse_symbol,
                         self.effective_budget(scheme),
-                        Some(self.pools.cpp.get()),
+                        self.pools.cpp.get().as_ref(),
                     ) {
                         Ok(reparsed)
                             if crate::scheme::scheme_for_cpp_dialect(reparsed.dialect())
@@ -424,7 +425,7 @@ impl Demangler {
                 match crate::swift::parse_pooled(
                     parse_symbol,
                     self.effective_budget(scheme),
-                    Some(self.pools.swift.get()),
+                    self.pools.swift.get().as_ref(),
                 ) {
                     Ok(parsed)
                         if crate::scheme::scheme_for_swift_encoding(parsed.encoding())
@@ -447,7 +448,7 @@ impl Demangler {
                     crate::d::parse_pooled(
                         parse_symbol,
                         self.effective_budget(Scheme::D),
-                        Some(self.pools.d.get()),
+                        self.pools.d.get().as_ref(),
                     )
                     .map_err(|error| parse_error(Scheme::D, error))?
                 };
@@ -541,7 +542,7 @@ impl Demangler {
         symbol: &'a [u8],
         budget: EffectiveBudget,
     ) -> Result<crate::rust::Ast<'a>, crate::ParseError> {
-        crate::rust::parse_pooled(symbol, budget, self.pools.rust.get())
+        crate::rust::parse_pooled(symbol, budget, self.pools.rust.get().as_ref())
     }
 
     /// Dispatch an already selected scheme to its backend.
@@ -630,7 +631,7 @@ impl Demangler {
                 let cpp_error = match crate::cpp::parse_pooled(
                     stripped,
                     self.effective_budget(scheme),
-                    Some(self.pools.cpp.get()),
+                    self.pools.cpp.get().as_ref(),
                 ) {
                     Ok(parsed)
                         if crate::scheme::scheme_for_cpp_dialect(parsed.dialect()) == scheme =>
@@ -661,7 +662,7 @@ impl Demangler {
                 match crate::swift::parse_pooled(
                     stripped,
                     self.effective_budget(scheme),
-                    Some(self.pools.swift.get()),
+                    self.pools.swift.get().as_ref(),
                 ) {
                     Ok(parsed)
                         if crate::scheme::scheme_for_swift_encoding(parsed.encoding())
@@ -689,7 +690,7 @@ impl Demangler {
                 let parsed = crate::d::parse_pooled(
                     symbol,
                     self.effective_budget(scheme),
-                    Some(self.pools.d.get()),
+                    self.pools.d.get().as_ref(),
                 )
                 .map_err(|error| parse_error(scheme, error))?;
                 // A dry render keeps the "parsed => prints" guarantee.

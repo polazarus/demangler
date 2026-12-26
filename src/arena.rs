@@ -9,11 +9,10 @@
 //! dropped in any order. One that came from a [`Pool`] goes back to it when the
 //! tree is dropped, and the next symbol reuses its memory.
 
-use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{OnceCell, RefCell};
 use core::fmt::Debug;
+use core::panic::{RefUnwindSafe, UnwindSafe};
 
 #[cfg(any(
     feature = "cpp-itanium",
@@ -23,8 +22,15 @@ use core::fmt::Debug;
     feature = "d"
 ))]
 mod list;
+#[cfg(target_has_atomic = "ptr")]
+mod lock;
 #[cfg(feature = "d")]
 mod plain;
+#[cfg(target_has_atomic = "ptr")]
+mod pool;
+#[cfg(not(target_has_atomic = "ptr"))]
+#[path = "arena/no_pool.rs"]
+mod pool;
 #[cfg(any(
     feature = "cpp-itanium",
     feature = "cpp-msvc",
@@ -55,6 +61,8 @@ pub use plain::Mark;
 pub(crate) use plain::plain_nodes;
 #[cfg(feature = "d")]
 pub use plain::{Plain, Vocabulary};
+use pool::Lease;
+pub use pool::{Loan, Pool, SharedPool};
 #[cfg(any(
     feature = "cpp-itanium",
     feature = "cpp-msvc",
@@ -63,10 +71,12 @@ pub use plain::{Plain, Vocabulary};
 ))]
 pub use text::Source;
 
+#[cfg(target_has_atomic = "ptr")]
 /// Arenas a [`Pool`] keeps. A caller seldom has more results alive at once, and
 /// one that kept thousands must not leave all their memory behind.
 pub const MAX_POOLED: usize = 4;
 
+#[cfg(target_has_atomic = "ptr")]
 /// The most elements a vector may have room for and still be kept. Ordinary
 /// symbols stay far below it; the memory of a huge one is freed with its tree.
 pub const MAX_KEPT: usize = 4096;
@@ -78,21 +88,30 @@ const BYTES_PER_NODE: usize = 16;
 /// still be malformed at its start.
 const MAX_ROOM: usize = 64;
 
+/// Plain data, which any thread may use, also after a panic.
+pub trait Shareable: Send + Sync + UnwindSafe + RefUnwindSafe + 'static {}
+
+impl<T: Send + Sync + UnwindSafe + RefUnwindSafe + 'static> Shareable for T {}
+
 /// What one backend stores.
-pub trait Storage: Debug + Clone + Default + 'static {
+pub trait Storage: Debug + Clone + Default + Shareable {
     /// One node.
-    type Node: Debug + Clone + Copy;
+    type Node: Debug + Clone + Copy + Shareable;
     /// Text the parser wrote because the symbol does not spell it.
-    type Text: Buffer;
+    type Text: Buffer + Shareable;
     /// The symbol, as the backend reads it.
-    type Symbol: ?Sized + Debug + AsRef<[u8]>;
+    type Symbol: ?Sized + Debug + AsRef<[u8]> + Sync + RefUnwindSafe;
     /// Working memory of a parse, which no result needs.
-    type Scratch: Debug + Default + Room;
+    type Scratch: Debug + Default + Room + Shareable;
 }
 
 /// Memory that may be kept for the next symbol.
 pub trait Room {
     /// The most elements any of its vectors has room for.
+    #[cfg_attr(
+        not(target_has_atomic = "ptr"),
+        expect(dead_code, reason = "no memory is kept there")
+    )]
     fn room(&self) -> usize;
 }
 
@@ -288,123 +307,12 @@ impl<S: Storage> Arena<S> {
         &mut self.text
     }
 
+    #[cfg(target_has_atomic = "ptr")]
     fn room(&self) -> usize {
         self.nodes
             .capacity()
             .max(self.edges.capacity())
             .max(self.text.room())
-    }
-}
-
-/// Memory a [`crate::Demangler`] keeps from one symbol to the next.
-#[derive(Debug, Default)]
-pub struct Pool<S: Storage> {
-    arenas: RefCell<[Option<Arena<S>>; MAX_POOLED]>,
-    scratch: RefCell<S::Scratch>,
-}
-
-impl<S: Storage> Pool<S> {
-    fn take_arena(&self) -> Option<Arena<S>> {
-        let mut arenas = self.arenas.borrow_mut();
-        arenas.iter_mut().find_map(Option::take)
-    }
-
-    /// Keep `arena`, unless it is oversized or the pool is full.
-    fn give_arena(&self, arena: Arena<S>) {
-        if arena.room() > MAX_KEPT {
-            return;
-        }
-        let mut arenas = self.arenas.borrow_mut();
-        if let Some(slot) = arenas.iter_mut().find(|slot| slot.is_none()) {
-            *slot = Some(arena);
-        }
-    }
-
-    fn take_scratch(&self) -> S::Scratch {
-        self.scratch.take()
-    }
-
-    /// Keep `scratch`, unless it is oversized.
-    fn give_scratch(&self, scratch: S::Scratch) {
-        if scratch.room() <= MAX_KEPT {
-            *self.scratch.borrow_mut() = scratch;
-        }
-    }
-
-    /// Arenas waiting for a symbol.
-    #[cfg(test)]
-    pub(crate) fn pooled(&self) -> usize {
-        self.arenas.borrow().iter().flatten().count()
-    }
-
-    /// Room the kept working memory has.
-    #[cfg(test)]
-    pub(crate) fn scratch_room(&self) -> usize {
-        self.scratch.borrow().room()
-    }
-}
-
-/// Working memory, and the pool to return it to.
-#[derive(Debug)]
-pub struct Loan<S: Storage> {
-    pub(crate) scratch: S::Scratch,
-    pool: Option<Rc<Pool<S>>>,
-}
-
-impl<S: Storage> Loan<S> {
-    pub(crate) fn new(pool: Option<&Rc<Pool<S>>>) -> Self {
-        Self {
-            scratch: pool.map_or_else(S::Scratch::default, |pool| pool.take_scratch()),
-            pool: pool.cloned(),
-        }
-    }
-}
-
-impl<S: Storage> Drop for Loan<S> {
-    fn drop(&mut self) {
-        if let Some(pool) = &self.pool {
-            pool.give_scratch(core::mem::take(&mut self.scratch));
-        }
-    }
-}
-
-/// A [`Pool`] made when it is first needed. Clones share it.
-#[derive(Debug, Default)]
-pub struct SharedPool<S: Storage>(OnceCell<Rc<Pool<S>>>);
-
-impl<S: Storage> SharedPool<S> {
-    pub(crate) const fn new() -> Self {
-        Self(OnceCell::new())
-    }
-
-    pub(crate) fn get(&self) -> &Rc<Pool<S>> {
-        self.0.get_or_init(Rc::default)
-    }
-}
-
-impl<S: Storage> Clone for SharedPool<S> {
-    fn clone(&self) -> Self {
-        // Make the pool now, or each clone would later make one of its own.
-        let _ = self.get();
-        Self(self.0.clone())
-    }
-}
-
-/// An arena, and the pool to return it to.
-#[derive(Debug, Clone)]
-struct Lease<S: Storage> {
-    arena: Arena<S>,
-    pool: Option<Rc<Pool<S>>>,
-}
-
-impl<S: Storage> Drop for Lease<S> {
-    fn drop(&mut self) {
-        // The last holder of the pool has nobody to keep the memory for.
-        if let Some(pool) = &self.pool
-            && Rc::strong_count(pool) > 1
-        {
-            pool.give_arena(core::mem::take(&mut self.arena));
-        }
     }
 }
 
@@ -426,15 +334,12 @@ impl<S: Storage> Clone for Tree<'_, S> {
 
 impl<'a, S: Storage> Tree<'a, S> {
     /// An empty graph, in memory from `pool` when there is one.
-    pub(crate) fn new(symbol: &'a S::Symbol, pool: Option<&Rc<Pool<S>>>) -> Self {
+    pub(crate) fn new(symbol: &'a S::Symbol, pool: Option<&Pool<S>>) -> Self {
         let arena = pool
-            .and_then(|pool| pool.take_arena())
+            .and_then(Pool::take_arena)
             .unwrap_or_else(|| Arena::for_symbol(symbol.as_ref()));
         Self {
-            lease: Lease {
-                arena,
-                pool: pool.cloned(),
-            },
+            lease: Lease::new(arena, pool),
             symbol,
         }
     }

@@ -124,3 +124,41 @@ fn results_do_not_borrow_the_demangler() {
         assert_eq!(result.to_string(), again.to_string());
     }
 }
+
+/// Results dropped on another thread give their memory back too.
+#[test]
+fn threads_may_share_a_demangler() {
+    let demangler = Demangler::new();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            let (demangler, sender) = (&demangler, sender.clone());
+            let _ = scope.spawn(move || {
+                for _ in 0..25 {
+                    for symbol in SYMBOLS {
+                        let result = demangler.demangle(symbol).unwrap();
+                        sender.send((symbol, result)).unwrap();
+                    }
+                }
+            });
+        }
+        drop(sender);
+        for (symbol, result) in receiver {
+            let alone = Demangler::new().demangle(symbol).unwrap();
+            assert_eq!(result.to_string(), alone.to_string());
+        }
+    });
+    let _ = count(&demangler);
+    let _ = count(&demangler);
+    assert_eq!(count(&demangler), 0);
+}
+
+#[test]
+fn auto_traits_are_kept() {
+    use std::panic::{RefUnwindSafe, UnwindSafe};
+
+    fn check<T: Send + Sync + UnwindSafe + RefUnwindSafe>() {}
+    check::<Demangler>();
+    check::<demangler::Selection>();
+    check::<demangler::Demangled<'static>>();
+}

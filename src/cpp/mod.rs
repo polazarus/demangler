@@ -17,8 +17,8 @@
 //! text through [`crate::cpp::Ast`]'s `Display` implementation.
 //!
 //! The tree is read through [`crate::cpp::NodeRef`] handles. Substitution
-//! references share a node, so the graph may be a DAG. A result keeps a handle
-//! to the memory its [`crate::Demangler`] reuses, so it is `!Send + !Sync`.
+//! references share a node, so the graph may be a DAG. A result returns
+//! its memory to the [`crate::Demangler`] that made it.
 //!
 //! # Supported grammar
 //!
@@ -108,7 +108,6 @@ mod print_buffer;
 mod printer;
 mod text;
 
-use alloc::rc::Rc;
 use core::fmt;
 
 pub use graph::{ChildIter, Children};
@@ -408,8 +407,7 @@ impl fmt::Write for Discard {
 
 /// A parsed C++ symbol with an immutable node graph.
 ///
-/// Dropping it gives its memory back to the [`crate::Demangler`] that made it,
-/// so `Ast` is `!Send + !Sync`.
+/// Dropping it gives its memory back to the [`crate::Demangler`] that made it.
 #[derive(Clone)]
 pub struct Ast<'a> {
     dialect: Dialect,
@@ -663,7 +661,7 @@ pub(crate) fn parse_bytes_with_budget(
 pub(crate) fn parse_pooled<'a>(
     symbol: &'a [u8],
     budget: EffectiveBudget,
-    pool: Option<&Rc<Pool>>,
+    pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
     #[cfg(feature = "cpp-itanium")]
     if let Some(prefix) = prefix_len_bytes(symbol) {

@@ -92,7 +92,6 @@ mod node;
 mod parser;
 mod printer;
 
-use alloc::rc::Rc;
 use core::fmt;
 
 use crate::arena::NodeId;
@@ -107,8 +106,7 @@ pub(crate) use node::{Pool, Storage};
 
 /// A parsed D symbol.
 ///
-/// Dropping it gives its memory back to the [`crate::Demangler`] that made it, so
-/// `Ast` is `!Send + !Sync`.
+/// Dropping it gives its memory back to the [`crate::Demangler`] that made it.
 #[derive(Clone, Debug)]
 pub struct Ast<'a> {
     tree: Tree<'a>,
@@ -197,7 +195,7 @@ pub(crate) fn parse_bytes_with_budget(
 pub(crate) fn parse_pooled<'a>(
     symbol: &'a [u8],
     budget: EffectiveBudget,
-    pool: Option<&Rc<Pool>>,
+    pool: Option<&Pool>,
 ) -> Result<Ast<'a>, crate::ParseError> {
     parser::parse_bytes(
         crate::scheme::strip_decorations_bytes(symbol),
