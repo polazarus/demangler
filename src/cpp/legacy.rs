@@ -996,6 +996,9 @@ impl<'a> Parser<'a> {
             Ok(root) => {
                 let ast = Ast::from_graph(self.dialect, nested.graph, root);
                 self.charge_expansion(&ast)?;
+                if !ast.renders() {
+                    return self.hp_verbatim_literal(payload, start);
+                }
                 self.make(
                     Kind::Literal,
                     Some(Text::Format(format_args!("&{ast}"))),
@@ -1004,12 +1007,15 @@ impl<'a> Parser<'a> {
                 )
             }
             Err(error) if is_fatal(error.kind()) => Err(self.error(error.kind())),
-            Err(_) => {
-                let payload = decode(payload);
-                let text = Text::Join(["&", &payload, "", ""]);
-                self.make(Kind::Literal, Some(text), start, [])
-            }
+            Err(_) => self.hp_verbatim_literal(payload, start),
         }
+    }
+
+    /// An `A` literal argument whose payload is not a symbol.
+    fn hp_verbatim_literal(&mut self, payload: &[u8], start: usize) -> Result<NodeId, ParseError> {
+        let payload = decode(payload);
+        let text = Text::Join(["&", &payload, "", ""]);
+        self.make(Kind::Literal, Some(text), start, [])
     }
 
     /// Charge one parse-time render of a nested `ast` to the expansion

@@ -1444,7 +1444,7 @@ impl<'a> Printer<'a> {
         let base = self.lambda_base_level(lambda);
         if level < base {
             // A reference to an enclosing template argument list.
-            let Some(scope) = self.scopes.get(level).copied() else {
+            let Some(scope) = self.scopes_before(lambda).nth(level) else {
                 return self.write("auto");
             };
             let mut argument_index = 0;
@@ -1483,21 +1483,22 @@ impl<'a> Printer<'a> {
     /// The template parameter level of a lambda's own declarations.
     ///
     /// A lambda's declarations sit one level above every template argument
-    /// list that was already in scope where the lambda appears. Scopes that
-    /// start after the lambda (a conversion operator's own arguments) were not
-    /// in scope while it was parsed.
+    /// list that was already in scope where the lambda appears.
     fn lambda_base_level(&self, lambda: NodeRef<'a>) -> usize {
-        let Some(lambda_span) = lambda.span() else {
-            return 0;
-        };
+        self.scopes_before(lambda).count()
+    }
+
+    /// The template argument lists that end before `lambda` starts.
+    ///
+    /// A list that holds the lambda, or starts after it (a conversion operator's
+    /// own arguments), was not in scope while the lambda was parsed. The `T_` of
+    /// `_Z1fIZ4mainEUlT_E_Evv` is an `auto`, not the lambda itself.
+    fn scopes_before(&self, lambda: NodeRef<'a>) -> impl Iterator<Item = NodeRef<'a>> {
+        let start = lambda.span().map_or(0, |span| span.start);
         self.scopes
             .iter()
-            .filter(|scope| {
-                scope
-                    .span()
-                    .is_some_and(|span| span.start < lambda_span.start)
-            })
-            .count()
+            .filter(move |scope| scope.span().is_some_and(|span| span.end <= start))
+            .copied()
     }
 
     /// The lambda whose signature contains `node`, if any.

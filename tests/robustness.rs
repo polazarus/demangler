@@ -1265,3 +1265,46 @@ fn structors_need_a_class() {
         assert!(accepted_as_cpp(symbol), "{symbol}");
     }
 }
+
+/// A nested HP symbol that does not print is not a symbol, so its text is shown.
+#[cfg(feature = "cpp-gnu-v2")]
+#[test]
+fn unprintable_hp_payloads_are_verbatim() {
+    let result = Demangler::new()
+        .demangle("__ct__3FooXA11__ct__Q2bFv_Fv")
+        .unwrap();
+    assert_eq!(result.scheme(), Scheme::CppHp);
+    assert_eq!(result.to_string(), "Foo<&__ct__Q2bFv>::Foo(void)");
+}
+
+/// A generic lambda as a template argument: its `auto` (`T_`) is not the enclosing
+/// argument, which would be the lambda itself. The names are from GCC 14 and Clang 19.
+#[cfg(feature = "cpp-itanium")]
+#[test]
+fn generic_lambdas_as_template_arguments() {
+    for (symbol, expected) in [
+        ("_Z1fIZ4mainEUlT_E_Evv", "void f<main::'lambda'(auto)>()"),
+        (
+            "_Z1hIiZ1gvEUlT_E0_EvT0_",
+            "void h<int, g()::'lambda0'(auto)>(g()::'lambda0'(auto))",
+        ),
+        (
+            "_Z1fIZ1kIcEvvEUlT_cE_EvS1_",
+            "void f<void k<char>()::'lambda'(auto, char)>(auto)",
+        ),
+        (
+            "_Z1fIZ1gvEUlTyT_T0_E_EvS0_",
+            "void f<g()::'lambda'<typename $T>($T, auto)>($T)",
+        ),
+        (
+            "_Z1fIZ1uvEUlDpT_E_EvT_",
+            "void f<u()::'lambda'(auto...)>(u()::'lambda'(auto...))",
+        ),
+        ("_ZN1C1fINS_UlT_E_EEEvv", "void C::f<C::'lambda'(auto)>()"),
+    ] {
+        let result = Demangler::new()
+            .demangle(symbol)
+            .map(|name| name.to_string());
+        assert_eq!(result.as_deref(), Ok(expected), "{symbol}");
+    }
+}

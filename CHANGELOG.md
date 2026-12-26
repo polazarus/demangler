@@ -54,9 +54,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Security:** a repeat count of a Swift standard type (`$sS4000000000i`) is charged
   as work. A symbol of a few bytes could use all memory; every earlier version is
   affected.
+- C++ templates called with a generic lambda (`_Z1fIZ4mainEUlT_E_Evv`,
+  `f([](auto x) {})`) print the lambda's parameter as `auto`. They overflowed the
+  stack, which ends the process, or printed another template argument in its place.
 - C++ names with a constructor or destructor but no class to name it after (`_ZC1`,
   `??0@QEAA@XZ`), and Microsoft dynamic initializers that are member functions
-  (`??__Fa@@QEAAXXZ`), are rejected. They gave a result whose `to_string()` panicked.
+  (`??__Fa@@QEAAXXZ`), are rejected. They gave a result whose `to_string()` panicked,
+  and `demangle` itself panicked on one inside an HP aCC template argument.
 
 ## [0.5.1] - 2026-12-24
 
