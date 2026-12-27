@@ -27,8 +27,8 @@ const NAMES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/refs/field/names.tsv")
 
 /// Names in the corpus, and those of them whose text another tool confirms. Raise them
 /// when it grows; never lower them.
-const ROWS: usize = 4_258;
-const CONFIRMED: usize = 2_573;
+const ROWS: usize = 4_298;
+const CONFIRMED: usize = 2_609;
 
 #[test]
 fn field_names_are_detected_and_printed() {

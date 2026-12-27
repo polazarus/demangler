@@ -79,6 +79,8 @@
 //! peels every `__imp_` prefix in one pass (each consumes six input bytes),
 //! at most one weak-alias wrapper and at most one fragment suffix.
 
+use crate::scheme::is_msvc_name;
+
 /// Prefix of the COMDAT weak-alias symbol clang/LLVM emits.
 const WEAK_ALIAS_PREFIX: &[u8] = b".weak.";
 
@@ -566,10 +568,6 @@ fn leading_underscore_name(input: &[u8]) -> Option<&[u8]> {
     Some(name)
 }
 
-fn is_msvc_name(input: &[u8]) -> bool {
-    input.starts_with(b"?") || input.starts_with(b".?")
-}
-
 fn is_itanium_import(input: &[u8]) -> bool {
     let Some(rest) = input.strip_prefix(b"_Z") else {
         return false;
@@ -626,6 +624,10 @@ fn parse_staplike(input: &[u8]) -> Option<(&[u8], CallingConvention, u16)> {
         return Some((symbol, CallingConvention::Fastcall, stack));
     }
     let rest = input.strip_prefix(b"_")?;
+    // `_CT??_R0H@84` is a table for the exception `int`, not a function.
+    if is_msvc_name(input) {
+        return None;
+    }
     let (symbol, stack) = split_at_stack(rest)?;
     if symbol.is_empty() || symbol.contains(&b'@') {
         return None;

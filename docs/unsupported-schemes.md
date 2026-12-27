@@ -29,9 +29,10 @@ plain C identifier, so detection cannot be exact; Zig has no published mangling,
 Nim's encoding is internal compiler API, and Crystal has no public linker-name
 grammar or demangler oracle.
 
-The tables that Microsoft's compiler makes for exceptions (`$unwind$?f@@YAXXZ`,
-`$pdata$`, `$chain$0$`, `$cppxdata$`, `$ip2state$`, `$stateUnwindMap$`, `_TI3?AU...`,
-`_CTA3?AU...`) are not claimed. Each has a whole MSVC name after its prefix.
+The tables that Microsoft's compiler makes for exceptions are read when a mangled name
+follows their prefix (`$unwind$?f@@YAXXZ`, `_TI3?AUerror@@`). Those of a C function
+(`$unwind$main`) and of a pointer or basic type (`_TI1H`, which may be a C name) are not
+claimed.
 
 A C++ name with `$tlv$init` (the initial data of a thread-local variable on macOS) is an
 error of the Itanium parser, as it is for `llvm-cxxfilt`.

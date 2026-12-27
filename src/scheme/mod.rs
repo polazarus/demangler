@@ -1,3 +1,7 @@
+pub mod msvc_table;
+
+pub use msvc_table::is_msvc_name;
+
 /// The programming language that a mangled symbol belongs to.
 ///
 /// A language groups one or more [`Scheme`]s: [`Language::Cpp`] covers the six
@@ -499,7 +503,7 @@ pub fn split_linker_suffixes<'a>(name: &'a [u8], rule: SuffixRule) -> LinkerSpli
         .map_or((tail, &[][..]), |at| tail.split_at(at));
     let versioned = match rule {
         SuffixRule::Keep | SuffixRule::ThinLto => symbol,
-        SuffixRule::Cpp if symbol.starts_with(b"?") || symbol.starts_with(b".?") => symbol,
+        SuffixRule::Cpp if is_msvc_name(symbol) => symbol,
         SuffixRule::Cpp | SuffixRule::Both => strip_version_suffix_bytes(symbol),
         SuffixRule::ObjC => {
             let stripped = strip_version_suffix_bytes(symbol);

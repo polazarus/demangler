@@ -1,13 +1,13 @@
 # Names from the field
 
-`refs/field/names.tsv` holds 4258 names out of 4.5 million (with repeats) that real packages
+`refs/field/names.tsv` holds 4298 names out of 4.5 million (with repeats) that real packages
 define or use, and the text that we give for them. The other corpora come from the
 tests and fixtures of each compiler. This one has what the compilers write for large
 programs.
 
 | Field | Value |
 |---|---|
-| File | `refs/field/names.tsv` (909389 B, SHA-256 `d9facd1025d2d577f4ce7dc29f9000432ea988594d4824dee15fe4ec35683956`) |
+| File | `refs/field/names.tsv` (920385 B, SHA-256 `5bc71969b0734ee820b7e12418c386ea6576949eb7bdd63bdc0780be29cdd8ca`) |
 | Columns | scheme, name, expected text, oracle, source |
 | Retrieved | 2026-12-27 |
 | Content | Names only, read with `nm`, `llvm-nm` and `llvm-readobj --coff-exports`. No code or data of the packages is here, and none of it was run. |
@@ -31,7 +31,7 @@ changing unnoticed, and is not evidence that it is right.
 |---|---|---|---|
 | Ada | 96 | 77 | `c++filt` |
 | CppItanium | 900 | 884 | `c++filt`, `llvm-cxxfilt` |
-| CppMsvc | 900 | 867 | `llvm-undname` |
+| CppMsvc | 940 | 903 | `llvm-undname` |
 | D | 400 | 354 | `c++filt` |
 | Delphi | 240 | 0 | - |
 | Fortran | 51 | 0 | - |
@@ -49,7 +49,8 @@ Where the tools differ from us:
   and GNU agrees with us.
 - `c++filt` drops the suffixes `.cold` and `.warm` of Rust, and does not read some D
   names with back references into an earlier part, nor most elaboration flags of Ada.
-- `llvm-undname` does not read a name with `__imp_`.
+- `llvm-undname` does not read a name with `__imp_`, and gets back references in
+  funclets wrong (`refs/cpp.md`).
 
 ## Sources
 
@@ -153,6 +154,8 @@ and the Rust 1.100.1 toolchain.
 | `win-64-libboost-1.93.0-h1fe4b00_1` | 7 | `win-64/libboost-1.93.0-h1fe4b00_1.conda` (`fa2af4df4da7b9b7`) | BSL-1.0 |
 | `win-64-libgrpc-1.85.5-hcb9a861_0` | 31 | `win-64/libgrpc-1.85.5-hcb9a861_0.conda` (`23d1550c93d08f26`) | Apache-2.0 |
 | `win-64-libopencv-5.1.0-qt6_py315h4f0ec49_601` | 141 | `win-64/libopencv-5.1.0-qt6_py315h4f0ec49_601.conda` (`915f0f2825cff90b`) | Apache-2.0 |
+| `win-64-libprotobuf-static-7.37.1-h7842951_0` | 38 | `win-64/libprotobuf-static-7.37.1-h7842951_0.conda` (`47ce5e7ce2bf231a`) | BSD-3-Clause |
+| `win-arm64-libprotobuf-static-7.37.1-hd7b4f6d_0` | 2 | `win-arm64/libprotobuf-static-7.37.1-hd7b4f6d_0.conda` (`b2c29e2e840810c1`) | BSD-3-Clause |
 | `win-64-libprotobuf-7.37.1-h7842951_0` | 32 | `win-64/libprotobuf-7.37.1-h7842951_0.conda` (`a9c23f7bf6ba3592`) | BSD-3-Clause |
 | `win-64-occt-8.0.2-all_h7f0b7e0_201` | 72 | `win-64/occt-8.0.2-all_h7f0b7e0_201.conda` (`1e2a267566a893a9`) | LGPL-2.1-only |
 | `win-64-ogre-14.6.3-np2h4331ed2_0` | 71 | `win-64/ogre-14.6.3-np2h4331ed2_0.conda` (`c968987563720bb5`) | MIT |

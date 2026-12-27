@@ -108,6 +108,54 @@ python3 refs/cpp/extract-pe-msvc-symbols.py \
   --output refs/cpp/msvc/real-torch-2.5.1-cpu-win64-torch_cpu.txt
 ```
 
+### Exception tables
+
+Microsoft's compiler names the tables and functions that it makes for exceptions with a
+prefix and the finished name of what they are for. No tool prints them, so the words are
+ours. The grammar was measured on static libraries; the one of `_TI`, `_CTA` and `_CT`
+is also in Clang (`clang/lib/AST/MicrosoftMangle.cpp`, `mangleCXXThrowInfo` and the
+functions after it).
+
+| Name | Text |
+|---|---|
+| `$unwind$[N$]S`, `$pdata$[N$]S`, `$chain$N$S` | `unwind info [N] for S`, `function table entry [N] for S`, `chained unwind info N for S` |
+| `$cppxdata$S`, `__ehfuncinfo$S` | `exception data for S` |
+| `$ip2state$S` | `IP-to-state map for S` |
+| `$stateUnwindMap$S`, `__unwindtable$S` | `unwind map for S` |
+| `$tryMap$S`, `__tryblocktable$S` | `try block map for S` |
+| `$handlerMap$[N$]S`, `__catchsym$S$N` | `handler map [N] for S` |
+| `__ehhandler$S`, `__sehtable$S` | `exception handler for S`, `SEH scope table for S` |
+| `__catch$S$N`, `__unwindfunclet$S$N` | `catch block N for S`, `unwind funclet N for S` |
+| `_TI[C][V]<count>T` | `[const] [volatile] throw info for T` |
+| `_CTA<count>T` | `catchable type array for T` |
+| `_CT<type descriptor>[S]<size>[<offsets>]` | `catchable type for T[, copied by S]` |
+
+`S` is a symbol and `T` a type. The names with `$` first are of x64 and ARM64, and those
+with `__` of x86, which also puts a `_` before `_TI`, `_CTA` and `_CT`. The counts, sizes
+and offsets are not printed. The last two run together, so they cannot be read.
+
+**Funclets.** `?catch$3@?0?S@4HA` and `?dtor$0@?0?S@4HA` also have the finished name `S`,
+with its own back references: read so, `S` prints the same as alone in all of 21,852
+names. `llvm-undname` lets them count `catch$3` too, and prints `class catch$3::Foo` for
+`class std::Foo` in 14,457 of these. The name of a static variable in a function does
+count for the function: read alone, 239 of 325 give other text, such as
+`Version::google::protobuf::Version`.
+
+`refs/cpp/msvc/exception-tables.tsv` (SHA-256 `a85f207793731be252480eaee8d45a4836e231c4cbf354d5192c1d67da8495d1`) has 533 of
+the 152,623 table names in these packages of `https://conda.anaconda.org/conda-forge/`,
+read with `llvm-nm` 19 on 2026-12-27. All but six of the 152,623 parse; those have a
+template argument `$M`, which `llvm-undname` does not read either. For 482 rows
+`llvm-undname` gives the same text for the name after the prefix. It has names only.
+
+| Package | SHA-256 | Licence |
+|---|---|---|
+| `win-64/libprotobuf-static-7.37.1-h7842951_0.conda` | `47ce5e7ce2bf231a` | BSD-3-Clause |
+| `win-arm64/libprotobuf-static-7.37.1-hd7b4f6d_0.conda` | `b2c29e2e840810c1` | BSD-3-Clause |
+| `win-32/gtest-1.8.0-vc14_3.tar.bz2` | `6dba576df543aef9` | BSD-3-Clause |
+| `win-32/re2-2017.01.01-vc14_0.tar.bz2` | `43f14e2761ee7c90` | BSD-3-Clause |
+| `win-32/jsoncpp-1.8.1-vc14_0.tar.bz2` | `a8b30dc26e83c8cb` | MIT |
+| `win-32/snappy-1.1.7-vc14_1.tar.bz2` | `1698b4d7e4d7c436` | BSD-3-Clause |
+
 ### Retrieval
 
 ```sh

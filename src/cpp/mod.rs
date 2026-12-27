@@ -378,11 +378,14 @@ pub fn is_itanium(symbol: &[u8]) -> bool {
     })
 }
 
-/// True when `symbol` starts with a Microsoft C++ mangling prefix: `?`, or
-/// `.?` for an RTTI type descriptor name. [`parse`] accepts both.
+/// True when `symbol` starts with a Microsoft C++ mangling prefix.
+///
+/// This is `?`, `.?` for an RTTI type descriptor name, or the prefix of a table made
+/// for exceptions before a `?` (`$unwind$?f@@YAXXZ`, `_TI1?AUerror@@`). [`parse`]
+/// accepts all of them.
 #[must_use]
 pub fn is_msvc(symbol: &[u8]) -> bool {
-    symbol.starts_with(b"?") || symbol.starts_with(b".?")
+    crate::scheme::is_msvc_name(symbol)
 }
 
 /// The mangling scheme an [`Ast`] was parsed from.
@@ -625,7 +628,7 @@ pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, ParseError
     // ending, then a GNU `@`/`@@` symbol version outside Microsoft names,
     // where `@` is grammar.
     let symbol = crate::scheme::strip_thin_lto_bytes(symbol);
-    let symbol = if symbol.starts_with(b"?") || symbol.starts_with(b".?") {
+    let symbol = if crate::scheme::is_msvc_name(symbol) {
         symbol
     } else {
         crate::scheme::strip_version_suffix_bytes(symbol)

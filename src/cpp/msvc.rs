@@ -13,6 +13,7 @@
 //! DAG. The parser rejects productions it cannot model instead of emitting
 //! [`Kind::Opaque`] nodes.
 
+use crate::scheme::msvc_table::{self, MsvcSubject, MsvcTable};
 use alloc::string::String;
 use core::fmt;
 
@@ -55,9 +56,9 @@ pub fn parse_msvc_bytes_with_budget<'a>(
     budget: EffectiveBudget,
     pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
-    // `cpp::parse_bytes_with_budget` dispatches only `?` and `.?` names here;
-    // anything else is rejected at its first byte.
-    if !(symbol.starts_with(b"?") || symbol.starts_with(b".?")) {
+    // `cpp::parse_bytes_with_budget` dispatches only `?` and `.?` names
+    // and those of tables; anything else is rejected at its first byte.
+    if !super::is_msvc(symbol) {
         return Err(ParseError::at(ParseErrorKind::Invalid, 0));
     }
     let limits = ParseLimits::msvc(budget);
@@ -302,6 +303,8 @@ struct Parser<'a, 's> {
     graph: Graph<'a>,
     names: Slots,
     types: Slots,
+    /// True until the function that a funclet is part of has been parsed.
+    in_funclet: bool,
     limits: ParseLimits,
     depth: u32,
     nodes: u32,
@@ -333,6 +336,7 @@ impl<'a, 's> Parser<'a, 's> {
             graph: Graph::new(bytes, pool),
             names: Slots::default(),
             types: Slots::default(),
+            in_funclet: false,
             limits,
             depth: 0,
             nodes: 0,
@@ -343,18 +347,91 @@ impl<'a, 's> Parser<'a, 's> {
 
     fn parse(mut self) -> Result<Ast<'a>, ParseError> {
         let start = self.input.pos();
-        let mut shape = self.parse_symbol_shape()?;
+        let table = msvc_table::split(self.bytes);
+        let mut shape = match table {
+            Some(table) => self.parse_table_name(table)?,
+            None => self.parse_symbol_shape()?,
+        };
         // A suffix from the compiler or linker, such as `.cold`, as in Itanium names.
         let rest = self.input.remaining();
         if rest.starts_with(b".") {
             let suffix = Some(Text::Bytes(rest));
             shape = self.make(Kind::DotSuffix, suffix, start, [shape])?;
+        } else if table.is_some() && !rest.is_empty() {
+            return Err(self.error(ParseErrorKind::Invalid));
         }
         // Like `llvm-undname`, ignore other trailing characters after a complete
         // encoding. The RTTI type descriptor and typeinfo name parsers keep
         // their own exact end-of-input check, which rejects trailing text.
         let root = self.make(Kind::Encoding, None, start, [shape])?;
         Ok(Ast::from_graph(Dialect::Msvc, self.graph, root))
+    }
+
+    /// Parse the name of a table made for exceptions.
+    fn parse_table_name(&mut self, table: MsvcTable<'a>) -> Result<NodeId, ParseError> {
+        let start = self.input.pos();
+        self.bump(table.len)?;
+        let words = table.words;
+        match table.subject {
+            MsvcSubject::Symbol => {
+                let shape = self.parse_symbol_shape()?;
+                self.make_numbered_table(start, words, table.number, shape)
+            }
+            MsvcSubject::NumberedSymbol => {
+                let shape = self.parse_symbol_shape()?;
+                self.expect(b'$')?;
+                let number = self.digits()?;
+                if number.is_empty() {
+                    return Err(self.error(ParseErrorKind::Invalid));
+                }
+                self.make_numbered_table(start, words, number, shape)
+            }
+            MsvcSubject::Type => {
+                let ty = self.parse_type(TypeMode::Result)?;
+                self.make(Kind::ThrowInfo, Some(Text::Plain(words)), start, [ty])
+            }
+            MsvcSubject::Descriptor => {
+                self.expect_text(b"??_R0")?;
+                let ty = self.parse_type(TypeMode::Result)?;
+                self.expect_text(b"@8")?;
+                let text = Some(Text::Plain(words));
+                if self.peek() == Some(b'?') {
+                    // The constructor is a symbol of its own.
+                    self.names = Slots::default();
+                    self.types = Slots::default();
+                    let copy = self.parse_symbol_shape()?;
+                    let _ = self.digits()?;
+                    return self.make(Kind::ThrowInfo, text, start, [ty, copy]);
+                }
+                let _ = self.digits()?;
+                self.make(Kind::ThrowInfo, text, start, [ty])
+            }
+        }
+    }
+
+    /// Make the node of a table for the function `shape`.
+    fn make_numbered_table(
+        &mut self,
+        start: usize,
+        words: &str,
+        number: &[u8],
+        shape: NodeId,
+    ) -> Result<NodeId, ParseError> {
+        // Digits are ASCII.
+        let number = core::str::from_utf8(number).unwrap_or_default();
+        let space = if number.is_empty() { "" } else { " " };
+        let text = Some(Text::Format(format_args!("{words}{space}{number}")));
+        self.make(Kind::ExceptionTable, text, start, [shape])
+    }
+
+    /// Consume the digits at the cursor.
+    fn digits(&mut self) -> Result<&'a [u8], ParseError> {
+        let start = self.input.pos();
+        while self.peek().is_some_and(|byte| byte.is_ascii_digit()) {
+            self.tick()?;
+            self.bump(1)?;
+        }
+        Ok(self.consumed(start, self.input.pos()))
     }
 
     // -- primitives --------------------------------------------------------
@@ -670,6 +747,7 @@ impl<'a, 's> Parser<'a, 's> {
         if self.consume(b"$TSS") {
             return self.parse_thread_safe_guard(start);
         }
+        self.in_funclet = is_funclet(self.input.remaining());
         self.parse_declarator(start)
     }
 
@@ -838,7 +916,16 @@ impl<'a, 's> Parser<'a, 's> {
             return Err(self.error(ParseErrorKind::Invalid));
         }
         self.expect(b'?')?;
-        let shape = self.parse_symbol_shape()?;
+        let shape = if core::mem::take(&mut self.in_funclet) {
+            let names = core::mem::take(&mut self.names);
+            let types = core::mem::take(&mut self.types);
+            let shape = self.parse_symbol_shape()?;
+            self.names = names;
+            self.types = types;
+            shape
+        } else {
+            self.parse_symbol_shape()?
+        };
         let encoding = self.make(Kind::Encoding, None, start, [shape])?;
         self.make(
             Kind::LocalName,
@@ -2576,6 +2663,28 @@ fn pointer_like_kind(node: NodeRef<'_>) -> Option<Kind> {
         Kind::QualifiedType => node.child(0).and_then(|child| pointer_like_kind(child)),
         _ => None,
     }
+}
+
+/// True for the name of a funclet, a part of a function that runs for an exception:
+/// `catch$0@?0?<function>@4HA`.
+///
+/// The compiler puts the finished name of the function in it, so that the back
+/// references inside do not count the name of the funclet. Those of a variable inside a
+/// function do: `?x@?1??f@ns@@YAXVT@2@@Z@4HA` has a parameter `ns::T`.
+fn is_funclet(name: &[u8]) -> bool {
+    const PREFIXES: [&[u8]; 4] = [b"catch$", b"dtor$", b"filt$", b"fin$"];
+
+    let Some(rest) = PREFIXES
+        .iter()
+        .find_map(|prefix| name.strip_prefix(*prefix))
+    else {
+        return false;
+    };
+    let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+    digits > 0
+        && rest
+            .get(digits..)
+            .is_some_and(|rest| rest.starts_with(b"@?0?"))
 }
 
 fn unnamed_type_text(text: &[u8]) -> Option<&[u8]> {

@@ -42,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `suffix()`: what GCC or LLVM added to the name of a copy or part of a function
   (`.cold`, `.part.0`).
 - `rust::PatternKind` is exported.
+- The tables and functions that Microsoft's compiler makes for exceptions:
+  `$unwind$?f@@YAXXZ` is `unwind info for void __cdecl f(void)`, and `_TI1?AUerror@@` is
+  `throw info for struct error` (`cpp::Kind::ExceptionTable`, `cpp::Kind::ThrowInfo`).
 - `demangle --help` and `demangle --version`.
 - `Demangled` and every `Ast` are `Send`, `Sync` and `UnwindSafe`, also for C++, Rust
   and Swift.
@@ -95,6 +98,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Read the names of members from OCaml 4: `camlStdlib__List__map_11` is
   `Stdlib__List.map`. They were taken for a unit of that name.
+- Back references in the names of catch blocks and destructor calls that Microsoft's
+  compiler makes (`?dtor$0@?0?...@4HA`) are those of the function: a type could be printed
+  as `dtor$0::Foo`.
 - C functions with a suffix of GCC or LLVM, such as `main.cold` or `foo.isra.0`, are C
   and no longer Go. Legacy Rust names with one are Rust and no longer C++.
 - `demangle` (the command) no longer stops, without an error, at the first line of its
@@ -107,8 +113,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the wrong type. MSVC names with thread-safe statics (`$TSS0`), initializers of static
   members (`??x$initializer$@`) and short or cut wide strings are read, and `vbtable`
   and RTTI locators print the base that they are for.
-- Exception tables of Microsoft's compiler (`$stateUnwindMap$?f@@YAXXZ`) are no longer
-  taken for Swift, nor LLVM's private constants on macOS (`l_.str.4`) for Go.
 - `_ZSTD_compress2`, zstd's C name on macOS, is no longer an error of C++.
 - C and Ada names such as `gdk__pixbuf__fill` or `a__b__c` are no longer taken for GNU
   v2 C++ functions; `demangle_with_scheme` still reads them.

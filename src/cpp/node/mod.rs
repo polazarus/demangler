@@ -375,6 +375,19 @@ pub enum Kind {
     ///
     /// Children: `[encoding]`.
     BlockInvoke,
+    /// A table or function that Microsoft's compiler makes for the exceptions of a
+    /// function (`$unwind$<symbol>`, `__catch$<symbol>$<number>`).
+    ///
+    /// Children: `[shape]`, that of the function. `text` says what it is, such as
+    /// `unwind info` or `catch block 0`. Prints as `<text> for <shape>`.
+    ExceptionTable,
+    /// A table that Microsoft's compiler makes for a type that is thrown
+    /// (`_TI<count><type>`, `_CTA<count><type>`, `_CT<type descriptor>`).
+    ///
+    /// Children: `[type, shape?]`, where `shape` is the copy constructor in a
+    /// catchable type. `text` says what it is, such as `throw info`. The counts,
+    /// sizes and offsets are not kept.
+    ThrowInfo,
     /// A trailing `.suffix` on a symbol, which is not part of the mangling.
     ///
     /// Children: `[encoding]`. `text` is the suffix including its leading dot,

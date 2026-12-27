@@ -364,6 +364,23 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
                 self.put(shape.text().unwrap_or_default())?;
                 self.put(")")
             }
+            Kind::ExceptionTable => {
+                self.put(text(shape)?)?;
+                self.put(" for ")?;
+                self.shape(child(shape, 0)?)
+            }
+            Kind::ThrowInfo => {
+                let ty = child(shape, 0)?;
+                self.put(text(shape)?)?;
+                self.put(" for ")?;
+                self.pre(ty)?;
+                self.post(ty)?;
+                if let Some(copy) = shape.child(1) {
+                    self.put(", copied by ")?;
+                    self.shape(copy)?;
+                }
+                Ok(())
+            }
             Kind::Function | Kind::MemberFunction => self.function(shape, &FunctionText::default()),
             Kind::Variable => self.variable(shape),
             Kind::Vftable => self.table(shape, TableKind::Vftable),
