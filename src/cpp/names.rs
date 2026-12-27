@@ -267,7 +267,13 @@ pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
     let (kind, node) = match shape.kind() {
         Kind::Function | Kind::MemberFunction => (
             subject.map_or(SymbolKind::Function, |name| {
-                function_kind(name).unwrap_or(SymbolKind::Function)
+                function_kind(name).unwrap_or_else(|| {
+                    if is_closure(dialect, name) {
+                        SymbolKind::Closure
+                    } else {
+                        SymbolKind::Function
+                    }
+                })
             }),
             subject,
         ),
@@ -313,6 +319,23 @@ fn function_kind(name: NodeRef<'_>) -> Option<SymbolKind> {
             }
             _ => return None,
         };
+    }
+}
+
+/// True for the body of a lambda, the call operator of its class, or of a block.
+fn is_closure(dialect: Dialect, name: NodeRef<'_>) -> bool {
+    let mut names = Names::new(dialect, Some(name));
+    match names.next().and_then(|name| name.as_str()) {
+        Some("'block-literal'") => true,
+        Some("operator()") => names.next().is_some_and(|class| match class.text {
+            Text::Lambda(_) => true,
+            Text::Plain(text) | Text::Bracketed(text) => {
+                dialect == Dialect::Msvc
+                    && text.trim_start_matches(['<', '`']).starts_with("lambda_")
+            }
+            _ => false,
+        }),
+        _ => false,
     }
 }
 

@@ -135,13 +135,13 @@ fn itanium_names() {
         ("_ZZ3foovEN1A1bEv", K::Function, Some("b"), &["foo", "A"]),
         (
             "_ZZN2ns1fEvENKUlvE_clEv",
-            K::Function,
+            K::Closure,
             Some("operator()"),
             &["ns", "f", "'lambda'"],
         ),
         (
             "_ZZN2ns1fEvENKUlvE0_clEv",
-            K::Function,
+            K::Closure,
             Some("operator()"),
             &["ns", "f", "'lambda0'"],
         ),

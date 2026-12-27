@@ -132,9 +132,25 @@ pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
         Some(Kind::Constructor) => SymbolKind::Constructor,
         Some(Kind::Destructor) => SymbolKind::Destructor,
         Some(Kind::Postblit) => SymbolKind::Function,
+        Some(Kind::Identifier) if last.kind() == Kind::Function && is_literal(last) => {
+            SymbolKind::Closure
+        }
         _ if last.kind() == Kind::Function => SymbolKind::Function,
         _ if internal => SymbolKind::CompilerGenerated,
         _ => SymbolKind::Variable,
     };
     (kind, all)
+}
+
+/// True for the name that the compiler gives to a function literal.
+fn is_literal(function: NodeRef<'_>) -> bool {
+    const PREFIXES: [&[u8]; 3] = [b"__lambda", b"__funcliteral", b"__dgliteral"];
+
+    let name = plain(function).and_then(|(name, _)| name.text());
+    name.is_some_and(|name| {
+        PREFIXES
+            .iter()
+            .filter_map(|prefix| name.strip_prefix(*prefix))
+            .any(|number| !number.is_empty() && number.iter().all(u8::is_ascii_digit))
+    })
 }

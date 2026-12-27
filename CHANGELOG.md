@@ -75,6 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`foo() (.cold)`). Microsoft C++ and OCaml names lost it, a Delphi name took it for a
   part of a type, and Fortran, JNI, Objective-C, Kotlin/Native and legacy C++ names with
   one were rejected.
+- The body of a C++ or D lambda is a `SymbolKind::Closure`, as in Rust and Swift.
 - Speed up Swift parsing: about twice as fast with a reused `Demangler`.
 
 ### Fixed
