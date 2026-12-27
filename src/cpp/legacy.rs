@@ -202,6 +202,10 @@ pub fn parse_if_legacy_with<'a>(
 /// would be `gdk__pixbuf(float, int, long, long)`. But `g++` always writes `F` before the
 /// parameters of a function, and a class before those of a method.
 fn has_gnu_v2_signature(symbol: &[u8]) -> bool {
+    // A constant that LLVM took from a C++ function, as macOS spells it.
+    if symbol.starts_with(b"l___const.") {
+        return false;
+    }
     // An operator or a special name.
     if symbol.starts_with(b"_") {
         return true;

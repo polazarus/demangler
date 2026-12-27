@@ -44,6 +44,7 @@ network access and can diff upstream changes.
 | Delphi/Object Pascal | [`delphi.md`](delphi.md) | `refs/delphi/` — Free Pascal 3.2.2 fixture, linker-name grammar and corpus |
 | OCaml | [`ocaml.md`](ocaml.md) | `refs/ocaml/` — OCaml 5.3.0 fixture, stdlib/runtime corpora and contract |
 | PE/COFF | [`coff.md`](coff.md) | `refs/coff/` — clang 19.1.7 COFF objects, objdump/llvm-nm transcripts, target metadata and decoration contract |
+| All | [`field.md`](field.md) | `refs/field/` — names chosen from the libraries of Debian 13 and conda-forge (Linux, Windows, macOS), with the tool that confirms each text |
 | Adversarial | — | `refs/adversarial/` — deterministic recursive-bomb and stress-name corpora used by `tests/adversarial_corpus.rs`. |
 
 ## Refresh example

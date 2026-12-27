@@ -183,6 +183,7 @@ fn names_of_other_tools_are_not_claimed() {
         "$stateUnwindMap$?f@@YAXXZ",
         "_TI3?AUinternal_error@framework@unit_test@boost@@",
         "l_.str.45",
+        "l___const._ZNKSt3__16chrono19year_month_day_last3dayB9nqe220108Ev.__d",
         "__GLOBAL__sub_I_azurefs.cc",
         "_ZSTD_compress2",
     ] {
