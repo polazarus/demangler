@@ -33,7 +33,9 @@
 //! A Mach-O leading underscore (`__D...`) is accepted as well as `_D...`. An
 //! LDC this-adjusting thunk (`_DThn<offset>_` followed by the symbol it thunks
 //! to) is accepted and prints the wrapped name; see `refs/d.md` for the
-//! provenance of that non-ABI wrapper.
+//! provenance of that non-ABI wrapper. So is GDC's `_DTi<offset>` before a whole
+//! symbol. What GCC or LLVM adds after a name (`.123`, `.cold`, `.part.0`) is printed
+//! in parentheses.
 //!
 //! # Canonical output
 //!

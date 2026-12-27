@@ -17,6 +17,19 @@ pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Res
     match root.kind() {
         Kind::Main => out.write_str("D main"),
         Kind::Internal => print_symbol(required(root.child(0))?, out, true),
+        Kind::DotSuffix => {
+            // The parser never puts one in another.
+            let symbol = required(root.child(0))?;
+            let symbol = if symbol.kind() == Kind::Internal {
+                required(symbol.child(0))?
+            } else {
+                symbol
+            };
+            print_symbol(symbol, out, true)?;
+            out.write_str(" (")?;
+            print_text(required(root.child(1))?, out)?;
+            out.write_char(')')
+        }
         _ => print_symbol(root, out, true),
     }
 }

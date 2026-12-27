@@ -104,7 +104,10 @@ impl<'d> Names<'d> {
 
 /// The kind of a parsed symbol, and its names.
 pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
-    let root = ast.root();
+    let mut root = ast.root();
+    if root.kind() == Kind::DotSuffix {
+        root = root.child(0).unwrap_or(root);
+    }
     let internal = root.kind() == Kind::Internal;
     let symbol = match root.kind() {
         Kind::Main => return (SymbolKind::Function, Names::Main),

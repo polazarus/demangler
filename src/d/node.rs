@@ -133,6 +133,10 @@ pub enum Kind {
     Main,
     /// A compiler-internal symbol, at the root: one [`Self::QualifiedName`].
     Internal,
+    /// A symbol that GCC or LLVM has changed, at the root. Children: what it was made
+    /// from, as if it were the root, and an [`Self::Identifier`] with the change:
+    /// `.5`, `.cold`, `.part.0`.
+    DotSuffix,
     /// A dotted name, outermost component first. Each child is a name or a
     /// [`Self::Function`].
     QualifiedName,

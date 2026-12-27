@@ -172,6 +172,17 @@ their absolute positions (inserting the wrapper before both ends of a reference
 preserves the distance) and prints the wrapped name. The thunk offset is an ABI
 detail of the entry point, not part of the name, so it is not printed.
 
+GDC has the same thunks under another name: `_DTi<offset>` and then the whole
+symbol, `_D` included (`_DTi16_D3std6digest…`). Debian's `libgphobos-14-dev` has 199
+of them. Back references in it are relative to the inner `_D`.
+
+### A C variadic function of a structure (open)
+
+In `PUPS…11GtkTreeIterYvZ`, `Y` ends the parameters of a C variadic function, but a
+name can also have a signature after it, and `Y` is the convention of an Objective-C
+function, too. The parser takes the second reading and then fails, as `c++filt` does.
+17 names of GtkD's `Linker.link` are of this form.
+
 ### `NkM`/`NkMK`/`NkMJ` return-scope parameters (338 rows)
 
 The mangler writes `M` (scope) and `Nk` (return) in the order that matches the

@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a class with protocols (`C & P`), boxes and the sugared types of debug information.
 - Fortran submodules, and the helpers for types of `iso_c_binding` and
   `iso_fortran_env`.
+- D names with a suffix of GCC or LLVM (`.123`, `.cold`, `.part.0`), and GDC's thunks
+  (`_DTi16_D...`).
 - `Demangled::symbol()` gives a symbol's name, enclosing scope and kind
   (`SymbolInfo`, `Name`, `Scope`, `SymbolKind`) in every language, without walking
   the scheme-specific tree. It adds nothing to the tree.

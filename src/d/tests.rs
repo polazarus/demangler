@@ -90,6 +90,41 @@ fn parses_thunk_wrappers() {
     assert!(is_d(b"_DThn16_3foo3barFZv"));
     assert!(parse_bytes_with_budget(b"_DThn_3foo3barFZv", DEFAULT_BUDGET).is_err());
     assert!(parse_bytes_with_budget(b"_DThn16_", DEFAULT_BUDGET).is_err());
+    // GDC puts the whole symbol after the offset; back references are relative to it.
+    assert_eq!(demangle("_DTi16_D3foo3barFZv"), "foo.bar()");
+    assert_eq!(
+        demangle(
+            "_DTi16_D3std6digest__T13WrapperDigestTSQBfQBe3sha__T3SHAVki1024Vki384ZQsZQBz6lengthMxFNaNbNdNeZm"
+        ),
+        demangle(
+            "_D3std6digest__T13WrapperDigestTSQBfQBe3sha__T3SHAVki1024Vki384ZQsZQBz6lengthMxFNaNbNdNeZm"
+        )
+    );
+    assert!(parse_bytes_with_budget(b"_DTi_D3foo3barFZv", DEFAULT_BUDGET).is_err());
+    assert!(parse_bytes_with_budget(b"_DTi16_3foo3barFZv", DEFAULT_BUDGET).is_err());
+}
+
+#[test]
+fn prints_the_suffixes_of_compilers() {
+    assert_eq!(
+        demangle("_D24TypeInfo_S2rt5tlsgc4Data6__initZ.1963"),
+        "initializer for TypeInfo_S2rt5tlsgc4Data (.1963)"
+    );
+    assert_eq!(
+        demangle("_D3foo3barFZv.part.0.cold"),
+        "foo.bar() (.part.0.cold)"
+    );
+    for symbol in [
+        "_D3foo3barFZv.",
+        "_D3foo3barFZv..5",
+        "_D3foo3barFZv.a-b",
+        "_D3foo3barF.5",
+    ] {
+        assert!(
+            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_err(),
+            "{symbol}"
+        );
+    }
 }
 
 #[test]

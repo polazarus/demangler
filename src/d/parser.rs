@@ -30,7 +30,7 @@ pub fn parse_bytes<'a>(
     let mut cursor = Cursor::new(symbol, 0, &mut state)?;
 
     // A Mach-O symbol carries one leading underscore before the ABI prefix.
-    let base = if symbol.starts_with(b"__D") {
+    let mut base = if symbol.starts_with(b"__D") {
         1
     } else if symbol.starts_with(b"_D") {
         0
@@ -56,6 +56,16 @@ pub fn parse_bytes<'a>(
         if index > digits_start && symbol.get(index) == Some(&b'_') {
             start = index + 1;
         }
+    } else if let Some(rest) = symbol
+        .get(start..)
+        .and_then(|rest| rest.strip_prefix(b"Ti"))
+    {
+        // GDC's thunk is named `_DTi<offset>` followed by the whole symbol.
+        let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+        if digits > 0 && rest.get(digits..digits + 2) == Some(b"_D") {
+            base = start + 2 + digits;
+            start = base + 2;
+        }
     }
 
     cursor.seek(start)?;
@@ -75,7 +85,10 @@ pub fn parse_bytes<'a>(
         last_backref: symbol.len() - base,
     };
 
-    let root = parser.parse_mangle()?;
+    let mut root = parser.parse_mangle()?;
+    if parser.peek() == Some(b'.') {
+        root = parser.parse_dot_suffix(root)?;
+    }
     if !parser.cursor.remaining().is_empty() {
         return Err(parser.invalid());
     }
@@ -278,6 +291,29 @@ impl<'a> Parser<'a, '_> {
         } else {
             symbol.node
         })
+    }
+
+    /// Parse what GCC or LLVM adds to a name: `.5` for a local symbol, or `.cold` and
+    /// `.part.0` for a part or a copy of a function.
+    fn parse_dot_suffix(&mut self, symbol: NodeId) -> Result<NodeId, ParseError> {
+        let words = self.cursor.remaining();
+        let is_word = |word: &[u8]| {
+            !word.is_empty()
+                && word
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        };
+        if !words
+            .get(1..)
+            .unwrap_or_default()
+            .split(|byte| *byte == b'.')
+            .all(is_word)
+        {
+            return Err(self.invalid());
+        }
+        let text = self.take(words.len())?;
+        let text = self.tree.text(Kind::Identifier, NodeData::None, text);
+        Ok(self.parent(Kind::DotSuffix, [symbol, text]))
     }
 
     /// Consume the `Type` (or `Z`) that terminates a symbol.
