@@ -70,6 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An Itanium call expression without a callee (`clE`) is rejected; it parsed and then
+  failed to print.
 - MSVC back references after a template's arguments or a repeated parameter type named
   the wrong type. MSVC names with thread-safe statics (`$TSS0`), initializers of static
   members (`??x$initializer$@`) and short or cut wide strings are read, and `vbtable`

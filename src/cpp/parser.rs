@@ -2017,9 +2017,8 @@ impl<'a, 's> Parser<'a, 's> {
         match form {
             ExpressionForm::Rethrow => {}
             ExpressionForm::Call => {
-                if self.peek().is_none() {
-                    return Err(self.error(ParseErrorKind::UnexpectedEnd));
-                }
+                // What is called, then the arguments.
+                let callee = self.parse_expression()?; self.graph.append(&mut operands, callee);
                 while !self.eat(b'E') {
                     if self.peek().is_none() {
                         return Err(self.error(ParseErrorKind::UnexpectedEnd));

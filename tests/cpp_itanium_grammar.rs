@@ -262,6 +262,8 @@ const CASES: &[(&str, &str)] = &[
 
 /// Inputs the grammar rejects, including every numeric overflow guard.
 const REJECTED: &[&str] = &[
+    // A call of nothing.
+    "_ZN1A1gIiEEDTclEEv",
     // A `_` after `_block_invoke` must be followed by a number.
     "___Z3foov_block_invoke_",
     // `GI` names a module, which starts with `W`.
