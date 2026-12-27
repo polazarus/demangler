@@ -167,10 +167,21 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 self.print(name)
             }
             Kind::Number | Kind::Integer => write_number(&mut self.out, id.number_value()),
-            Kind::Pack => {
-                self.write("Pack{")?;
+            Kind::Pack | Kind::SILPackDirect | Kind::SILPackIndirect => {
+                self.write(match kind {
+                    Kind::SILPackDirect => "@direct Pack{",
+                    Kind::SILPackIndirect => "@indirect Pack{",
+                    _ => "Pack{",
+                })?;
                 self.children(id, ", ")?;
                 self.write("}")
+            }
+            Kind::PackExpansion => self.print_prefixed(id, "repeat "),
+            Kind::PackElement => {
+                self.write("/* level: ")?;
+                write_number(&mut self.out, required(id.child(1))?.number_value())?;
+                self.write(" */ each ")?;
+                self.print(id.child(0))
             }
             Kind::ConstrainedExistential => {
                 self.write("any ")?;
@@ -476,10 +487,13 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             Kind::DependentGenericSignature => self.print_generic_signature(id),
             Kind::DependentGenericConformanceRequirement
             | Kind::DependentGenericSameTypeRequirement
+            | Kind::DependentGenericSameShapeRequirement
             | Kind::DependentGenericBaseClassRequirement
             | Kind::DependentGenericLayoutRequirement
             | Kind::DependentGenericInverseConformanceRequirement => self.print_requirement(id),
-            Kind::DependentGenericParamCount => Ok(()),
+            Kind::DependentGenericParamCount
+            | Kind::DependentGenericParamPackMarker
+            | Kind::DependentGenericParamValueMarker => Ok(()),
             Kind::Metatype => {
                 let child = id.child(0);
                 self.print_with_parens(child)?;
@@ -507,6 +521,33 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                     self.write(" & ")?;
                 }
                 self.write("Swift.AnyObject")
+            }
+            Kind::ProtocolListWithClass => {
+                self.print(id.child(1))?;
+                self.write(" & ")?;
+                self.children(id.child(0), " & ")
+            }
+            Kind::SILBoxType => self.print_prefixed(id, "@box "),
+            Kind::SugaredOptional => {
+                self.print_with_parens(id.child(0))?;
+                self.write("?")
+            }
+            Kind::SugaredArray | Kind::SugaredInlineArray | Kind::SugaredDictionary => {
+                self.write("[")?;
+                self.children(
+                    id,
+                    if kind == Kind::SugaredInlineArray {
+                        " of "
+                    } else {
+                        " : "
+                    },
+                )?;
+                self.write("]")
+            }
+            Kind::SugaredParen => {
+                self.write("(")?;
+                self.print(id.child(0))?;
+                self.write(")")
             }
             Kind::ProtocolListType => {
                 let list = required(id.child(0))?;
@@ -917,6 +958,14 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
 
     fn print_generic_signature(&mut self, id: NodeRef<'a>) -> fmt::Result {
         let is_count = |child: &NodeRef<'a>| child.kind() == Kind::DependentGenericParamCount;
+        let is_marker = |child: &NodeRef<'a>| {
+            matches!(
+                child.kind(),
+                Kind::DependentGenericParamPackMarker | Kind::DependentGenericParamValueMarker
+            )
+        };
+        // They are in the order of the parameters, so one pass finds them all.
+        let mut markers = id.children().iter().filter(is_marker).peekable();
         self.write("<")?;
         let mut first = true;
         for (depth, count) in id.children().iter().filter(is_count).enumerate() {
@@ -930,11 +979,34 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                     self.write(", ")?;
                 }
                 first = false;
+                let marker = markers.next_if(|marker| {
+                    marker
+                        .child(0)
+                        .and_then(|ty| ty.child(0))
+                        .is_some_and(|param| {
+                            param.kind() == Kind::DependentGenericParamType
+                                && param.number_value() == depth
+                                && param.number_len() == index
+                        })
+                });
+                match marker.map(NodeRef::kind) {
+                    Some(Kind::DependentGenericParamPackMarker) => self.write("each ")?,
+                    Some(_) => self.write("let ")?,
+                    None => {}
+                }
                 generic_param_name(&mut self.out, depth, index)?;
+                if let Some(ty) = marker.and_then(|marker| marker.child(1)) {
+                    self.write(": ")?;
+                    self.print(ty)?;
+                }
             }
         }
         let mut separator = " where ";
-        for requirement in id.children().iter().filter(|child| !is_count(child)) {
+        for requirement in id
+            .children()
+            .iter()
+            .filter(|child| !is_count(child) && !is_marker(child))
+        {
             self.write(separator)?;
             separator = ", ";
             self.print_requirement(requirement)?;
@@ -951,6 +1023,11 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             Kind::DependentGenericSameTypeRequirement => {
                 self.write(" == ")?;
                 self.print(other)
+            }
+            Kind::DependentGenericSameShapeRequirement => {
+                self.write(".shape == ")?;
+                self.print(other)?;
+                self.write(".shape")
             }
             Kind::DependentGenericInverseConformanceRequirement => {
                 let index = required(id.child(1))?;
@@ -1638,6 +1715,17 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
                 | Kind::Metatype
                 | Kind::ExistentialMetatype
                 | Kind::Tuple
+                | Kind::Pack
+                | Kind::SILPackDirect
+                | Kind::SILPackIndirect
+                | Kind::DynamicSelf
+                | Kind::ErrorType
+                | Kind::SILBoxType
+                | Kind::SugaredOptional
+                | Kind::SugaredArray
+                | Kind::SugaredInlineArray
+                | Kind::SugaredDictionary
+                | Kind::SugaredParen
         )
     }
 

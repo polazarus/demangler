@@ -171,3 +171,55 @@ fn list_length_is_bounded_by_the_node_budget_alone() {
         .expect("a list has no length cap of its own");
     assert_eq!(nodes(&parser, elements).len(), 100);
 }
+
+#[test]
+fn packs_and_rare_types_are_read() {
+    // Names of the libraries of Swift 6, and types as debug information has them.
+    for (symbol, expected) in [
+        (
+            "$s20FoundationEssentials9PredicateV4trueACyxxQp_QPGvgZ",
+            "static FoundationEssentials.Predicate.true.getter : FoundationEssentials.Predicate<Pack{repeat A}>",
+        ),
+        (
+            "$s20FoundationEssentials17PredicateBindingsVyAcA0C11ExpressionsO8VariableVy_xG_xtxQpcRvzlufC",
+            "FoundationEssentials.PredicateBindings.init<each A>(repeat (FoundationEssentials.PredicateExpressions.Variable<A>, A)) -> FoundationEssentials.PredicateBindings",
+        ),
+        (
+            "$s10Foundation12OutputStreamC8toMemoryACXDyFZ",
+            "static Foundation.OutputStream.toMemory() -> Self",
+        ),
+        (
+            "$ss7KeyPathC20FoundationEssentialsE21_unsafeAssumeSendables0G0_AByxq_GXcvg",
+            "(extension in FoundationEssentials):Swift.KeyPath._unsafeAssumeSendable.getter : Swift.KeyPath<A, B> & Swift.Sendable",
+        ),
+        // The marker names the second parameter.
+        ("$s1a1byyq_xQpRv_r0_lF", "a.b<A, each B>(repeat B) -> ()"),
+        (
+            "$s1a1byyx_q_txQpq_RhzRvzRv_r0_lF",
+            "a.b<each A, each B where A.shape == B.shape>(repeat (A, B)) -> ()",
+        ),
+        ("$s1a1byyxSiRVzlF", "a.b<let A: Swift.Int>(A) -> ()"),
+        ("$sSi_SSQSdD", "@direct Pack{Swift.Int, Swift.String}"),
+        ("$syQSiD", "@indirect Pack{}"),
+        ("$sxQe0_D", "/* level: 1 */ each A"),
+        ("$sSiXbD", "@box Swift.Int"),
+        ("$sXeD", "<ERROR TYPE>"),
+        ("$sSiXSqD", "Swift.Int?"),
+        ("$sSiycXSqXSaD", "[(() -> Swift.Int)?]"),
+        ("$sSSSiXSDXSpD", "([Swift.String : Swift.Int])"),
+    ] {
+        assert_eq!(render(symbol).as_deref(), Some(expected), "{symbol}");
+    }
+    for symbol in [
+        "$sxQpD",
+        "$sQPD",
+        "$sSi_SSQSxD",
+        "$sxQeD",
+        "$sXDD",
+        "$sSiXcD",
+        "$sSiXSxD",
+        "$sSiXSDD",
+    ] {
+        assert!(render(symbol).is_none(), "{symbol}");
+    }
+}

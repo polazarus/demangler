@@ -1402,12 +1402,17 @@ impl<'a, 's> Parser<'a, 's> {
                     &[subject, protocol],
                 )
             }
-            ReqConstraint::SameType
-            | ReqConstraint::SameShape
-            | ReqConstraint::ValueMarker
-            | ReqConstraint::PackMarker => {
+            ReqConstraint::PackMarker => {
+                self.with_children(Kind::DependentGenericParamPackMarker, &[subject])
+            }
+            ReqConstraint::SameType | ReqConstraint::SameShape | ReqConstraint::ValueMarker => {
                 let other = self.pop_type().ok_or(Failure)?;
-                self.with_children(Kind::DependentGenericSameTypeRequirement, &[subject, other])
+                let kind = match constraint {
+                    ReqConstraint::SameShape => Kind::DependentGenericSameShapeRequirement,
+                    ReqConstraint::ValueMarker => Kind::DependentGenericParamValueMarker,
+                    _ => Kind::DependentGenericSameTypeRequirement,
+                };
+                self.with_children(kind, &[subject, other])
             }
             ReqConstraint::BaseClass => {
                 let other = self.pop_type().ok_or(Failure)?;
@@ -1416,30 +1421,33 @@ impl<'a, 's> Parser<'a, 's> {
                     &[subject, other],
                 )
             }
-            ReqConstraint::Layout => {
-                let byte = self.next_byte().ok_or(Failure)?;
-                let code = LayoutCode::from_byte(byte).ok_or(Failure)?;
-                let builder = self.context.builder_layout(byte).ok_or(Failure)?;
-                let mut node = self.check_budget(builder)?;
-                self.context.push(&mut node, subject);
-                // `E`/`M` carry a size and an alignment, `e`/`m`/`S` a size.
-                if code.takes_size() {
-                    let size = self.index().ok_or(Failure)?;
-                    let size = self.alloc_value(Kind::Number, size)?;
-                    self.context.push(&mut node, size);
-                    if code.takes_alignment() {
-                        let alignment = self.index().ok_or(Failure)?;
-                        let alignment = self.alloc_value(Kind::Number, alignment)?;
-                        self.context.push(&mut node, alignment);
-                    }
-                }
-                Ok(self.context.build(node))
-            }
+            ReqConstraint::Layout => self.layout_requirement(subject),
             ReqConstraint::Inverse => self.with_children_opt(
                 Kind::DependentGenericInverseConformanceRequirement,
                 &[Some(subject), inverse],
             ),
         }
+    }
+
+    /// The constraint of a layout requirement on `subject`, after its code.
+    fn layout_requirement(&mut self, subject: NodeId) -> PResult {
+        let byte = self.next_byte().ok_or(Failure)?;
+        let code = LayoutCode::from_byte(byte).ok_or(Failure)?;
+        let builder = self.context.builder_layout(byte).ok_or(Failure)?;
+        let mut node = self.check_budget(builder)?;
+        self.context.push(&mut node, subject);
+        // `E`/`M` carry a size and an alignment, `e`/`m`/`S` a size.
+        if code.takes_size() {
+            let size = self.index().ok_or(Failure)?;
+            let size = self.alloc_value(Kind::Number, size)?;
+            self.context.push(&mut node, size);
+            if code.takes_alignment() {
+                let alignment = self.index().ok_or(Failure)?;
+                let alignment = self.alloc_value(Kind::Number, alignment)?;
+                self.context.push(&mut node, alignment);
+            }
+        }
+        Ok(self.context.build(node))
     }
 
     fn generic_param_typed(&mut self) -> PResult {
@@ -3033,6 +3041,30 @@ impl<'a, 's> Parser<'a, 's> {
                 let node = self.node_with(Kind::ProtocolListWithAnyObject, &[list])?;
                 self.wrap_type(node)
             }
+            b'c' => {
+                let class = self.pop_type().ok_or(Failure)?;
+                let protocols = self.protocol_list()?;
+                self.typed(Kind::ProtocolListWithClass, &[protocols, class])
+            }
+            b'D' => self.type_wrapper(Kind::DynamicSelf),
+            b'b' => self.type_wrapper(Kind::SILBoxType),
+            b'e' => self.typed(Kind::ErrorType, &[]),
+            b'S' => match self.next_byte() {
+                Some(b'q') => self.type_wrapper(Kind::SugaredOptional),
+                Some(b'a') => self.type_wrapper(Kind::SugaredArray),
+                Some(b'p') => self.type_wrapper(Kind::SugaredParen),
+                Some(code @ (b'A' | b'D')) => {
+                    let element = self.pop_type().ok_or(Failure)?;
+                    let first = self.pop_type().ok_or(Failure)?;
+                    let kind = if code == b'A' {
+                        Kind::SugaredInlineArray
+                    } else {
+                        Kind::SugaredDictionary
+                    };
+                    self.typed(kind, &[first, element])
+                }
+                _ => Err(Failure),
+            },
             b'Z' => {
                 let types = self.pop_type_list()?;
                 let name = self.pop_kind(Kind::Identifier).ok_or(Failure)?;
@@ -3084,7 +3116,8 @@ impl<'a, 's> Parser<'a, 's> {
                 })
             }
             b'f' => self.function_type(Kind::ThinFunctionType),
-            // `F`, `b`, `e`, `j` and every other byte are not a special type.
+            // Not supported: `g`, `G` and `j`, shapes of existential types that only
+            // runtime metadata names, and `zB` and `zC`, with a type of Clang.
             _ => Err(Failure),
         }
     }
@@ -3180,14 +3213,27 @@ impl<'a, 's> Parser<'a, 's> {
                 self.context.add_sub(ty);
                 Ok(ty)
             }
-            b'P' => {
-                let mut pack = self.builder(Kind::Pack)?;
-                if self.pop_kind(Kind::EmptyList).is_none() {
-                    let elements = self.pop_list(Self::pop_type).ok_or(Failure)?;
-                    self.context.push_list(&mut pack, elements);
-                }
-                let node = self.context.build(pack);
-                self.wrap_type(node)
+            b'X' => {
+                let ty = self.assoc_type_compound(None)?;
+                self.context.add_sub(ty);
+                Ok(ty)
+            }
+            b'P' => self.pack(Kind::Pack),
+            b'S' => match self.next_byte() {
+                Some(b'd') => self.pack(Kind::SILPackDirect),
+                Some(b'i') => self.pack(Kind::SILPackIndirect),
+                _ => Err(Failure),
+            },
+            b'p' => {
+                let shape = self.pop_type().ok_or(Failure)?;
+                let pattern = self.pop_type().ok_or(Failure)?;
+                self.typed(Kind::PackExpansion, &[pattern, shape])
+            }
+            b'e' => {
+                let pack = self.pop_type().ok_or(Failure)?;
+                let level = self.index().ok_or(Failure)?;
+                let level = self.alloc_value(Kind::Number, level)?;
+                self.typed(Kind::PackElement, &[pack, level])
             }
             b'x' => {
                 let ty = self.assoc_type_simple(None)?;
@@ -3230,6 +3276,17 @@ impl<'a, 's> Parser<'a, 's> {
             }
             _ => Err(Failure),
         }
+    }
+
+    /// The types of a pack.
+    fn pack(&mut self, kind: Kind) -> PResult {
+        let mut pack = self.builder(kind)?;
+        if self.pop_kind(Kind::EmptyList).is_none() {
+            let elements = self.pop_list(Self::pop_type).ok_or(Failure)?;
+            self.context.push_list(&mut pack, elements);
+        }
+        let node = self.context.build(pack);
+        self.wrap_type(node)
     }
 
     fn assoc_type_simple(&mut self, base: Option<NodeId>) -> PResult {
@@ -3362,7 +3419,10 @@ impl<'a, 's> Parser<'a, 's> {
 const fn is_requirement(kind: Kind) -> bool {
     matches!(
         kind,
-        Kind::DependentGenericConformanceRequirement
+        Kind::DependentGenericParamPackMarker
+            | Kind::DependentGenericParamValueMarker
+            | Kind::DependentGenericSameShapeRequirement
+            | Kind::DependentGenericConformanceRequirement
             | Kind::DependentGenericSameTypeRequirement
             | Kind::DependentGenericBaseClassRequirement
             | Kind::DependentGenericLayoutRequirement

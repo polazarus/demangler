@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of string literals, typed constants, resource strings, interface identifiers and
   debug information. Those of a unit such as `STDCTRLS` were taken for Swift, and those
   of a unit such as `GENERICS.DEFAULTS` for Go.
+- Swift parameter packs (`repeat A`), value parameters (`let A: Swift.Int`), `Self`,
+  a class with protocols (`C & P`), boxes and the sugared types of debug information.
 - `Demangled::symbol()` gives a symbol's name, enclosing scope and kind
   (`SymbolInfo`, `Name`, `Scope`, `SymbolKind`) in every language, without walking
   the scheme-specific tree. It adds nothing to the tree.
@@ -64,6 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A Swift signature with a parameter pack no longer takes the next type for a
+  requirement (`A == B`), and one that compares the shapes of packs says so.
 - **Security:** a repeat count of a Swift standard type (`$sS4000000000i`) is charged
   as work. A symbol of a few bytes could use all memory; every earlier version is
   affected.

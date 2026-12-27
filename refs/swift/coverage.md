@@ -30,6 +30,9 @@ Status legend:
 | Family | Grammar | Status |
 |--------|---------|--------|
 | layout constraints | `LAYOUT-CONSTRAINT` (1149-1160) | implemented: `U R N C D T B E e M m S`; `B`/`S` print empty (upstream printer) |
+| packs | `Qp`, `Qe`, `QP`, `QSd`, `QSi`, `Rv`, `Rh` | implemented; `each` is printed on the parameter that the marker names (the upstream printer compares depth and index the wrong way round) |
+| value parameters | `RV` | implemented; prints `let A: Swift.Int` |
+| special types | `X` codes | implemented, with the sugar of debug information (`XSq XSa XSA XSD XSp`); **deferred**: `Xg XG Xj` (existential shapes), `XzB XzC` (Clang types) |
 | macro roles | `macro-expansion-operator` (458-467) | implemented: 8 attached roles, including `q`/preamble |
 | autodiff | `differentiable` (813-816), `DIFFERENTIABILITY-KIND` (911-914) | implemented: `f r d l` + `p`; `Yj` rejects other bytes |
 | generic specialization | `specialization` (1368-1390) | implemented: `g G B s i t f`; **deferred**: `p P` |

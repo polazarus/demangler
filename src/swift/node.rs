@@ -36,6 +36,15 @@ pub enum Kind {
     Number,
     /// A variadic pack type.
     Pack,
+    /// A pack in lowered code whose elements are values.
+    SILPackDirect,
+    /// A pack in lowered code whose elements are addresses.
+    SILPackIndirect,
+    /// `repeat P`; children are the pattern and a type with the shape of the pack.
+    PackExpansion,
+    /// `each T` in the body of a loop over a pack; children are the pack and the
+    /// level of the loop.
+    PackElement,
     /// A constrained existential (`any P<...>`).
     ConstrainedExistential,
     /// Requirements of a constrained existential.
@@ -78,7 +87,7 @@ pub enum Kind {
     OtherNominal,
     /// The placeholder an unparsable type prints as (`<ERROR TYPE>`).
     ErrorType,
-    /// `Self` in a declaration's signature (legacy `_T` mangling).
+    /// `Self` in a declaration's signature; the child is the class.
     DynamicSelf,
     /// Extension context: module + extended entity (+ generic signature).
     Extension,
@@ -200,10 +209,17 @@ pub enum Kind {
     DependentGenericSignature,
     /// Number of generic parameters at one depth.
     DependentGenericParamCount,
+    /// Marks a parameter of the signature as a pack (`each A`); the child is its type.
+    DependentGenericParamPackMarker,
+    /// Marks a parameter as a value (`let A: Int`); children are its type and the
+    /// type of the value.
+    DependentGenericParamValueMarker,
     /// `A: P` requirement; children are the param type and the protocol.
     DependentGenericConformanceRequirement,
     /// `A == B` requirement.
     DependentGenericSameTypeRequirement,
+    /// `A.shape == B.shape` requirement: the packs have as many elements.
+    DependentGenericSameShapeRequirement,
     /// `A: C` base class requirement.
     DependentGenericBaseClassRequirement,
     /// `A: Layout` requirement; the layout kind is a typed code.
@@ -358,6 +374,20 @@ pub enum Kind {
     ProtocolList,
     /// `any P & AnyObject`.
     ProtocolListWithAnyObject,
+    /// `any C & P`; children are the protocol list and the class.
+    ProtocolListWithClass,
+    /// A box in lowered code whose layout is that of its type.
+    SILBoxType,
+    /// `T?` as it is written, in the names of debug information.
+    SugaredOptional,
+    /// `[T]` as it is written, in the names of debug information.
+    SugaredArray,
+    /// `[N of T]` as it is written, in the names of debug information.
+    SugaredInlineArray,
+    /// `[K : V]` as it is written, in the names of debug information.
+    SugaredDictionary,
+    /// `(T)` as it is written, in the names of debug information.
+    SugaredParen,
     /// An anonymous runtime context; children are name, parent and types.
     AnonymousContext,
     /// A protocol conformance; children are type, protocol and module.

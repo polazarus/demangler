@@ -385,6 +385,12 @@ const fn is_type_kind(kind: Kind) -> bool {
                 | Kind::ExistentialMetatype
                 | Kind::ProtocolListType
                 | Kind::ProtocolListWithAnyObject
+                | Kind::ProtocolListWithClass
+                | Kind::SugaredOptional
+                | Kind::SugaredArray
+                | Kind::SugaredInlineArray
+                | Kind::SugaredDictionary
+                | Kind::SugaredParen
         )
 }
 
