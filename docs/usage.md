@@ -427,12 +427,39 @@ let mut out = MyFixedBuffer::new();
 let _ = write!(out, "{}", demangler.demangle("_ZN3Foo3barEv")?);
 ```
 
+Parts of the text, to color or select them:
+
+```rust
+use demangler::{Demangler, Role};
+
+let demangled = Demangler::new().demangle("_ZN3foo3barEi")?;
+demangled.write_parts(&mut |role, text| {
+    match role {
+        Role::Name => print!("**{text}**"),
+        _ => print!("{text}"),
+    }
+    Ok(())
+})?;
+// foo::**bar**(int)
+```
+
+The parts together are exactly the text of `Display`.
+
 ## CLI
 
+The `demangle` command is in its own crate,
+[`demangler-cli`](../demangler-cli/README.md): `cargo install demangler-cli`.
+
 ```sh
-# single symbol
+# names
 demangle "_ZN3Foo3barEv"
 
-# from stdin
-cat symbols.txt | demangle -
+# from stdin, one per line
+cat symbols.txt | demangle
+
+# every name in any text
+nm app | demangle --stream
+
+# what each piece of a name means
+demangle --explain "_ZN3Foo3barEv"
 ```

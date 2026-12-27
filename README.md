@@ -33,6 +33,14 @@ let msvc = Demangler::new()
 assert_eq!(msvc.scheme(), Scheme::CppMsvc);
 ```
 
+On the command line, with the [`demangler-cli`](demangler-cli/README.md) crate:
+
+```sh
+cargo install demangler-cli
+nm app | demangle --stream
+demangle --explain _ZN3Foo3barEv
+```
+
 Raw bytes, exact and grouped scheme selection, `no_std` usage and the CLI are
 covered in [usage](docs/usage.md). Feature selection is in
 [features](docs/features.md).

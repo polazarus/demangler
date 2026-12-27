@@ -1,0 +1,55 @@
+[package]
+name = "demangler-cli"
+version = "0.5.1"
+edition = "2024"
+description = "Demangle symbol names of any language on the command line, in a stream or explained piece by piece."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/polazarus/demangler"
+readme = "README.md"
+keywords = ["demangle", "mangling", "symbols", "c-plus-plus", "cli"]
+categories = ["development-tools::debugging", "command-line-utilities"]
+rust-version = "1.100"
+
+[[bin]]
+name = "demangle"
+path = "src/main.rs"
+
+[dependencies]
+demangler = { version = "0.5.1", path = ".." }
+
+# The same as the library's: a workspace cannot share them without a publishable root.
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+correctness = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Restriction-style lints that do not fit this crate.
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+decimal_literal_representation = "warn"
+explicit_auto_deref = "warn"
+explicit_iter_loop = "warn"
+get_first = "warn"
+if_same_then_else = "warn"
+needless_range_loop = "warn"
+self_named_module_files = "warn"
+string_add = "warn"
+string_add_assign = "warn"
+to_string_in_format_args = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unnecessary_wraps = "warn"
+unseparated_literal_suffix = "warn"
+
+[lints.rust]
+missing_docs = "deny"
+unused_crate_dependencies = "deny"
+unused_extern_crates = "deny"
+unused_import_braces = "deny"
+unused_qualifications = "deny"
+unused_results = "deny"

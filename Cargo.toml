@@ -8,13 +8,14 @@ repository = "https://github.com/polazarus/demangler"
 documentation = "https://docs.rs/demangler"
 readme = "README.md"
 keywords = ["demangle", "mangling", "symbols", "c-plus-plus", "swift"]
-categories = ["development-tools::debugging", "command-line-utilities", "no-std"]
+categories = ["development-tools::debugging", "no-std"]
 rust-version = "1.100"
 # Reference material, agent instructions and VCS metadata are kept locally but
 # never published.
-exclude = ["refs", ".agents", ".claude", ".plans", "AGENTS.md", ".github", ".gitignore", ".gitattributes", "codecov.yml", "perf-compare"]
+exclude = ["refs", ".agents", ".claude", ".plans", "AGENTS.md", ".github", ".gitignore", ".gitattributes", "codecov.yml", "perf-compare", "demangler-cli"]
 
 [workspace]
+members = ["demangler-cli"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -111,10 +112,6 @@ unused_extern_crates = "deny"
 unused_import_braces = "deny"
 unused_qualifications = "deny"
 unused_results = "deny"
-
-[[bin]]
-name = "demangle"
-path = "src/bin/demangle/main.rs"
 
 [[bench]]
 name = "latency"

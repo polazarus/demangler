@@ -51,9 +51,15 @@ behaviour lives in `docs/`; grammar provenance and corpora in `refs/`.
   (`src/coff/mod.rs`, alloc-free) are reported by `Demangled::coff_decoration()`;
   the `encoding` feature only decodes reversible `\xNN` escapes.
 - **Core is alloc-free.** `--no-default-features` builds without `alloc`;
-  `std` is only for the CLI (`src/bin/demangle/main.rs`) and tests.
+  `std` is only for the `demangler-cli` crate and tests.
 - **Corpus floors only rise.** Each backend has a corpus test in `tests/`
   against `refs/`; raise a floor when coverage improves, never lower it.
+- **Printers tell the role of what they write** through `role::Sink`: a new printer
+  sets `Role::Name` on the symbol's own name, and the parts joined are always the text
+  of `Display` (`tests/roles.rs`).
+- **The command explains, never guesses.** `demangler-cli` uses the public API only and
+  has no other dependency. Letters whose meaning it does not know are `part of the ...`.
+  Its version is the library's.
 - **GPL references are read-only.** libiberty's demangler and test suite may
   be consulted as behaviour, never vendored or copied (see `refs/cpp.md`).
 
@@ -106,12 +112,13 @@ Read the matching skill before that work; this file keeps only the invariants.
 3. Verify:
    - `cargo fmt --all --check`
    - `cargo clippy --workspace --all-targets --all-features -- -D warnings`
-   - the same clippy with `--no-default-features`, and with
+   - the same clippy without `--workspace` (the command turns every feature on), with
+     `--no-default-features`, and with
      `--no-default-features --features <f>` for each of `rust`, `swift`,
      `go`, `objc`, `kotlin-native`, `d`, `jni`, `ada`, `fortran`, `delphi`,
      `ocaml`, `coff`, `encoding`, `cpp-itanium`, `cpp-msvc`, `cpp-gnu-v2`
-   - `cargo test --all-features`, `cargo test --no-default-features` and the
-     same per-feature list
+   - `cargo test --workspace --all-features`, `cargo test --no-default-features` and
+     the same per-feature list
    - `cargo build --lib --no-default-features --target thumbv7em-none-eabi`
    - `cargo build --release`
 4. Update `CHANGELOG.md` ([Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/):
@@ -154,7 +161,8 @@ src/
   cpp/ rust/ swift/ go/ objc/ kotlin_native/ d/ jni/ ada/ fortran/ delphi/ ocaml/
                          one backend each (parser, AST, printer)
   coff/, encoding/       PE/COFF decorations; optional escape decoding
-  bin/demangle/          CLI
+  role.rs                what each part of a demangled text is, for colours
+demangler-cli/           the `demangle` command: names, `--stream`, `--explain`
 refs/                    reference material; README.md indexes it
 tests/                   integration and corpus tests
 docs/                    user documentation (usage, coverage, validation, ...)

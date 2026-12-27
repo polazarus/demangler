@@ -5,7 +5,8 @@ description: Prepare, verify, and publish a new version of the demangle library 
 
 # Prepare a crates.io release
 
-Use this skill for a library release of `demangle` to crates.io. `AGENTS.md` is
+Use this skill for a release of the `demangler` library and its command,
+`demangler-cli`, to crates.io. Both have the same version and tag. `AGENTS.md` is
 authoritative; this skill is the executable release checklist.
 
 Hard rules:
@@ -140,7 +141,8 @@ cargo semver-checks check-release --baseline-version <last-version>
 
 ## 2. Update version and changelog
 
-1. Set `version = "X.Y.Z"` in `Cargo.toml`.
+1. Set `version = "X.Y.Z"` in `Cargo.toml` and `demangler-cli/Cargo.toml`, where the
+   dependency on `demangler` has the version too.
 2. Run `cargo check --all-features` so `Cargo.lock` records the package version.
 3. Update `CHANGELOG.md`:
    - rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`;
@@ -154,7 +156,7 @@ cargo semver-checks check-release --baseline-version <last-version>
 5. Commit the release preparation:
 
 ```sh
-git add Cargo.toml Cargo.lock CHANGELOG.md README.md docs
+git add Cargo.toml demangler-cli/Cargo.toml Cargo.lock CHANGELOG.md README.md docs
 git commit -m "chore(release): prepare X.Y.Z"
 ```
 
@@ -169,10 +171,10 @@ GitHub notes as a substitute for the changelog.
 Run the complete repository gate from a clean release commit:
 
 ```sh
-cargo test --all-features
+cargo test --workspace --all-features
 cargo test --no-default-features
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+cargo clippy --all-targets --no-default-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --no-default-features
 cargo build --lib --no-default-features
@@ -231,8 +233,11 @@ tests that assume the repository layout.
 Then run the real upload check:
 
 ```sh
-cargo publish --dry-run
+cargo publish --workspace --dry-run
 ```
+
+`--workspace` checks the command with the library of this commit, not the published
+one.
 
 `--dry-run` performs the package checks and compile verification but does not
 upload. Inspect the generated `.crate` and the dry-run output for warnings.
@@ -308,6 +313,14 @@ Use two workflows:
 The release job must use a protected GitHub environment (`release`) with
 required reviewers, and only that job gets `id-token: write` or a crates.io
 token.
+
+### The first release of `demangler-cli`
+
+Trusted Publishing works per crate, and only for one that exists. Until
+`demangler-cli` is on crates.io, the workflow publishes `demangler` and then fails
+on the command. Publish the command by hand from the tag, `cargo publish -p
+demangler-cli`, add its Trusted Publisher, and run the workflow again: it skips what is
+published and makes the GitHub release.
 
 ### First release is different
 
@@ -385,7 +398,7 @@ steps. Do not paste internal development history.
 
 ```sh
 cargo info <name>@X.Y.Z
-cargo install <name> --version X.Y.Z --root /tmp/<name>-install
+cargo install demangler-cli --version X.Y.Z --root /tmp/<name>-install
 /tmp/<name>-install/bin/demangle "_ZN3Foo3barEv"
 ```
 

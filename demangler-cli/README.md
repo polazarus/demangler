@@ -1,0 +1,85 @@
+# demangler-cli
+
+[![crates.io](https://img.shields.io/crates/v/demangler-cli)](https://crates.io/crates/demangler-cli)
+
+The `demangle` command: symbol names of C++, Rust, Swift, Go, D and more, made
+readable. It is the command line of the [`demangler`](https://crates.io/crates/demangler)
+library, in pure Rust.
+
+```sh
+cargo install demangler-cli
+```
+
+## Demangle names
+
+```sh
+$ demangle _ZN3Foo3barEv '?f@@YAXXZ'
+Foo::bar()
+void __cdecl f(void)
+```
+
+Without names, it reads them from standard input, one per line. A name that is not
+mangled, or cannot be demangled, is printed as it is.
+
+## Demangle a text
+
+`--stream` copies standard input and replaces the names in it, like `c++filt`:
+
+```sh
+$ nm app | demangle --stream
+0000000000001139 T Foo::bar()
+$ objdump -d app | demangle --stream | less
+```
+
+A symbol version stays (`foo()@plt`). Go names are left alone: they are written as in
+the source, like any `file.name`.
+
+## Explain a name
+
+`--explain` shows what each piece of a name means:
+
+```text
+$ demangle --explain _ZNK3app5Cache4findERKSsPS0_
+  app::Cache::find(std::string const&, app::Cache*) const
+  C++ (Itanium), function
+
+  _ZNK3app5Cache4findERKSsPS0_
+  _Z                            C++ name
+    N                           qualified name
+     K                          const member function
+      3app                      app
+          5Cache                Cache
+                4find           find
+                     E          end of the qualified name
+                      R         1st parameter: reference to
+                       K        const
+                        Ss      std::string
+                          P     2nd parameter: pointer to
+                           S0_  app::Cache (seen at 4)
+```
+
+A name that is too wide for the terminal (`COLUMNS`, or 80) is shown as a table, with
+the position of each piece. For languages other than C++ and Rust, the parts of the
+name are shown without their positions. A name that cannot be demangled is shown with
+the place where it goes wrong.
+
+## Colors
+
+In a terminal, each part of a name has a color. It is the same in the mangled name, the
+demangled one and the explanation.
+
+| Part | Color |
+|---|---|
+| Name of the function or variable | bold yellow |
+| Namespace, class, module | cyan |
+| Type | green |
+| Qualifier, pointer, calling convention | magenta |
+| Reference to an earlier part | blue, underlined |
+| Prefix, end mark, length | dim |
+| Added by the compiler or linker | red |
+
+`--color=always` and `--color=never` override this, and `NO_COLOR` turns colors off.
+
+## License
+
+Licensed under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
