@@ -128,6 +128,6 @@ __m_MOD___vtab_m	hand	unsupported
 __m_MOD___vtab_m_	hand	unsupported	
 __m_MOD___vtab_m_point	hand	unsupported	
 __m_MOD___vtab_other_T	hand	unsupported	
-__holder_MOD___vtab___iso_c_binding_C_ptr	hand	unsupported	
-__outer.inner_MOD___vtab_outer.inner_Deep_t	hand	unsupported	
+__holder_MOD___vtab___iso_c_binding_C_ptr	hand	exact	holder.iso_c_binding.C_ptr'vtab
+__outer.inner_MOD___vtab_outer.inner_Deep_t	hand	exact	outer.inner.Deep_t'vtab
 __ext_sub_	hand	unsupported	

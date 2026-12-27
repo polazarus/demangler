@@ -236,11 +236,30 @@ pub fn is_rust(symbol: &[u8]) -> bool {
     is_v0_prefix_bytes(symbol) || is_legacy_hash_bytes(symbol)
 }
 
-/// True for a rustc v0 byte prefix with at least one tag byte.
+/// True for the start of a rustc v0 symbol: `_R` and the start of a path.
+///
+/// C libraries also have names with `_R`, such as `__RML_close_factory`, so the tags
+/// of the path are checked up to the first name.
 #[must_use]
 pub(crate) fn is_v0_prefix_bytes(symbol: &[u8]) -> bool {
-    (symbol.len() > 2 && symbol.starts_with(b"_R"))
-        || (symbol.len() > 3 && symbol.starts_with(b"__R"))
+    let Some(mut rest) = symbol
+        .strip_prefix(b"_R")
+        .or_else(|| symbol.strip_prefix(b"__R"))
+    else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    // The path in an implementation can have a disambiguator before its tag.
+    while let [tag @ (b'M' | b'X' | b'I'), path @ ..] = rest {
+        rest = path;
+        if *tag != b'I' && rest.first() == Some(&b's') {
+            return true;
+        }
+    }
+    // An encoding version, or a path that ends early, is for the parser to reject.
+    matches!(rest, [] | [b'0'..=b'9' | b'C' | b'N' | b'Y' | b'B', ..])
 }
 
 /// True for a legacy rustc byte symbol with a trailing crate hash.

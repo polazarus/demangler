@@ -72,8 +72,8 @@ impl ParseLimits {
 
 flat_nodes!();
 
-/// The nodes of one symbol: a root and at most two parts.
-pub(super) type Tree<'a> = Flat<'a, Kind, NodeData, 2>;
+/// The nodes of one symbol: a root and at most three parts.
+pub(super) type Tree<'a> = Flat<'a, Kind, NodeData, 3>;
 
 /// What a Fortran node is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -90,10 +90,11 @@ pub enum Kind {
     Main,
     /// `__<module>_MOD___<helper>_<module>_<Type>`, at the root: a generated
     /// helper of a module-level derived type, which [`NodeData::Helper`] names.
-    /// Children: the [`Self::Module`] and the [`Self::Type`].
+    /// Children: the [`Self::Module`], the intrinsic [`Self::Module`] that declares
+    /// the type, if one does, and the [`Self::Type`].
     TypeHelper,
 
-    /// The name of a module.
+    /// The name of a module, or `outer.inner` for a submodule.
     Module,
     /// The name of an entity in a module.
     Name,

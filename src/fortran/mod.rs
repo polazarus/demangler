@@ -52,6 +52,8 @@
 //! | `__fprobe_MOD___def_init_fprobe_Point` | `fprobe.Point'def_init` |
 //! | `__fprobe_MOD___copy_fprobe_Point` | `fprobe.Point'copy` |
 //! | `__fprobe_MOD___final_fprobe_Point` | `fprobe.Point'final` |
+//! | `__holder_MOD___vtab___iso_c_binding_C_ptr` | `holder.iso_c_binding.C_ptr'vtab` |
+//! | `__outer.inner_MOD_step` | `outer.inner.step` |
 //! | `ext_sub_` | `ext_sub` |
 //! | `extd__` | `extd_` |
 //! | `MAIN__` | `main` |
@@ -101,11 +103,8 @@
 //!
 //! Unsupported forms are rejected, not guessed:
 //!
-//! - a derived-type helper whose type part is not `<module>_<Type>`, such as
-//!   the one gfortran emits for a type imported from `iso_c_binding`
-//!   (`__holder_MOD___vtab___iso_c_binding_C_ptr`);
-//! - submodule symbols, whose module name contains a `.`
-//!   (`__outer.inner_MOD___vtab_outer.inner_Deep_t`);
+//! - a derived-type helper whose type part is not `<module>_<Type>`, except for a
+//!   type of an intrinsic module;
 //! - a parameterized derived-type helper (`__holder_MOD___vtab_holder_Pdtkdt_2`)
 //!   is read only while its instantiated name keeps the `[A-Z][a-z0-9_]*` shape;
 //! - internal and host-associated procedures, which are local symbols with a

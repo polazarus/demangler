@@ -254,6 +254,8 @@ pub fn is_go(name: &[u8]) -> bool {
         // Free Pascal puts these between a unit and what it declares.
         || contains(name, b"_$$_")
         || contains(name, b"$_$")
+        // gfortran's submodules have a dot.
+        || (name.starts_with(b"__") && contains(name, b"_MOD_"))
     {
         return false;
     }

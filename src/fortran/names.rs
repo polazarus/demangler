@@ -19,10 +19,16 @@ pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
     let own = if root.kind() == Kind::Main {
         Some(&b"main"[..])
     } else {
-        root.text().or_else(|| text(1))
+        root.text().or_else(|| root.children().last()?.text())
     };
     let names = Names {
         own: own.unwrap_or_default(),
+        // The intrinsic module that declares the type.
+        near: if root.child_count() > 2 {
+            text(1).unwrap_or_default()
+        } else {
+            b""
+        },
         outer: text(0).unwrap_or_default(),
         ..Names::default()
     };

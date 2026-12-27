@@ -75,7 +75,7 @@ The detailed grammar and counts are in [coverage](coverage.md). The main gates:
 | D | 10,927 exact rows, zero oracle gaps, two documented unsupported productions. |
 | Java JNI | 42 JDK-generated rows, 16 hand rows, 35 rejections, 1,037 real native names. |
 | Ada/GNAT | 51 exact, 46 unsupported, 12 oracle gaps; GNAT 14.2 fixture. |
-| Fortran | 55 exact, 43 unsupported; gfortran 14.2 fixture. |
+| Fortran | 57 exact, 41 unsupported; gfortran 14.2 fixture. |
 | Delphi | 113 exact, 30 unsupported; FPC 3.2.2 fixture. |
 | OCaml | 4,781 accepted, 5 unsupported; OCaml 5.3.0 fixture. |
 | PE/COFF | 58 symbols and 68 target-aware rows. |

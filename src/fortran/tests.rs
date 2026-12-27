@@ -126,6 +126,14 @@ fn parses_derived_type_helpers() {
             "m.T_with_underscore_'def_init",
         ),
         ("___m_MOD___vtab_m_T", "m.T'vtab"),
+        (
+            "__holder_MOD___vtab___iso_c_binding_C_ptr",
+            "holder.iso_c_binding.C_ptr'vtab",
+        ),
+        (
+            "__outer.inner_MOD___vtab_outer.inner_Deep_t",
+            "outer.inner.Deep_t'vtab",
+        ),
         // A parameterized derived-type instantiation keeps the shape.
         (
             "__holder_MOD___vtab_holder_Pdtkdt_2",
@@ -146,7 +154,7 @@ fn parses_derived_type_helpers() {
 fn rejects_unreadable_derived_type_helpers() {
     for symbol in [
         // The helper repeats a module that is not the symbol's own.
-        "__holder_MOD___vtab___iso_c_binding_C_ptr",
+        "__m_MOD___vtab___other_T",
         "__m_MOD___vtab_other_T",
         // The type part is missing or not a gfortran type spelling.
         "__m_MOD___vtab_m",
@@ -156,7 +164,7 @@ fn rejects_unreadable_derived_type_helpers() {
         "__m_MOD___vtab_m_Point.ext",
         "__m_MOD___vtabs_m_Point",
         // Submodule symbols carry a `.` in the module name.
-        "__outer.inner_MOD___vtab_outer.inner_Deep_t",
+        "__outer._MOD_x",
     ] {
         assert!(
             parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_err(),

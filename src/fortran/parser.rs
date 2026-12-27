@@ -29,6 +29,9 @@ use crate::{BudgetKind, ParseError, ParseErrorKind};
 /// The marker gfortran inserts between a module name and its member.
 const MODULE_MARKER: &[u8] = b"_MOD_";
 
+/// The intrinsic modules that have derived types.
+const INTRINSIC_MODULES: [&[u8]; 2] = [b"iso_c_binding", b"iso_fortran_env"];
+
 /// The fixed symbol gfortran emits for a main program.
 const MAIN_PROGRAM: &[u8] = b"MAIN__";
 
@@ -69,11 +72,16 @@ fn classify(symbol: &[u8]) -> Result<Tree<'_>, ParseError> {
         // A user entity is a lowercase identifier. The generated derived-type
         // helpers start with `__` and carry the type name in gfortran's
         // capitalized spelling, so they are matched before the identifier rule.
-        if let Some((tag, type_name)) = helper_shape(module, member) {
+        if let Some((tag, intrinsic, type_name)) = helper_shape(module, member) {
+            let modules = [Some(module), intrinsic];
             return Ok(Tree::parent(
                 Kind::TypeHelper,
                 NodeData::Helper(tag),
-                [part(Kind::Module, module), part(Kind::Type, type_name)],
+                modules
+                    .into_iter()
+                    .flatten()
+                    .map(|module| part(Kind::Module, module))
+                    .chain([part(Kind::Type, type_name)]),
             ));
         }
         if !is_identifier(member) {
@@ -88,18 +96,22 @@ fn classify(symbol: &[u8]) -> Result<Tree<'_>, ParseError> {
     external_name(symbol)
 }
 
+/// The tag of a helper, the intrinsic module of the type, if any, and the type.
+type Helper<'a> = (HelperTag, Option<&'a [u8]>, &'a [u8]);
+
 /// Split a generated derived-type helper member into its tag and type name.
 ///
 /// gfortran names a helper `__<tag>_<module>_<Type>`, where `<module>` is the
 /// lower-cased declaring module and `<Type>` is the type name with its first
 /// letter upper-cased (`type :: point` becomes `Point`). Requiring the type
 /// part to repeat the symbol's own module is what makes the reading
-/// unambiguous: a helper for a type imported from another module (for example
-/// `iso_c_binding`'s `c_ptr`) carries that module instead and is rejected.
+/// unambiguous. A type of an intrinsic module, such as `c_ptr` of
+/// `iso_c_binding`, has no module symbols of its own, so every module that uses it
+/// gets the helper: its `<module>` is `__iso_c_binding`.
 ///
 /// Returns `None` for any member that is not a well-formed helper, including a
 /// helper whose type part is not a `[A-Z][a-z0-9_]*` name.
-fn helper_shape<'a>(module: &[u8], member: &'a [u8]) -> Option<(HelperTag, &'a [u8])> {
+fn helper_shape<'a>(module: &[u8], member: &'a [u8]) -> Option<Helper<'a>> {
     let body = member.strip_prefix(b"__")?;
     let (tag, rest) = [
         HelperTag::Vtab,
@@ -109,11 +121,20 @@ fn helper_shape<'a>(module: &[u8], member: &'a [u8]) -> Option<(HelperTag, &'a [
     ]
     .into_iter()
     .find_map(|tag| Some((tag, body.strip_prefix(tag.marker())?)))?;
-    let type_name = rest.strip_prefix(module)?.strip_prefix(b"_")?;
+    let (intrinsic, type_name) = if let Some(rest) = rest.strip_prefix(b"__") {
+        let module = INTRINSIC_MODULES
+            .into_iter()
+            .find(|module| rest.starts_with(module))?;
+        let (module, type_name) = rest.split_at(module.len());
+        (Some(module), type_name)
+    } else {
+        (None, rest.strip_prefix(module)?)
+    };
+    let type_name = type_name.strip_prefix(b"_")?;
     if !is_type_name(type_name) {
         return None;
     }
-    Some((tag, type_name))
+    Some((tag, intrinsic, type_name))
 }
 
 /// True for the type spelling gfortran uses in a generated helper: the first
@@ -131,7 +152,7 @@ fn is_type_name(bytes: &[u8]) -> bool {
 /// Split the module form into its module name and member.
 ///
 /// Returns `None` unless the symbol has the `__` prefix, a lowercase module
-/// identifier and a non-empty member. This is the shape test [`is_fortran`]
+/// or submodule name and a non-empty member. This is the shape test [`is_fortran`]
 /// uses; [`classify`] additionally requires the member to be an identifier.
 fn module_shape(symbol: &[u8]) -> Option<(&[u8], &[u8])> {
     let body = symbol.strip_prefix(b"__")?;
@@ -149,7 +170,8 @@ fn split_module(body: &[u8]) -> Option<(&[u8], &[u8])> {
     let index = find(body, MODULE_MARKER)?;
     let (module, rest) = body.split_at(index);
     let member = rest.get(MODULE_MARKER.len()..)?;
-    if !is_identifier(module) || member.is_empty() {
+    // The name of a submodule has that of its ancestor module: `outer.inner`.
+    if !module.split(|byte| *byte == b'.').all(is_identifier) || member.is_empty() {
         return None;
     }
     Some((module, member))

@@ -35,8 +35,8 @@ const COUNTS: Counts = Counts {
     default_unsupported: 6,
     second_underscore_unsupported: 8,
     no_underscoring_unsupported: 7,
-    hand_exact: 19,
-    hand_unsupported: 22,
+    hand_exact: 21,
+    hand_unsupported: 20,
 };
 
 #[test]
@@ -200,7 +200,7 @@ fn fortran_detection_is_precision_only() {
     // A module symbol whose member this slice does not read is claimed as
     // Fortran and then rejected, never rendered as C.
     for symbol in [
-        "__holder_MOD___vtab___iso_c_binding_C_ptr",
+        "__holder_MOD___vtab___other_C_ptr",
         "__m_MOD_X",
         "__m_MOD_x_MOD_y",
     ] {

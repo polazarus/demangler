@@ -57,7 +57,7 @@ with `_`), a block-data unit, a named common block and a main program.
 | `refs/fortran/fixture/fprobe_generic.f90` | `173e7852a7222963892390ae8579aa86334b8fe62aeee0975026b80ae1076beb` |
 | `refs/fortran/fixture/probe_ext.f90` | `fdc78a355549731c232aff7a87ae2238644dbc0b231a872a159f20e6a26401af` |
 | `refs/fortran/fixture/probe_main.f90` | `02ef5c92d463502bb485b9b93720a173d606bd3eb9ee60b2ea6bbe3721bd1d75` |
-| `refs/fortran/corpus/gfortran-14.2-linux-x86_64.tsv` | `c85b50f1b8d2a798196d335066bcade735a9f2de91768c453404de3100604e45` |
+| `refs/fortran/corpus/gfortran-14.2-linux-x86_64.tsv` | `32d2ef5c6a0a8711af6ae5e18c38576ea97a7702c434431e17d94c6573ec4c62` |
 | `refs/fortran/extract-fortran-symbols.sh` | `f20349664e626129b00a11594a2e97fe2ad1958d5d24843dd58317cdaf9e4730` |
 
 ## Extraction
@@ -106,8 +106,8 @@ text is the documented contract.
 | Generated, `default` | 36 | 6 | 42 |
 | Generated, `second-underscore` | 0 | 8 | 8 |
 | Generated, `no-underscoring` | 0 | 7 | 7 |
-| Hand-authored | 19 | 22 | 41 |
-| **Total** | **55** | **43** | **98** |
+| Hand-authored | 21 | 20 | 41 |
+| **Total** | **57** | **41** | **98** |
 
 The 36 generated `default` exact names cover:
 
@@ -133,11 +133,11 @@ The 36 generated `default` exact names cover:
   unit (`probe_block_`);
 - the main program (`MAIN__`).
 
-The 43 unsupported rows, by class:
+The 41 unsupported rows, by class:
 
 | Class | Count | Examples |
 |-------|------:|----------|
-| Derived-type helper shape rejects | 6 | `__holder_MOD___vtab___iso_c_binding_C_ptr`, `__outer.inner_MOD___vtab_outer.inner_Deep_t` |
+| Derived-type helper shape rejects | 4 | `__m_MOD___vtab_other_T`, `__m_MOD___vtab_m_point` |
 | `bind(c)` names | 2 | `c_proc_binding`, `ext_c` |
 | Local internal/host symbols | 4 | `inner.0`, `master.0.with_entry_`, `master.0.with_entry__` |
 | C `main` wrapper | 1 | `main` |
@@ -178,9 +178,8 @@ entity:
   deferred-length strings. The automatic form starts with `.`, and the static
   form has neither the `__` prefix nor a trailing underscore;
 - `__<module>_MOD___vtab_*`, `___def_init_*`, `___copy_*`, `___final_*`: the
-  generated derived-type helpers are read only in the shape documented under
-  [Derived-type helpers](#derived-type-helpers); the remaining variants (a type
-  imported from another module, a submodule type) are rejected.
+  generated derived-type helpers are read only in the shapes documented under
+  [Derived-type helpers](#derived-type-helpers).
 
 The charlen and `_PROC_` forms do not appear in the fixture; they are rejected
 by the identifier rule (a member must be a lowercase Fortran identifier, so it
@@ -229,16 +228,18 @@ scratch module compiled with the same gfortran shows it for a `bind(c)` type:
 | `type, bind(c) :: c_t` | `holder_C_t` |
 
 The parser accepts a helper only when the type part is exactly
-`<symbol module>_<Type>` with `<Type>` matching `[A-Z][a-z0-9_]*`. That is what
-makes the reading unambiguous, and it is why three generated variants are
-rejected rather than guessed:
+`<symbol module>_<Type>` with `<Type>` matching `[A-Z][a-z0-9_]*`, or names a type
+of an intrinsic module. That is what makes the reading unambiguous. Three
+variants:
 
 - a type imported from `iso_c_binding` produces
-  `__holder_MOD___copy___iso_c_binding_C_ptr`, whose type part does not start
-  with the symbol's module;
+  `__holder_MOD___copy___iso_c_binding_C_ptr`, in each module that uses it. It is
+  printed `holder.iso_c_binding.C_ptr'copy`. `iso_fortran_env` is the only other
+  intrinsic module with derived types. Real names: PETSc 3.22 and h5fortran as
+  packaged by Debian 13;
 - a type declared in a submodule produces
-  `__outer.inner_MOD___vtab_outer.inner_Deep_t`, whose module name contains a
-  `.` and is therefore not a module symbol this slice reads;
+  `__outer.inner_MOD___vtab_outer.inner_Deep_t`: the submodule's name is
+  `outer.inner`, which is printed as it is;
 - a type declared inside a module procedure gets no helper at all: gfortran
   14.2 rejects a `final` binding on such a type, and a local type without one
   produces no `__vtab_`/`__copy_` symbol.

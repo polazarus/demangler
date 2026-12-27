@@ -299,6 +299,17 @@ fn detects_v0_prefixes() {
         assert_eq!(ast.prefix(), prefix);
         assert_eq!(ast.to_string(), "foo");
     }
+    // Names of C libraries.
+    for symbol in [
+        "__RML_close_factory",
+        "_RL_new",
+        "_R",
+        "__R",
+        "_RXA",
+        "_READ",
+    ] {
+        assert!(!is_v0_prefix_bytes(symbol.as_bytes()), "{symbol}");
+    }
 }
 
 #[test]

@@ -261,7 +261,7 @@ does not auto-claim ordinary C names ending in `_`; auto-detection is limited
 to the distinctive `__*_MOD_*` form, and general external names are available
 through `fortran::parse` or `Demangler::demangle_with_scheme`.
 
-`tests/fortran_corpus.rs` gates **55 exact / 43 unsupported** rows from a
+`tests/fortran_corpus.rs` gates **57 exact / 41 unsupported** rows from a
 gfortran 14.2 fixture and hand cases. Generated derived-type helpers
 (`__vtab_`, `__def_init_`, `__copy_`, `__final_`) are decoded; `bind(c)`,
 internal/host symbols, `-fno-underscoring` externals and ambiguous trailing
