@@ -42,7 +42,7 @@ not show.
 
 ```text
 symbol   := "_"? ( module | helper )
-module   := "caml" path [ "." ( member | label ) ]
+module   := "caml" path [ ( "." | "__" ) ( member | label ) ]     ("__" in OCaml 4)
 path     := segment ( "." segment )*            (pack / compilation-unit path)
 segment  := upper ( alnum | "_" | escape )*
 member   := marker | body "_" digits            (stamp removed by the printer)
@@ -190,6 +190,7 @@ they are suffix forms the toolchain does not emit.
 | `refs/ocaml/corpus/link.tsv` | 16 | 12 `exact`, 4 `unsupported` |
 | `refs/ocaml/corpus/fragments.tsv` | 12 | 12 `exact` |
 | `refs/ocaml/corpus/stdlib.tsv` | 3619 | 3619 `contract` |
+| `refs/ocaml/corpus/ocaml4.tsv` | 5061 | 5061 `contract` |
 | **total** | **4786** | 4781 accepted, 5 unsupported |
 
 | File | SHA256 |
@@ -218,6 +219,22 @@ Columns: `symbol<TAB>source<TAB>class<TAB>expected<TAB>note`.
 expected text and re-parses stably, that every unsupported row is rejected and
 never claimed, and that no accepted row is claimed by another scheme with
 different text. It skips gracefully when `refs/` is absent.
+
+## OCaml 4
+
+OCaml 4 has `__` where OCaml 5 has `.`: `camlStdlib__List__map_11`. Units have `__` in
+their names too, so the member starts after the first `__` that no upper-case letter
+follows. This is not always the last one: `camlAst_helper__assert__932` is `assert_`,
+with the stamp 932. Until 4.11 the standard library had units with a lower-case name
+(`camlStdlib__list__map_11`), so a unit `Stdlib` may have one more segment. The dot of an
+indexing operator is `$2e`. The text is that of OCaml 5: `Stdlib__List.map`.
+
+`corpus/ocaml4.tsv` (SHA-256 `04c1fc5e4a354665e358280451345fdfa257c89698ba6341cad889a158fa59a8`) has
+5,061 rows of the 26,656 names in the archives of two packages of `https://deb.debian.org/debian/`,
+`pool/main/o/ocaml/ocaml-nox_4.11.1-4_amd64.deb` (SHA-256 `4e4532a43b8edd34`) and
+`ocaml_4.13.1-4_amd64.deb` (`98ca43adc3edb899`), read with `nm` on 2026-12-27.
+`build-ocaml4-corpus.py` makes it. It knows the units from their `code_begin` markers,
+not from the grammar, and all 26,656 names give the text that it expects.
 
 ## Detection
 
@@ -253,11 +270,10 @@ The first slice rejects, rather than guesses:
   compiler's spelling is not verified here;
 - the Mach-O/PE spelling of the path separator: only the `.` form the ELF
   fixture produces is verified, so a `camlFoo__bar_1` name is not claimed;
-- OCaml 4.x: the corpus is pinned to 5.3.0 and nothing older was measured. What
-  follows the last `__` of a name without a dot is taken for a member of OCaml 4 if it
-  is a stamped name, a marker or a number, and does not start with an upper-case
-  letter (`camlStdlib__List__map_11`). A functor of OCaml 4 (`camlLib__Make_12`)
-  looks like a unit `lib__Make_12` and is read as one;
+- a functor or exception of OCaml 4 outside the standard library
+  (`camlLib__Make_12`), which looks like a unit `lib__Make_12` and is read as one;
+- what the `flambda` optimizer of OCaml 4 adds (`camlFoo__bar_12_closure`): no
+  archive with it was measured. OCaml 5.0 was not measured either;
 - type, arity and signature information, which the linker name does not carry;
 - submodule paths, which the compiler flattens into the compilation-unit path;
 - overloaded or shadowed values: the stamp distinguishes them, and the printed

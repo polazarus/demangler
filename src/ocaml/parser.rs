@@ -1,11 +1,11 @@
 //! Bounded parser for OCaml native linker names.
 //!
-//! The grammar is the one the OCaml 5 compiler's symbol printer produces, as
+//! The grammar is the one the symbol printers of OCaml 5 and 4 produce, as
 //! measured in `refs/ocaml.md`:
 //!
 //! ```text
 //! symbol  := "_"? ( module | helper )
-//! module  := "caml" path [ "." ( member | label ) ]
+//! module  := "caml" path [ ( "." | "__" ) ( member | label ) ]
 //! path    := segment ( "." segment )*
 //! segment := upper ( alnum | "_" | escape )*
 //! member  := marker | body "_" digits
@@ -28,11 +28,14 @@
 //! leading dot of an indexing operator, which the compiler always writes as `.`
 //! followed by an escape (`.%()` is `.$25$28$29`), so any other dot ends the
 //! member and starts another path segment or a static-data label.
+//!
+//! OCaml 4 has `__` before a member, and `$2e` for that leading dot. It also has `__`
+//! inside a path, as OCaml 5 does; [`older_member`] tells them apart.
 
 use super::Ast;
 use super::node::{Kind, MarkerJoin, NodeData, ParseLimits, Tree};
 use crate::flat::Node;
-use crate::parse::{Cursor, State, rfind, split_clone_suffix};
+use crate::parse::{Cursor, State, find, split_clone_suffix};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
 /// The section markers the compiler emits around every unit's data.
@@ -136,10 +139,7 @@ fn parse_module<'a>(cursor: &mut Cursor<'a, '_>) -> Result<Tree<'a>, ParseError>
             let path = cursor
                 .bytes_between(start, cursor.pos())
                 .ok_or_else(|| cursor.invalid())?;
-            if is_older_member(path) {
-                return Err(ParseError::new(ParseErrorKind::Unsupported));
-            }
-            return Ok(leaf(Kind::Unit, path));
+            return older_member(path);
         }
         if cursor.peek() != Some(b'.') {
             return Err(cursor.invalid());
@@ -322,20 +322,63 @@ fn is_marker(member: &[u8]) -> bool {
     MARKERS.contains(&member)
 }
 
-/// True when `path` ends like a name from OCaml 4, which has `__` between a unit
-/// and its member: `Stdlib__List__map_11`, `Stdlib__entry`, `Stdlib__3`.
+/// Read `path`, which has no `.`, as a name of OCaml 4, which has `__` between a unit
+/// and its member (`Stdlib__List__map_11`), or as a unit.
 ///
-/// `Stdlib__List` is a unit in both, and `Lib__Test_1` is taken for one, though
-/// it might be a functor of OCaml 4.
-fn is_older_member(path: &[u8]) -> bool {
-    let Some(at) = rfind(path, DOUBLE_UNDERSCORE) else {
-        return false;
+/// A segment of the unit starts with an upper-case letter, so that the member starts
+/// at the first one that does not: `Ast_helper__assert__932` is `assert_`, with the
+/// stamp 932. Only the units of the standard library had lower-case names, until 4.11:
+/// `Stdlib__list__map_11`.
+///
+/// `Lib__Test_1` is taken for a unit, though it might be a functor of OCaml 4, unless it
+/// is in the standard library: `Stdlib__Set__Make_11`.
+fn older_member(path: &[u8]) -> Result<Tree<'_>, ParseError> {
+    let join = DOUBLE_UNDERSCORE.len();
+    let mut end = 0;
+    let (unit, member) = loop {
+        let Some(at) = path
+            .get(end..)
+            .and_then(|rest| find(rest, DOUBLE_UNDERSCORE))
+        else {
+            return Ok(leaf(Kind::Unit, path));
+        };
+        let (unit, rest) = path.split_at(end + at);
+        let member = rest.get(join..).unwrap_or_default();
+        // No unit of the standard library ends with a stamp.
+        let is_functor = unit.starts_with(b"Stdlib")
+            && find(member, DOUBLE_UNDERSCORE).is_none()
+            && stamped_body(member).is_some();
+        if is_functor || !member.first().is_some_and(u8::is_ascii_uppercase) {
+            break (unit, member);
+        }
+        end += at + join;
     };
-    let member = path.get(at + DOUBLE_UNDERSCORE.len()..).unwrap_or_default();
-    !member.first().is_some_and(u8::is_ascii_uppercase)
-        && (is_marker(member)
-            || stamped_body(member).is_some()
-            || (!member.is_empty() && member.iter().all(u8::is_ascii_digit)))
+    let (unit, member) = match find(member, DOUBLE_UNDERSCORE) {
+        Some(at)
+            if unit == b"Stdlib"
+                && member.first().is_some_and(u8::is_ascii_lowercase)
+                && member.len() > at + join =>
+        {
+            let (unit, member) = path.split_at(unit.len() + join + at);
+            (unit, member.get(join..).unwrap_or_default())
+        }
+        _ => (unit, member),
+    };
+    Ok(if is_marker(member) {
+        pair(Kind::Section, NodeData::None, unit, Kind::Marker, member)
+    } else if !member.is_empty() && member.iter().all(u8::is_ascii_digit) {
+        pair(Kind::Label, NodeData::None, unit, Kind::Number, member)
+    } else if let Some(name) = stamped_body(member) {
+        pair(Kind::Value, NodeData::None, unit, Kind::Name, name)
+    } else if member
+        .strip_suffix(b"_closure")
+        .is_some_and(|member| stamped_body(member).is_some())
+    {
+        // The optimizer of OCaml 4, `flambda`, makes these.
+        return Err(ParseError::new(ParseErrorKind::Unsupported));
+    } else {
+        leaf(Kind::Unit, path)
+    })
 }
 
 /// The body of a stamped member, `<body>_<digits>`, without its stamp.

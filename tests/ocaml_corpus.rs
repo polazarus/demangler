@@ -2,7 +2,8 @@
 //!
 //! Reads the corpora in `refs/ocaml/corpus/`, generated with
 //! `refs/ocaml/build-corpus.py` from the fixture under `refs/ocaml/fixture/`
-//! and from the OCaml 5.3.0 standard library archive. `refs/` is excluded from
+//! and from the OCaml 5.3.0 standard library archive, or with
+//! `refs/ocaml/build-ocaml4-corpus.py` from archives of OCaml 4. `refs/` is excluded from
 //! the published crate, so the test skips gracefully when a corpus is absent.
 //!
 //! OCaml ships no demangler, so every expected text is the project display
@@ -29,12 +30,13 @@ use demangler::ocaml;
 use demangler::{Demangler, Language, Scheme};
 
 /// The corpora, in reading order.
-const CORPORA: [&str; 5] = [
+const CORPORA: [&str; 6] = [
     "fixture.tsv",
     "runtime.tsv",
     "link.tsv",
     "fragments.tsv",
     "stdlib.tsv",
+    "ocaml4.tsv",
 ];
 
 /// Exact measured counts. Raise them when coverage improves; never lower them.
@@ -47,6 +49,7 @@ const COUNTS: Counts = Counts {
     fragment_exact: 12,
     stdlib_contract: 3619,
     stdlib_unsupported: 0,
+    ocaml4_contract: 5061,
 };
 
 #[test]
@@ -332,6 +335,8 @@ enum Source {
     Fragment,
     /// The installed OCaml 5.3.0 standard library archive.
     Stdlib,
+    /// Archives compiled by OCaml 4.11.1 and 4.13.1.
+    Ocaml4,
 }
 
 impl Source {
@@ -342,6 +347,7 @@ impl Source {
             "link" => Some(Self::Link),
             "fragment" => Some(Self::Fragment),
             "stdlib" => Some(Self::Stdlib),
+            "ocaml4" => Some(Self::Ocaml4),
             _ => None,
         }
     }
@@ -354,6 +360,7 @@ impl Source {
             Self::Link => matches!(class, Class::Exact | Class::Unsupported),
             Self::Fragment => class == Class::Exact,
             Self::Stdlib => matches!(class, Class::Contract | Class::Unsupported),
+            Self::Ocaml4 => class == Class::Contract,
         }
     }
 }
@@ -394,6 +401,7 @@ struct Counts {
     fragment_exact: usize,
     stdlib_contract: usize,
     stdlib_unsupported: usize,
+    ocaml4_contract: usize,
 }
 
 impl Counts {
@@ -407,6 +415,7 @@ impl Counts {
             (Source::Fragment, Class::Exact) => &mut self.fragment_exact,
             (Source::Stdlib, Class::Contract) => &mut self.stdlib_contract,
             (Source::Stdlib, Class::Unsupported) => &mut self.stdlib_unsupported,
+            (Source::Ocaml4, Class::Contract) => &mut self.ocaml4_contract,
             // `Source::allows` rejects every other combination.
             (_, Class::Exact | Class::Contract | Class::Identity | Class::Unsupported) => {
                 &mut self.stdlib_unsupported

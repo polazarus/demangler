@@ -372,21 +372,34 @@ fn trees_are_values() {
 }
 
 #[test]
-fn rejects_the_members_of_ocaml_4() {
-    for symbol in [
-        "camlStdlib__List__map_11",
-        "camlStdlib__entry",
-        "camlStdlib__List__code_begin",
-        "camlStdlib__3",
-        "camlStdlib__$5e_101",
-        "camlFoo___x_12",
-    ] {
-        let error = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err();
-        assert_eq!(error.kind(), crate::ParseErrorKind::Unsupported, "{symbol}");
-        assert_ne!(crate::Scheme::detect(symbol), crate::Scheme::OCaml);
-    }
+fn reads_the_members_of_ocaml_4() {
     for (symbol, expected) in [
+        ("camlStdlib__List__map_11", "Stdlib__List.map"),
+        ("camlStdlib__List__fun_11", "Stdlib__List.fun"),
+        ("camlStdlib__entry", "Stdlib.entry"),
+        ("camlStdlib__List__code_begin", "Stdlib__List.code_begin"),
+        ("camlStdlib__3", "Stdlib.3"),
+        ("camlStdlib__$5e_101", "Stdlib.^"),
+        ("camlStdlib__k$27_12", "Stdlib.k'"),
+        ("camlStdlib__string_of_int_152", "Stdlib.string_of_int"),
+        // The dot of an indexing operator.
+        ("camlFoo__$2e$25$28$29_101", "Foo..%()"),
+        // A member can start or end with underscores.
+        ("camlFoo___x_12", "Foo._x"),
+        ("camlAst_helper__assert__932", "Ast_helper.assert_"),
+        ("camlFoo__a__b_12", "Foo.a__b"),
+        // The standard library before 4.12.
+        ("camlStdlib__list__map_11", "Stdlib__list.map"),
+        ("camlStdlib__list__12", "Stdlib__list.12"),
+        ("camlStdlib__list__entry", "Stdlib__list.entry"),
+        ("camlStdlib__Set__Make_11", "Stdlib__Set.Make"),
+        (
+            "camlStdlib__hashtbl__MakeSeeded_11",
+            "Stdlib__hashtbl.MakeSeeded",
+        ),
+        // Units, in every version.
         ("camlStdlib__List", "Stdlib__List"),
+        ("camlStdlib__list", "Stdlib__list"),
         ("camlLib__helper", "Lib__helper"),
         ("camlLib__Test_1", "Lib__Test_1"),
         ("camlLib__", "Lib__"),
@@ -394,5 +407,12 @@ fn rejects_the_members_of_ocaml_4() {
         ("camlLib__part_1.map_12", "Lib__part_1.map"),
     ] {
         assert_eq!(render(symbol), expected, "{symbol}");
+        assert_eq!(crate::Scheme::detect(symbol), crate::Scheme::OCaml);
+    }
+    for symbol in ["camlFoo__bar_12_closure", "camlFoo__map_11.cold"] {
+        assert!(
+            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_err(),
+            "{symbol}"
+        );
     }
 }

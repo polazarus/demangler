@@ -22,6 +22,8 @@
 //!   `Ocaml_pack.Ocaml_pack_base.f`);
 //! - the compiler's section markers, the only members without a stamp
 //!   (`camlProbe.entry`, `camlProbe.code_begin`, `camlProbe.frametable`, …);
+//! - the same members as OCaml 4 names them, with `__` for the dot
+//!   (`camlStdlib__List__map_11` -> `Stdlib__List.map`);
 //! - compiler-emitted static-data labels, whose member is a bare number and
 //!   which print as it stands (`camlStdlib.11` -> `Stdlib.11`);
 //! - runtime helpers: `caml_<name>` (`caml_alloc`, `caml_ml_open_descriptor_out`,
@@ -108,8 +110,8 @@
 //! - bytecode global-table names: they are not linker symbols, and the bytecode
 //!   compiler's spelling is not verified here;
 //! - local labels (`.L…`) and anything else the assembler emits;
-//! - members named by OCaml 4 (`camlStdlib__List__map_11`), except a functor
-//!   (`camlLib__Make_12`), which looks like a unit of OCaml 5;
+//! - a functor of OCaml 4 outside the standard library (`camlLib__Make_12`), which looks
+//!   like a unit of OCaml 5 and is read as one;
 //! - the Mach-O/PE spelling of the path separator: only the `.` form the ELF
 //!   fixture produces is verified, so a `camlFoo__bar_1` name is not claimed;
 //! - OCaml type, arity and signature information, which the linker name does not

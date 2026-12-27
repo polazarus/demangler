@@ -34,7 +34,7 @@ pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Res
 /// The compiler escapes every byte outside `[A-Za-z0-9_.]`, so decoding turns
 /// `$2b$21` back into the operator `+!`. A `.` is never escaped (it is the path
 /// separator), so a hand-written `$2e` is kept verbatim and the printed dotted
-/// path stays unambiguous; an escape for a non-printable byte is kept too,
+/// path stays unambiguous, unless it starts an operator in a name of OCaml 4; an escape for a non-printable byte is kept too,
 /// because there is no readable spelling for it.
 pub fn write_name<W: fmt::Write + ?Sized>(out: &mut W, bytes: &[u8]) -> fmt::Result {
     let mut literal = 0;
@@ -45,7 +45,9 @@ pub fn write_name<W: fmt::Write + ?Sized>(out: &mut W, bytes: &[u8]) -> fmt::Res
                 (hex_value(bytes, index + 1), hex_value(bytes, index + 2))
         {
             let byte = high * 16 + low;
-            if byte.is_ascii_graphic() && byte != b'.' {
+            // OCaml 4 also escapes the first dot of an indexing operator, `.%()`.
+            let is_older_index = index == 0 && bytes.get(3) == Some(&b'$');
+            if byte.is_ascii_graphic() && (byte != b'.' || is_older_index) {
                 write_escaped(out, &bytes[literal..index], Escape::Verbatim)?;
                 if byte == b'\\' {
                     // Identifier bytes use the reversible escape policy; a
