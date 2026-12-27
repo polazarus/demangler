@@ -6,13 +6,30 @@
 //!   demangle SYMBOL...     demangle the given symbols
 //!   demangle -             read symbols from stdin, one per line
 //!   demangle               same as `demangle -`
+//!   demangle --help        print this usage
+//!   demangle --version     print the version
 
+use std::ffi::OsString;
 use std::io::{self, BufRead, Write};
 
 use demangler::Demangler;
 
+const USAGE: &str = "\
+Demangle symbol names.
+
+Usage:
+  demangle SYMBOL...     demangle the given symbols
+  demangle [-]           read symbols from standard input, one per line
+
+Options:
+  -h, --help             print this usage
+  -V, --version          print the version
+
+A name that is not mangled, or cannot be demangled, is printed as it is.
+";
+
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let demangler = Demangler::new();
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -24,12 +41,21 @@ fn main() {
 
 /// Run the CLI over arguments or standard input.
 fn run(
-    args: &[String],
+    args: &[OsString],
     input: &mut impl BufRead,
     out: &mut impl Write,
     demangler: &Demangler,
 ) -> io::Result<()> {
-    if args.is_empty() || (args.len() == 1 && args[0] == "-") {
+    let option = match args {
+        [] => Some("-"),
+        [only] => only.to_str(),
+        _ => None,
+    };
+    if matches!(option, Some("-h" | "--help")) {
+        out.write_all(USAGE.as_bytes())?;
+    } else if matches!(option, Some("-V" | "--version")) {
+        writeln!(out, "demangle {}", env!("CARGO_PKG_VERSION"))?;
+    } else if option == Some("-") {
         let mut line = Vec::new();
         while input.read_until(b'\n', &mut line)? > 0 {
             let symbol = line.strip_suffix(b"\n").unwrap_or(&line);
@@ -38,7 +64,7 @@ fn run(
         }
     } else {
         for arg in args {
-            write_symbol(demangler, out, arg.as_bytes())?;
+            write_symbol(demangler, out, arg.as_encoded_bytes())?;
         }
     }
     Ok(())

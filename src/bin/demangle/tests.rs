@@ -2,7 +2,7 @@ use super::*;
 use std::io::Cursor;
 
 fn invoke(args: &[&str], input: &str) -> String {
-    let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
     let mut input = Cursor::new(input.as_bytes());
     let mut out = Vec::new();
     run(&args, &mut input, &mut out, &Demangler::new()).unwrap();
@@ -49,4 +49,15 @@ fn a_name_that_is_not_utf8_does_not_end_the_input() {
     let mut input = Cursor::new(b"main\r\n\xff\xfe\nplain");
     run(&[], &mut input, &mut out, &Demangler::new()).unwrap();
     assert_eq!(out, b"main\n\\xff\\xfe\nplain\n");
+}
+
+#[test]
+fn prints_its_usage_and_version() {
+    assert!(invoke(&["--help"], "").contains("Usage:"));
+    assert_eq!(invoke(&["-h"], ""), invoke(&["--help"], ""));
+    let version = format!("demangle {}\n", env!("CARGO_PKG_VERSION"));
+    assert_eq!(invoke(&["--version"], ""), version);
+    assert_eq!(invoke(&["-V"], ""), version);
+    // Among symbols, an option is a name like any other.
+    assert_eq!(invoke(&["main", "--help"], ""), "main\n--help\n");
 }

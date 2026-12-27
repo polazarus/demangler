@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `suffix()`: what GCC or LLVM added to the name of a copy or part of a function
   (`.cold`, `.part.0`).
 - `rust::PatternKind` is exported.
+- `demangle --help` and `demangle --version`.
 - `Demangled` and every `Ast` are `Send`, `Sync` and `UnwindSafe`, also for C++, Rust
   and Swift.
 
