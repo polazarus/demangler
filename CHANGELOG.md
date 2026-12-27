@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `Node` trait lets one function walk the tree of any language.
 - `rust::NodeRef` has `child()`, `child_count()` and `is_leaf()`, and `swift::Kind` is
   `Hash`.
+- `rust::PatternKind` is exported.
 - `Demangled` and every `Ast` are `Send`, `Sync` and `UnwindSafe`, also for C++, Rust
   and Swift.
 

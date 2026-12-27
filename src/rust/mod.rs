@@ -82,7 +82,9 @@ pub(crate) type Pool = crate::arena::Pool<arena::Rust>;
 
 pub(crate) use arena::Rust as Storage;
 pub use arena::{ChildIter, Children};
-pub use node::{AdtConstKind, ConstValueKind, ImplKind, Kind, Namespace, NodeData, NodeRef, Span};
+pub use node::{
+    AdtConstKind, ConstValueKind, ImplKind, Kind, Namespace, NodeData, NodeRef, PatternKind, Span,
+};
 pub(crate) use node::{MAX_DEPTH, MAX_INPUT_LEN, MAX_NODES, MAX_WORK};
 
 /// Which rustc mangling encoding a symbol uses.
