@@ -70,6 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- MSVC back references after a template's arguments or a repeated parameter type named
+  the wrong type. MSVC names with thread-safe statics (`$TSS0`), initializers of static
+  members (`??x$initializer$@`) and short or cut wide strings are read, and `vbtable`
+  and RTTI locators print the base that they are for.
 - C and Ada names such as `gdk__pixbuf__fill` or `a__b__c` are no longer taken for GNU
   v2 C++ functions; `demangle_with_scheme` still reads them.
 - C names that start like Rust's, such as `__RML_close_factory`, are C and not a Rust

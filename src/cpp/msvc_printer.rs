@@ -604,19 +604,22 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
             (TableKind::Vbtable, true) => "`local vbtable'",
         };
         self.qualified_operator(name, operator)?;
-        if table == TableKind::Vftable {
-            let mut targets = node.children().iter().skip(1);
-            if let Some(first) = targets.next() {
-                self.put("{for `")?;
-                self.qualified_name(first, None)?;
+        self.table_targets(node)
+    }
+
+    /// The bases that a table is for.
+    fn table_targets(&mut self, node: NodeRef<'_>) -> Result<(), PrintError> {
+        let mut targets = node.children().iter().skip(1);
+        if let Some(first) = targets.next() {
+            self.put("{for `")?;
+            self.qualified_name(first, None)?;
+            self.put("'")?;
+            for target in targets {
+                self.put("s `")?;
+                self.qualified_name(target, None)?;
                 self.put("'")?;
-                for target in targets {
-                    self.put("s `")?;
-                    self.qualified_name(target, None)?;
-                    self.put("'")?;
-                }
-                self.put("}")?;
             }
+            self.put("}")?;
         }
         Ok(())
     }
@@ -661,7 +664,8 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
             }
             self.write_quals(&set)?;
             self.space_ptr()?;
-            return self.qualified_operator(target, "`RTTI Complete Object Locator'");
+            self.qualified_operator(target, "`RTTI Complete Object Locator'")?;
+            return self.table_targets(node);
         }
         let operator = match rendered {
             "base-class-array" => "`RTTI Base Class Array'",

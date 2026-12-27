@@ -65,7 +65,7 @@ The detailed grammar and counts are in [coverage](coverage.md). The main gates:
 | Backend | Pinned evidence |
 |---|---|
 | C++ Itanium | 29,929/29,933 exact, zero wrong, zero printer refusals; four bare type manglings excluded by name. |
-| C++ MSVC | 1,219 lit symbols, 975 exact against the pinned oracle with 122 documented spelling differences; 59,248 real PE exports token-equivalent; zero parse/print errors. |
+| C++ MSVC | 1,219 lit symbols, 975 exact against the pinned oracle with 122 documented spelling differences; 59,248 real PE exports read, 59,237 token-equivalent to the oracle and 11 where the oracle is wrong; zero parse/print errors. |
 | C++ legacy | 1,610 GNU v2 pairs, 45 ARM, 14 EDG, 99 HP aCC rows (82 accepted, 17 documented rejections). |
 | Rust | 115 upstream pairs plus 6,958 legacy/v0 symbols from Rust 1.75 and 1.100; zero wrong. |
 | Swift | 524/524 stable, 248/248 legacy `_T`, 23,975/23,975 toolchain symbols. |

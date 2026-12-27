@@ -31,11 +31,13 @@ const MIN_ACCEPTED: usize = 1_219;
 /// Every symbol in `invalid-manglings.test` must be rejected.
 const INVALID_TOTAL: usize = 80;
 
-/// Real PE export dumps from the pinned PyTorch Windows wheel.
+/// Real PE export dumps from the pinned PyTorch Windows wheel: the names, and those of
+/// them that `msvc-demangler` reads wrongly. It numbers the arguments of a template with
+/// the parameters of functions; ours is the text of `llvm-undname` 19 in these rows.
 const REAL_BINARIES: [(&str, usize, usize); 3] = [
-    ("real-torch-2.5.1-cpu-win64-c10.txt", 831, 831),
-    ("real-torch-2.5.1-cpu-win64-fbgemm.txt", 941, 941),
-    ("real-torch-2.5.1-cpu-win64-torch_cpu.txt", 57_476, 57_476),
+    ("real-torch-2.5.1-cpu-win64-c10.txt", 831, 0),
+    ("real-torch-2.5.1-cpu-win64-fbgemm.txt", 941, 9),
+    ("real-torch-2.5.1-cpu-win64-torch_cpu.txt", 57_476, 2),
 ];
 
 #[test]
@@ -141,7 +143,7 @@ fn msvc_invalid_manglings_are_rejected() {
 /// visible. That is the useful set for a runtime demangler.
 #[test]
 fn msvc_real_binary_exports_parse() {
-    for (file, expected_total, expected_text) in REAL_BINARIES {
+    for (file, expected_total, divergent) in REAL_BINARIES {
         let path = Path::new(MSVC_DIR).join(file);
         let Ok(data) = std::fs::read_to_string(&path) else {
             eprintln!("skipping real MSVC corpus: {} not found", path.display());
@@ -182,7 +184,7 @@ fn msvc_real_binary_exports_parse() {
         );
         assert_eq!(
             exact_text,
-            expected_text,
+            expected_total - divergent,
             "{file}: {} text mismatches:\n{}",
             total - exact_text,
             text_mismatches.join("\n")
@@ -346,22 +348,21 @@ fn msvc_special_shapes_are_inspectable() {
 
 #[test]
 fn msvc_template_argument_type_backrefs() {
-    // A template argument is a type back-reference candidate in its template
-    // context, so an earlier argument shifts the parameter numbering.
+    // Only the parameters of functions have a number, not the template's own
+    // arguments. `msvc-demangler` counts those too; `llvm-undname` does not.
     assert_eq!(
         text("?v@@3V?$A@PEAHP6AXPEAH0@Z@@A"),
         "class A<int *, void (__cdecl *)(int *, int *)> v"
     );
     assert_eq!(
         text("?v@@3V?$A@_N_N_NP6AXPEAH0@Z@@A"),
-        "class A<bool, bool, bool, void (__cdecl *)(int *, bool)> v"
+        "class A<bool, bool, bool, void (__cdecl *)(int *, int *)> v"
     );
-    // Real fbgemm export: `2` counts the tuple argument, so it names the
-    // second function parameter (`signed char *`), not `int *`.
+    // Real fbgemm export: `2` is the third parameter.
     let code_cache = "?codeCache_@?$GenConvKernelBase@$00$00@fbgemm@@2V?$CodeCache@V?$tuple@_N_N_N_N_N_N_N_NHHHH@std@@P6AXPEBEPEACPEAHHHHH2@Z$0A@@2@A";
     let rendered = text(code_cache);
     assert!(
-        rendered.contains("int, int, int, int, signed char *)"),
+        rendered.contains("int, int, int, int, int *)"),
         "{rendered}"
     );
 }

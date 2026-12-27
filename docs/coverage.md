@@ -93,7 +93,8 @@ v2/ARM/EDG/HP aCC ASTs. Each dialect is reported as its own scheme —
 `CppItanium`, `CppMsvc`, `CppGnuV2`, `CppArm`, `CppEdg` or `CppHp` — from
 `cpp::Ast::dialect()`. Its Itanium text gate is **29,929/29,933 exact, zero wrong, zero printer
 refusals**; the four excluded corpus entries are bare type manglings, not
-encodings. The MSVC real-binary gate is **59,248/59,248 token-equivalent**.
+encodings. The MSVC real-binary gate is **59,237/59,248 token-equivalent**
+to `msvc-demangler`; the other 11 are that crate's errors (`refs/cpp.md`).
 The MSVC lit gate is 975/1,219 exact against `msvc-demangler`, with 122
 documented spelling differences, zero parse/print errors and 122 symbols the
 pinned oracle rejects. Covered forms include pointer-to-member template

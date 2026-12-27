@@ -158,14 +158,58 @@ const REJECTED: &[&str] = &[
     // A thread-safe static guard number must be present and fit 64 bits.
     "?$TSS@?1??f@@YAXXZ@4HA",
     "?$TSS99999999999999999999@?1??f@@YAXXZ@4HA",
-    // A string literal with no CRC, and a wide one whose length disagrees.
+    // A string literal with no CRC, a wide one with half a character, and one longer
+    // than its length.
     "??_C@_1A@ABC@@",
-    "??_C@_13ABC@?$AAa@",
+    "??_C@_13ABC@?$AAa?$AA@",
+    "??_C@_13ABC@?$AAa?$AAb?$AAc@",
 ];
 
 #[test]
 fn rare_productions_print() {
     for &(symbol, expected) in CASES {
+        let ast = cpp::parse(symbol.as_bytes(), demangler::Budget::default())
+            .unwrap_or_else(|error| panic!("{symbol}: {error}"));
+        assert_eq!(ast.to_string(), expected, "{symbol}");
+    }
+}
+
+/// Names from the libraries of conda-forge that were read wrongly before.
+#[test]
+fn field_names_print() {
+    for (symbol, expected) in [
+        // `$TSS0` is name 0 for the back references after it.
+        (
+            "?$TSS0@?1??getIdentity@btMatrix3x3@@SAAEBV2@XZ@4HA",
+            "TSS0 `public: static class btMatrix3x3 const & __cdecl \
+             btMatrix3x3::getIdentity(void)'::`2'",
+        ),
+        // The initializer of a static member is not an operator.
+        (
+            "??_table_$initializer$@Address@v1@channelz@grpc@@0P6AXXZEA@@3P6AXXZEA",
+            "private: static void (__cdecl *grpc::channelz::v1::Address::\
+             _table_$initializer$)(void)",
+        ),
+        // Wide literals without a terminator, empty and cut.
+        ("??_C@_13LBAGMAIH@?$AA?6@", "`string'"),
+        ("??_C@_11LOCGONAA@@", "`string'"),
+        ("??_C@_1CK@MHIILAEE@?$AAM?$AAi?$AAc@", "`string'"),
+        // Tables name the base that they are for.
+        (
+            "??_8InvertibleRSAFunction@CryptoPP@@7BPKCS8PrivateKey@1@@",
+            "const CryptoPP::InvertibleRSAFunction::`vbtable'{for `CryptoPP::PKCS8PrivateKey'}",
+        ),
+        (
+            "??_R4A@@6BB@@@",
+            "const A::`RTTI Complete Object Locator'{for `B'}",
+        ),
+        // The method has the same parameters as the pointer to it.
+        (
+            "?v@@3V?$M@VT@@P8C@@EAAXAEAVA@@PEAVB@@@Z$1?m@2@QEAAX01@Z@@A",
+            "class M<class T, void (__cdecl C::*)(class A &, class B *), \
+             &public: void __cdecl C::m(class A &, class B *)> v",
+        ),
+    ] {
         let ast = cpp::parse(symbol.as_bytes(), demangler::Budget::default())
             .unwrap_or_else(|error| panic!("{symbol}: {error}"));
         assert_eq!(ast.to_string(), expected, "{symbol}");
@@ -195,9 +239,10 @@ fn thread_safe_static_guards_parse() {
 }
 
 #[test]
-fn an_equal_parameter_type_takes_one_back_reference_slot() {
-    // The second `int *` equals the first, so slot 1 is `char *`.
-    let symbol = "?f@@YAXPAHPAHPAD1@Z";
+fn an_equal_parameter_type_takes_its_own_back_reference_slot() {
+    // A compiler that found the two `int *` equal would have written `0`, so the second
+    // has a slot and `char *` is slot 2.
+    let symbol = "?f@@YAXPAHPAHPAD2@Z";
     let ast = cpp::parse(symbol.as_bytes(), demangler::Budget::default())
         .unwrap_or_else(|error| panic!("{symbol}: {error}"));
     assert_eq!(
@@ -247,8 +292,8 @@ fn types_that_differ_below_the_surface_take_their_own_slots() {
 #[test]
 fn comparing_equal_shared_types_is_charged_to_work() {
     // Both templates spell the same graph, whose last parameter expands to
-    // 8^8 references, so comparing them has to stop at the work budget.
-    let pointers: String = (0..8)
+    // 8^7 references, so comparing them has to stop at the work budget.
+    let pointers: String = (0..7)
         .flat_map(|slot| {
             [
                 "P6AX".to_owned(),
@@ -257,7 +302,7 @@ fn comparing_equal_shared_types_is_charged_to_work() {
             ]
         })
         .collect();
-    let template = format!("V?$T@PAUA@@{pointers}@@");
+    let template = format!("V?$T@P6AXPAUA@@{pointers}@Z@@");
     let symbol = format!("?f@@YAX{template}{template}@Z");
     let error = cpp::parse(symbol.as_bytes(), demangler::Budget::default()).unwrap_err();
     assert_eq!(error.budget_kind(), Some(demangler::BudgetKind::Work));

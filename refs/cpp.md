@@ -88,8 +88,11 @@ visible. That is the set a runtime consumer sees. The files contain only
 mangled inputs, not expected text. `tests/cpp_msvc_corpus.rs` asserts that all
 59,248 exported names parse into the shared AST and that the printer is
 token-equivalent to `msvc-demangler` after normalizing whitespace and the
-lit-test `default ctor closure` spelling. The token-equivalent counts are
-831/831 (`c10`), 941/941 (`fbgemm`) and 57,476/57,476 (`torch_cpu`).
+lit-test `default ctor closure` spelling, except in 11 names (9 of `fbgemm`, 2 of
+`torch_cpu`). There `msvc-demangler` counts the arguments of a template among the
+types that a digit can refer to. `llvm-undname` 19 counts only the parameters of
+functions, as we do. In grpc's `AdaptMethod<…, R (C::*)(A, B), &C::m>` the two method
+types agree only when read that way.
 
 Regenerate:
 

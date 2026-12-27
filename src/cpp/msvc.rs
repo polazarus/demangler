@@ -517,26 +517,20 @@ impl<'a, 's> Parser<'a, 's> {
         self.backref_type()
     }
 
-    /// Remember `node` in one of the two ten-slot back-reference tables, unless
-    /// an equal node is there already.
+    /// Remember `name` in the back-reference table, unless an equal one is there.
     ///
-    /// Names and types are numbered separately, so `types` selects the table.
     /// The ten slots are the format's digit back-references (`0`-`9`). The cap
     /// is tested before the dedup scan, whose comparisons are charged to the
-    /// work budget. The depth check bounds their recursion: every node in a
+    /// work budget. The depth check bounds their recursion: every node in the
     /// table passed it.
-    fn memorize(&mut self, types: bool, node: NodeId) -> Result<(), ParseError> {
-        let table = if types { &self.types } else { &self.names };
-        if table.len >= MAX_BACKREFS {
+    fn memorize_name(&mut self, name: NodeId) -> Result<(), ParseError> {
+        if self.names.len >= MAX_BACKREFS {
             return Ok(());
         }
-        let limit = super::printer_depth_limit(Dialect::Msvc);
-        if self.graph.node(node).print_depth() > limit {
-            return Err(self.error(ParseErrorKind::Budget(BudgetKind::ParseDepth)));
-        }
+        self.check_print_depth(name)?;
         let mut fuel = self.work_limit.saturating_sub(self.work);
-        for existing in table.nodes.into_iter().flatten() {
-            match same_node(self.graph.node(existing), self.graph.node(node), &mut fuel) {
+        for existing in self.names.nodes.into_iter().flatten() {
+            match same_node(self.graph.node(existing), self.graph.node(name), &mut fuel) {
                 Some(false) => {}
                 Some(true) => {
                     self.work = self.work_limit.saturating_sub(fuel);
@@ -546,24 +540,30 @@ impl<'a, 's> Parser<'a, 's> {
             }
         }
         self.work = self.work_limit.saturating_sub(fuel);
-        if types {
-            self.types.push(node);
-        } else {
-            self.names.push(node);
-        }
+        self.names.push(name);
         Ok(())
-    }
-
-    fn memorize_name(&mut self, node: NodeId) -> Result<(), ParseError> {
-        self.memorize(false, node)
     }
 
     /// Remember a parameter type for the first ten back-reference slots.
     ///
-    /// Microsoft numbers parameter back-references from the same table as
-    /// type back-references, and deduplicates equal types.
-    fn memorize_type(&mut self, node: NodeId) -> Result<(), ParseError> {
-        self.memorize(true, node)
+    /// Types are numbered separately from names, and an equal type takes a
+    /// number of its own: a compiler that found the two the same would have
+    /// written a back-reference, so they differ in what the name does not say,
+    /// such as a `const` of the parameter itself.
+    fn memorize_type(&mut self, ty: NodeId) -> Result<(), ParseError> {
+        if self.types.len < MAX_BACKREFS {
+            self.check_print_depth(ty)?;
+            self.types.push(ty);
+        }
+        Ok(())
+    }
+
+    fn check_print_depth(&self, node: NodeId) -> Result<(), ParseError> {
+        let limit = super::printer_depth_limit(Dialect::Msvc);
+        if self.graph.node(node).print_depth() > limit {
+            return Err(self.error(ParseErrorKind::Budget(BudgetKind::ParseDepth)));
+        }
+        Ok(())
     }
 
     // -- numbers and strings ----------------------------------------------
@@ -693,9 +693,23 @@ impl<'a, 's> Parser<'a, 's> {
             return self.parse_template_instantiation(backref);
         }
         if self.starts_with(b"?") {
+            if self.starts_initializer_name() {
+                self.expect(b'?')?;
+                return self.parse_simple_name(backref);
+            }
             return self.parse_special_name();
         }
         self.parse_simple_name(backref)
+    }
+
+    /// True for `?<name>$initializer$@`, the pointer to the initializer of a static
+    /// member. `?` does not start an operator there.
+    fn starts_initializer_name(&self) -> bool {
+        self.input
+            .remaining()
+            .split(|&byte| byte == b'@')
+            .next()
+            .is_some_and(|name| name.ends_with(b"$initializer$"))
     }
 
     fn parse_unqualified_type_name(&mut self, backref: NameBackref) -> Result<NodeId, ParseError> {
@@ -962,7 +976,6 @@ impl<'a, 's> Parser<'a, 's> {
             if auto_nttp {
                 let _ignored = self.parse_type(TypeMode::Drop)?;
             }
-            let arg_start = self.input.pos();
             let arg = if self.consume(b"$$Y") {
                 self.parse_fully_qualified_type_name()?
             } else if self.consume(b"$$B") {
@@ -987,12 +1000,8 @@ impl<'a, 's> Parser<'a, 's> {
             } else {
                 self.parse_type(TypeMode::Drop)?
             };
-            // Template arguments are type back-reference candidates in the
-            // enclosing template context. A later digit can therefore refer
-            // to an earlier argument, even one nested in a function type.
-            if is_template_type_arg(self.graph.node(arg)) && self.input.pos() - arg_start > 1 {
-                self.memorize_type(arg)?;
-            }
+            // An argument gets no back-reference number: only the parameters of a
+            // function do, those of a function type among the arguments included.
             self.graph.append(&mut args, arg);
         }
         self.make(Kind::TemplateArgs, None, start, args)
@@ -1189,6 +1198,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_thread_safe_guard(&mut self, start: usize) -> Result<NodeId, ParseError> {
+        let name_start = self.input.pos() - 4;
         let mut index = 0_u64;
         let mut any = false;
         while let Some(byte @ b'0'..=b'9') = self.peek() {
@@ -1203,7 +1213,12 @@ impl<'a, 's> Parser<'a, 's> {
         if !any {
             return Err(self.error(ParseErrorKind::Invalid));
         }
+        // `$TSS<n>` is a name like another, so it takes a back-reference number.
+        let text = self.consumed(name_start, self.input.pos());
         self.expect(b'@')?;
+        let leaf = self.make(Kind::Identifier, Some(Text::Bytes(text)), name_start, [])?;
+        let own = self.make(Kind::UnqualifiedName, None, name_start, [leaf])?;
+        self.memorize_name(own)?;
         let nearest = self.parse_scope_piece()?;
         let mut scope = self.parse_scope_chain()?;
         self.graph.append(&mut scope, nearest);
@@ -1357,9 +1372,6 @@ impl<'a, 's> Parser<'a, 's> {
         }
         self.bump(crc_len + 1)?;
         self.tick_n(crc_len + 1);
-        if self.peek().is_none() {
-            return Err(self.error(ParseErrorKind::UnexpectedEnd));
-        }
         let mut decoded = core::mem::take(&mut self.graph.scratch().literal);
         decoded.clear();
         let mut units_read = 0_u64;
@@ -1385,9 +1397,8 @@ impl<'a, 's> Parser<'a, 's> {
                 decoded.push(byte);
             }
         }
-        if wide && byte_length <= 64 && units_read != byte_length {
-            return Err(self.error(ParseErrorKind::Invalid));
-        }
+        // A long literal is cut, at a length that depends on the compiler, so there
+        // may be fewer characters than the length says.
         while decoded.last() == Some(&0) {
             let _ = decoded.pop();
         }
@@ -2559,28 +2570,6 @@ fn pointer_like_kind(node: NodeRef<'_>) -> Option<Kind> {
         Kind::QualifiedType => node.child(0).and_then(|child| pointer_like_kind(child)),
         _ => None,
     }
-}
-
-/// True for a template argument that denotes a type and can therefore be
-/// addressed by a type back-reference.
-fn is_template_type_arg(node: NodeRef<'_>) -> bool {
-    matches!(
-        node.kind(),
-        Kind::BuiltinType
-            | Kind::TaggedType
-            | Kind::PointerType
-            | Kind::ReferenceType
-            | Kind::RvalueReferenceType
-            | Kind::ArrayType
-            | Kind::FunctionType
-            | Kind::MemberPointerType
-            | Kind::QualifiedType
-            | Kind::Name
-            | Kind::UnqualifiedName
-            | Kind::NestedName
-            | Kind::Identifier
-            | Kind::UnnamedType
-    )
 }
 
 fn unnamed_type_text(text: &[u8]) -> Option<&[u8]> {
