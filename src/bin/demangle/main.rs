@@ -30,23 +30,30 @@ fn run(
     demangler: &Demangler,
 ) -> io::Result<()> {
     if args.is_empty() || (args.len() == 1 && args[0] == "-") {
-        for line in input.lines().map_while(Result::ok) {
-            write_symbol(demangler, out, &line)?;
+        let mut line = Vec::new();
+        while input.read_until(b'\n', &mut line)? > 0 {
+            let symbol = line.strip_suffix(b"\n").unwrap_or(&line);
+            write_symbol(demangler, out, symbol.strip_suffix(b"\r").unwrap_or(symbol))?;
+            line.clear();
         }
     } else {
         for arg in args {
-            write_symbol(demangler, out, arg)?;
+            write_symbol(demangler, out, arg.as_bytes())?;
         }
     }
     Ok(())
 }
 
-/// Demangle one symbol, falling back to the original text on failure.
-fn write_symbol(demangler: &Demangler, out: &mut impl Write, symbol: &str) -> io::Result<()> {
-    match demangler.demangle(symbol) {
-        Ok(demangled_symbol) => writeln!(out, "{demangled_symbol}"),
-        Err(_) => writeln!(out, "{symbol}"),
+/// Demangle one symbol, falling back to its own bytes on failure.
+///
+/// Symbol names need not be UTF-8: the library escapes the bytes that are not.
+fn write_symbol(demangler: &Demangler, out: &mut impl Write, symbol: &[u8]) -> io::Result<()> {
+    if let Ok(demangled) = demangler.demangle_bytes(symbol) {
+        write!(out, "{demangled}")?;
+    } else {
+        out.write_all(symbol)?;
     }
+    out.write_all(b"\n")
 }
 
 #[cfg(test)]

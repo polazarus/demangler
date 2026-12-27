@@ -42,3 +42,11 @@ fn stdin_demangles_itanium_names() {
     assert_eq!(invoke(&[], "_ZN3Foo3barEv\n"), "Foo::bar()\n");
     assert_eq!(invoke(&["-"], "_ZN3Foo3barEv\n"), "Foo::bar()\n");
 }
+
+#[test]
+fn a_name_that_is_not_utf8_does_not_end_the_input() {
+    let mut out = Vec::new();
+    let mut input = Cursor::new(b"main\r\n\xff\xfe\nplain");
+    run(&[], &mut input, &mut out, &Demangler::new()).unwrap();
+    assert_eq!(out, b"main\n\\xff\\xfe\nplain\n");
+}

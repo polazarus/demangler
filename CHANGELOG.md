@@ -70,6 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `demangle` (the command) no longer stops, without an error, at the first line of its
+  input that is not UTF-8.
 - An Itanium call expression without a callee (`clE`) is rejected; it parsed and then
   failed to print.
 - MSVC back references after a template's arguments or a repeated parameter type named
