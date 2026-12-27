@@ -9,7 +9,7 @@ documentation = "https://docs.rs/demangler"
 readme = "README.md"
 keywords = ["demangle", "mangling", "symbols", "c-plus-plus", "swift"]
 categories = ["development-tools::debugging", "command-line-utilities", "no-std"]
-rust-version = "1.88"
+rust-version = "1.100"
 # Reference material, agent instructions and VCS metadata are kept locally but
 # never published.
 exclude = ["refs", ".agents", ".claude", ".plans", "AGENTS.md", ".github", ".gitignore", ".gitattributes", "codecov.yml", "perf-compare"]

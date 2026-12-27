@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** Rust 1.100 is needed to build, instead of 1.88.
 - **Breaking:** a `Demangler` reuses the memory of dropped C++, Rust, Swift,
   Kotlin/Native and D results, so a warm one demangles their symbols without
   allocating, except to check that some Itanium templates print, for function names inside legacy Swift

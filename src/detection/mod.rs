@@ -45,10 +45,7 @@ pub enum Parsed<'a> {
     Jni(crate::jni::Ast<'a>),
     /// Keeps the lifetime valid in builds with neither C++ nor Swift.
     #[doc(hidden)]
-    #[allow(
-        dead_code,
-        reason = "never constructed; only newer rustc reports it, so `expect` fails on the MSRV"
-    )]
+    #[expect(dead_code, reason = "never constructed")]
     __Phantom(core::marker::PhantomData<&'a ()>),
 }
 
