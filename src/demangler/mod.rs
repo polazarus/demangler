@@ -229,7 +229,7 @@ impl Demangler {
     /// # Errors
     ///
     /// As [`Self::demangle_with_scheme_bytes`].
-    #[deprecated(note = "renamed to `demangle_with_scheme_bytes`")]
+    #[deprecated(since = "0.6.0", note = "renamed to `demangle_with_scheme_bytes`")]
     pub fn demangle_bytes_with_scheme<'a>(
         &self,
         scheme: Scheme,
@@ -243,7 +243,7 @@ impl Demangler {
     /// # Errors
     ///
     /// As [`Self::demangle_with_language_bytes`].
-    #[deprecated(note = "renamed to `demangle_with_language_bytes`")]
+    #[deprecated(since = "0.6.0", note = "renamed to `demangle_with_language_bytes`")]
     pub fn demangle_bytes_with_language<'a>(
         &self,
         language: Language,
