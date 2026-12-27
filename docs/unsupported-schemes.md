@@ -33,6 +33,9 @@ The tables that Microsoft's compiler makes for exceptions (`$unwind$?f@@YAXXZ`,
 `$pdata$`, `$chain$0$`, `$cppxdata$`, `$ip2state$`, `$stateUnwindMap$`, `_TI3?AU...`,
 `_CTA3?AU...`) are not claimed. Each has a whole MSVC name after its prefix.
 
+A C++ name with `$tlv$init` (the initial data of a thread-local variable on macOS) is an
+error of the Itanium parser, as it is for `llvm-cxxfilt`.
+
 ### Implemented schemes with known gaps
 
 D, Java JNI, Ada/GNAT, Fortran, Delphi/Object Pascal and OCaml are implemented
