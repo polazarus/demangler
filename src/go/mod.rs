@@ -218,6 +218,20 @@ pub(crate) fn parse_bytes_with_budget(
     parser::parse_bytes(symbol, ParseLimits::from_effective(budget))
 }
 
+/// Constants and static initializers that LLVM names, as macOS spells them:
+/// `l_.str.4`, `l___const.main.table`, `__GLOBAL__sub_I_main.cc`.
+fn is_llvm_private(name: &[u8]) -> bool {
+    let name = name.strip_prefix(b"l").unwrap_or(name);
+    let Some(name) = name.strip_prefix(b"_") else {
+        return false;
+    };
+    name.starts_with(b".")
+        || name.starts_with(b"__const.")
+        || name.starts_with(b"switch.table.")
+        || name.starts_with(b"GLOBAL__")
+        || name.starts_with(b"_GLOBAL__")
+}
+
 /// True when `name` has the shape of a Go linker symbol name, as raw bytes.
 ///
 /// Detection is a byte test: only ASCII whitespace and control bytes are
@@ -256,6 +270,7 @@ pub fn is_go(name: &[u8]) -> bool {
         || contains(name, b"$_$")
         // gfortran's submodules have a dot.
         || (name.starts_with(b"__") && contains(name, b"_MOD_"))
+        || is_llvm_private(name)
     {
         return false;
     }

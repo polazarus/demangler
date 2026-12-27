@@ -49,6 +49,9 @@ fn rejects_non_go_names() {
         "foo.bar(baz)",
         "_ZN3fooE.llvm.9D1C9369",
         "foo.llvm.9D1C9369",
+        "l_.str.45",
+        "l___const.main.table",
+        "__GLOBAL__sub_I_azurefs.cc",
     ] {
         assert!(!is_go(name.as_bytes()), "{name}");
     }

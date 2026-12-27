@@ -320,6 +320,11 @@ fn swift_scheme_bytes<'a>(
     pools: &Pools,
 ) -> Option<(Scheme, Option<Parsed<'a>>)> {
     let prefix = crate::swift::prefix_len_bytes(name)?;
+    // Swift never writes `?`. The exception tables of Microsoft's compiler can start
+    // like its names: `$stateUnwindMap$?f@@YAXXZ`, `_TI3?AUerror@@`.
+    if name.contains(&b'?') {
+        return None;
+    }
     if prefix == 2 && name.starts_with(b"_T") {
         if let Some(ast) = probe(
             budget.effective(Scheme::SwiftLegacy),

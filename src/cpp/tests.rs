@@ -127,6 +127,10 @@ fn recognises_prefixes() {
     assert_eq!(prefix_len_bytes(b"main"), None);
     assert!(is_itanium(b"_ZN3Foo3barEv"));
     assert!(!is_itanium(b"$s4main3foo"));
+    assert!(is_itanium(b"_ZSt4cout"));
+    assert!(is_itanium(b"__ZSsC1Ev"));
+    assert!(!is_itanium(b"_ZSTD_compress2"));
+    assert!(!is_itanium(b"__ZS0_1fv"));
 }
 
 #[test]

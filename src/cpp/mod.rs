@@ -364,10 +364,18 @@ pub(crate) fn prefix_len_bytes(symbol: &[u8]) -> Option<usize> {
 }
 
 /// True when `symbol` starts with an Itanium mangling prefix (`_Z`, `__Z`,
-/// `___Z` or `____Z`).
+/// `___Z` or `____Z`) that a mangled name can follow.
+///
+/// `_ZSTD_compress` is a C name of zstd, as macOS spells it: `S` and a sequence number
+/// would refer to an earlier part of the name, and there is none.
 #[must_use]
 pub fn is_itanium(symbol: &[u8]) -> bool {
-    prefix_len_bytes(symbol).is_some()
+    prefix_len_bytes(symbol).is_some_and(|prefix| {
+        !matches!(
+            symbol.get(prefix..),
+            Some([b'S', b'0'..=b'9' | b'A'..=b'Z' | b'_', ..])
+        )
+    })
 }
 
 /// True when `symbol` starts with a Microsoft C++ mangling prefix: `?`, or

@@ -175,3 +175,17 @@ fn rust_tree_renders_lazily_and_stably() {
         assert_eq!(format!("{demangled_symbol}"), first, "{symbol}");
     }
 }
+
+#[test]
+fn names_of_other_tools_are_not_claimed() {
+    // From libraries of conda-forge for Windows and macOS.
+    for symbol in [
+        "$stateUnwindMap$?f@@YAXXZ",
+        "_TI3?AUinternal_error@framework@unit_test@boost@@",
+        "l_.str.45",
+        "__GLOBAL__sub_I_azurefs.cc",
+        "_ZSTD_compress2",
+    ] {
+        assert_eq!(Scheme::detect(symbol), Scheme::Unknown, "{symbol}");
+    }
+}
