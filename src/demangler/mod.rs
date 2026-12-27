@@ -5,11 +5,6 @@ use crate::result::Demangled;
 use crate::scheme::{Language, Scheme};
 use crate::selection::Selection;
 
-/// Demangles symbol names using the appropriate demangling scheme.
-///
-/// Detects the scheme from the symbol name and dispatches to the appropriate
-/// in-tree backend. No external demangler is invoked at runtime.
-///
 /// Report a backend failure for `scheme` as the crate's error.
 #[cfg(any(
     feature = "rust",
@@ -34,11 +29,24 @@ fn parse_error(scheme: Scheme, failure: impl Into<crate::ParseError>) -> Error {
     }
 }
 
-/// A demangler carries one [`Budget`].
+/// Demangles symbol names of every scheme compiled in.
 ///
-/// The budget resolves the parser limits for every candidate. The default
-/// budget keeps every backend's compiled-in limits; every backend enforces the
-/// resolved overrides. See [`Budget`](crate::Budget) for the per-scheme defaults and
+/// It detects the scheme from the name, or takes one from the caller, and
+/// parses the name with the backend for it. [`Self::demangle`] is the usual entry
+/// point:
+///
+/// ```
+/// use demangler::Demangler;
+///
+/// let demangler = Demangler::new();
+/// assert_eq!(demangler.demangle("main").unwrap().to_string(), "main");
+/// # #[cfg(feature = "cpp-itanium")]
+/// assert_eq!(demangler.demangle("_Z3foov").unwrap().to_string(), "foo()");
+/// ```
+///
+/// A demangler carries one [`Budget`], which resolves the parser limits for every
+/// candidate. The default budget keeps every backend's compiled-in limits; every
+/// backend enforces the resolved overrides. See [`Budget`](crate::Budget) for the per-scheme defaults and
 /// hard caps.
 ///
 /// It keeps the memory of a few dropped results for the next symbols, so use
@@ -301,7 +309,6 @@ impl Demangler {
         self.demangle_detection(detection, true)
     }
 
-    /// Dispatch an already selected scheme to its backend.
     /// Dispatch a detection result, reusing a tree that detection parsed.
     fn demangle_detection<'a>(
         &self,
@@ -379,30 +386,31 @@ impl Demangler {
                 // so a configured budget re-parses the retained bytes instead
                 // of reusing a tree that may exceed it.
                 let parsed = if self.budget == Budget::default() {
-                    Some(parsed)
+                    Ok(parsed)
                 } else {
-                    match crate::cpp::parse_pooled(
+                    crate::cpp::parse_pooled(
                         parse_symbol,
                         self.effective_budget(scheme),
                         self.pools.cpp.get().as_ref(),
-                    ) {
-                        Ok(reparsed)
-                            if crate::scheme::scheme_for_cpp_dialect(reparsed.dialect())
-                                == scheme =>
-                        {
-                            Some(reparsed)
+                    )
+                    .and_then(|parsed| {
+                        if crate::scheme::scheme_for_cpp_dialect(parsed.dialect()) == scheme {
+                            Ok(parsed)
+                        } else {
+                            Err(crate::ParseError::new(crate::ParseErrorKind::NotThisScheme))
                         }
-                        _ => None,
-                    }
+                    })
                 };
                 // The retained tree must fit the resolved expansion gates and
                 // the printer stack bound derived from the hard depth ceiling,
                 // and it must render.
-                if let Some(parsed) =
-                    parsed.filter(|parsed| parsed.printable(self.effective_budget(scheme)).is_ok())
-                {
-                    return Ok(Demangled::cpp(scheme, parsed));
-                }
+                let error = match parsed.and_then(|parsed| {
+                    parsed.printable(self.effective_budget(scheme))?;
+                    Ok(parsed)
+                }) {
+                    Ok(parsed) => return Ok(Demangled::cpp(scheme, parsed)),
+                    Err(error) => error,
+                };
                 #[cfg(feature = "rust")]
                 if allow_rust_fallback
                     && let Ok(parsed) =
@@ -411,7 +419,7 @@ impl Demangler {
                     let scheme = crate::scheme::scheme_for_rust_encoding(parsed.encoding());
                     return Ok(Demangled::rust(scheme, parsed));
                 }
-                Err(Error::parse(scheme, crate::ParseErrorKind::Invalid))
+                Err(parse_error(scheme, error))
             }
             #[cfg(feature = "swift")]
             crate::detection::Parsed::Swift(parsed) => {

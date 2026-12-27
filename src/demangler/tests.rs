@@ -1177,3 +1177,30 @@ fn demangler_construction_stays_const() {
     assert_eq!(demangler.budget(), BUDGET);
     assert_eq!(Demangler::new().budget(), Budget::default());
 }
+
+#[cfg(feature = "cpp-gnu-v2")]
+#[test]
+fn detected_legacy_cpp_reports_the_budget_dimension() {
+    use crate::BudgetKind;
+
+    for (budget, kind) in [
+        (Budget::new().with_input_bytes(3), BudgetKind::Input),
+        (Budget::new().with_work(1), BudgetKind::Work),
+        (Budget::new().with_nodes(1), BudgetKind::Nodes),
+        (Budget::new().with_parse_depth(0), BudgetKind::ParseDepth),
+        (
+            Budget::new().with_expansion_visits(1),
+            BudgetKind::ExpansionVisits,
+        ),
+        (
+            Budget::new().with_expansion_bytes(1),
+            BudgetKind::ExpansionBytes,
+        ),
+    ] {
+        let error = Demangler::with_budget(budget)
+            .demangle("baz__Q23foo3Bari")
+            .unwrap_err();
+        assert_eq!(error.scheme(), Some(Scheme::CppGnuV2));
+        assert_eq!(error.budget_kind(), Some(kind));
+    }
+}
