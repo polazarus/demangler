@@ -79,7 +79,7 @@ lands.
 - Add `Language::as_str`, `Scheme::language`, `Demangled::Text` variant and
   constructor.
 - Add arms for `Scheme::default_budget` and `Scheme::hard_budget` in
-  `src/budget.rs`. The defaults must mirror the backend constants exactly; the
+  `src/budget/mod.rs`. The defaults must mirror the backend constants exactly; the
   hard cap bounds any override. Add a `#[cfg(feature = "<scheme>")]` test that
   pins the mirror.
 - Add a `Scheme::detect` and `Scheme::detect_bytes` check, and a
@@ -267,7 +267,7 @@ Update every surface in the same change:
   enum/API additions.
 - Module docs: supported forms, canonical output, detection, budgets
   (defaults, hard caps, linear vs shared-DAG printing), gaps.
-- `src/budget.rs`: the two per-scheme tables and the staged-migration docs.
+- `src/budget/mod.rs`: the two per-scheme tables and the staged-migration docs.
 
 Do not leave “implemented in this batch” headings or stale “not implemented”
 rows.

@@ -102,7 +102,7 @@ Pre-stable Swift 2/3 names have no version prefix beyond `_T` and use a
 prefix-ordered grammar that `Mangling.rst` does not describe. The reference
 implementation routes every name without a stable prefix through its old
 demangler (`Context::demangleSymbolAsNode` in `lib/Demangling/Context.cpp`),
-which is what `src/swift/legacy.rs` ports. Behaviour was taken read-only from
+which is what `src/swift/legacy/mod.rs` ports. Behaviour was taken read-only from
 the pinned upstream commit:
 
 - `lib/Demangling/OldDemangler.cpp` — the grammar and node construction
@@ -167,7 +167,7 @@ consumed before the payload: `0018_3times_pgaIGJCFbh` is length 18 followed by
 the payload `3times_pgaIGJCFbh` (which decodes to `` `3<U+00A0>times` ``).
 The decoded text keeps the raw identifier's backticks and its non-breaking
 space; the printer does not add or rewrite them. Both raw-identifier symbols in
-the official corpus depend on this rule, and `src/swift/parser.rs` charges the
+the official corpus depend on this rule, and `src/swift/parser/mod.rs` charges the
 separator to the work budget like any other byte.
 
 ## Corpus

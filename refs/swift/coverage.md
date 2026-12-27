@@ -7,7 +7,7 @@ every grammar/toolchain refresh (see the refresh process in `swift.md`).
 Status legend:
 
 - **implemented** — parsed and printed, gated by the corpus tests.
-- **legacy** — only in the pre-stable `_T` grammar (`legacy.rs`).
+- **legacy** — only in the pre-stable `_T` grammar (`legacy/mod.rs`).
 - **deferred** — stable grammar, not implemented yet; schedule deliberately.
 - **main-only** — in the pinned main grammar but not in the pinned release
   toolchain; not implemented until a release ships it.

@@ -65,7 +65,7 @@ Validated against the official corpus vendored in `refs/swift/manglings.txt`:
   tables (`_TW`), value witnesses (`_Tw`), thunks and specializations (`_TT`),
   variables, subscripts and partial apply forwarders. The pre-stable grammar is
   a prefix grammar unrelated to `Mangling.rst`; it is ported in
-  `src/swift/legacy.rs` from the reference old demangler and builds the same
+  `src/swift/legacy/mod.rs` from the reference old demangler and builds the same
   node graph as the postfix parser.
 
 `cargo test --test swift_corpus` runs both gates (all prefixes and the legacy
@@ -101,7 +101,7 @@ pinned oracle rejects. Covered forms include pointer-to-member template
 arguments (`$F`…`$J`) and dynamic-initializer signatures.
 
 Legacy GNU v2 names (`foo__Fiv`, `bar__3foo`, `_$_3foo`, `_3foo$bar`) share the
-same AST and are parsed by `src/cpp/legacy.rs`. Because the `__` separator is
+same AST and are parsed by `src/cpp/legacy/mod.rs`. Because the `__` separator is
 ambiguous, detection validates the whole symbol and what follows the separator:
 `foo__bar` and `a__b__c` stay plain C while `a__b__Fc` demangles as `a__b(char)`.
 With the scheme forced, `a__b__c` is read, too. `cpp::legacy::parse_if_legacy` performs that

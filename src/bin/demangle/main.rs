@@ -50,5 +50,4 @@ fn write_symbol(demangler: &Demangler, out: &mut impl Write, symbol: &str) -> io
 }
 
 #[cfg(test)]
-#[path = "demangle/tests.rs"]
 mod tests;

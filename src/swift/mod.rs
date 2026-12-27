@@ -29,7 +29,7 @@
 //! - `$S` — Swift 4.2
 //! - `_$s`, `_$S` — the same manglings behind a Mach-O symbol underscore
 //! - `_T0` — Swift 4.0 (postfix grammar, old function-type layout)
-//! - `_T` — pre-stable mangling, handled by the legacy parser (`legacy.rs`)
+//! - `_T` — pre-stable mangling, handled by the legacy parser (`legacy/mod.rs`)
 //!
 //! `$e` (Embedded Swift) and `@__swiftmacro_` (file names) are rejected, as
 //! are symbolic references (control bytes), which the ABI requires tools to
@@ -332,7 +332,7 @@ pub(crate) enum Encoding {
     /// The postfix grammar of the stable manglings (`$s`, `$S`, `_$s`, `_$S`)
     /// and of Swift 4.0 (`_T0`).
     Stable,
-    /// The pre-stable `_T` grammar handled by `legacy.rs`.
+    /// The pre-stable `_T` grammar handled by `legacy/mod.rs`.
     Legacy,
 }
 

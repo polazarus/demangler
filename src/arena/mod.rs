@@ -30,7 +30,7 @@ mod plain;
 #[cfg(target_has_atomic = "ptr")]
 mod pool;
 #[cfg(not(target_has_atomic = "ptr"))]
-#[path = "arena/no_pool.rs"]
+#[path = "no_pool.rs"]
 mod pool;
 #[cfg(any(
     feature = "cpp-itanium",

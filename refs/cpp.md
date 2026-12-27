@@ -194,7 +194,7 @@ alternative marker.
 
 **The reference is consulted read-only and is never vendored or copied.** GCC
 removed the legacy demanglers from libiberty after 8.5.0, so this pinned
-revision is the behavioural reference for the grammar. `src/cpp/legacy.rs` is a
+revision is the behavioural reference for the grammar. `src/cpp/legacy/mod.rs` is a
 clean Rust implementation over the shared C++ AST: it was written against the
 encoding rules and validated name by name against a locally built copy of the
 pinned `cplus-dem.c`, which stays in `/tmp` and is not part of this repository.
@@ -294,7 +294,7 @@ GNU v2/ARM/EDG corpora; 17 of the 99 rows are rejections (`mangled ==
 expected`).
 
 The hand-authored corpus applies the following normalisations, documented in
-`src/cpp/legacy.rs`:
+`src/cpp/legacy/mod.rs`:
 
 | Form | Reference spelling | This crate |
 |------|--------------------|------------|
@@ -447,7 +447,7 @@ so the absence is a measured blocker rather than an oversight.
 | Watcom | vendor-specific | none | none |
 | Digital Mars | `?...` | none | none |
 
-ARM, EDG and HP aCC are supported in-tree (`src/cpp/legacy.rs`,
+ARM, EDG and HP aCC are supported in-tree (`src/cpp/legacy/mod.rs`,
 `cpp::Dialect::Arm`, `cpp::Dialect::Edg` and `cpp::Dialect::Hp`) with the
 measured corpora above. Their unimplemented productions are listed in that
 module: the HP local-class `L` type, EDG recursive qualified-name components,

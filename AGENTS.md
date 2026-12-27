@@ -19,7 +19,7 @@ behaviour lives in `docs/`; grammar provenance and corpora in `refs/`.
   `CppItanium`, `CppMsvc`, `CppGnuV2`, `CppArm`, `CppEdg`, `CppHp`; Rust and
   Swift split into `RustLegacy`/`RustV0` and `SwiftStable`/`SwiftLegacy`).
   `ObjC` and `Go` are one scheme each by design. Never add an umbrella scheme.
-- **Detection is precise.** It is prefix-first, ordered in `src/detection.rs`,
+- **Detection is precise.** It is prefix-first, ordered in `src/detection/mod.rs`,
   and a heuristic never steals another scheme's names (Objective-C++ `_Z`
   stays C++; OCaml, Delphi and Kotlin/Native run before Go). Legacy C++
   dialects have no prefix: claim one only when its parser consumes the whole
@@ -48,10 +48,10 @@ behaviour lives in `docs/`; grammar provenance and corpora in `refs/`.
   share the budget with nested re-parses, and charge input-driven repeat
   counts as work. Printing is not a budget and no printer has a cap.
 - **Encodings and decorations are orthogonal.** PE/COFF decorations
-  (`src/coff.rs`, alloc-free) are reported by `Demangled::coff_decoration()`;
+  (`src/coff/mod.rs`, alloc-free) are reported by `Demangled::coff_decoration()`;
   the `encoding` feature only decodes reversible `\xNN` escapes.
 - **Core is alloc-free.** `--no-default-features` builds without `alloc`;
-  `std` is only for the CLI (`src/bin/demangle.rs`) and tests.
+  `std` is only for the CLI (`src/bin/demangle/main.rs`) and tests.
 - **Corpus floors only rise.** Each backend has a corpus test in `tests/`
   against `refs/`; raise a floor when coverage improves, never lower it.
 - **GPL references are read-only.** libiberty's demangler and test suite may
@@ -80,6 +80,8 @@ behaviour lives in `docs/`; grammar provenance and corpora in `refs/`.
   for a lint that fires in some feature sets and not others.
 - All public items have `///` docs (`missing_docs = "deny"`).
 - `unsafe` is rare, needs a `// SAFETY:` comment and human review.
+- A module with a submodule, `tests` included, is `name/mod.rs`, never `name.rs`
+  beside `name/` (`clippy::self_named_module_files`).
 - Unit tests sit in a `#[cfg(test)] mod tests;` (or `*_tests`) file beside the
   code, never inline, so coverage can exclude them by filename; integration
   tests in `tests/`.
@@ -135,21 +137,20 @@ retrieval date and license. Prefer links for small or rarely used material.
 
 ```
 src/
-  lib.rs, demangler.rs   crate root; Demangler and backend dispatch
-  scheme.rs, detection.rs, selection.rs
+  lib.rs, demangler/     crate root; Demangler and backend dispatch
+  scheme/, detection/, selection/
                          Scheme/Language taxonomy, detection, Selection
-  budget.rs, error.rs, result.rs
+  budget/, error/, result.rs
                          Budget policy, Error, Demangled
-  symbol.rs, symbol/     name/scope/kind view (`names.rs` in each backend)
-  arena.rs, arena/, pools.rs
-                         node storage a Demangler reuses, for nested trees
-  flat.rs                the same node API for a root and its parts, stored inline
+  symbol/                name/scope/kind view (`names.rs` in each backend)
+  arena/, pools.rs       node storage a Demangler reuses, for nested trees
+  flat/                  the same node API for a root and its parts, stored inline
   node.rs                the `Node` trait every backend's `NodeRef` implements
   parse/                 shared byte cursor, limits, escapes, combinators
   cpp/ rust/ swift/ go/ objc/ kotlin_native/ d/ jni/ ada/ fortran/ delphi/ ocaml/
                          one backend each (parser, AST, printer)
-  coff.rs, encoding.rs   PE/COFF decorations; optional escape decoding
-  bin/demangle.rs        CLI
+  coff/, encoding/       PE/COFF decorations; optional escape decoding
+  bin/demangle/          CLI
 refs/                    reference material; README.md indexes it
 tests/                   integration and corpus tests
 docs/                    user documentation (usage, coverage, validation, ...)

@@ -93,6 +93,7 @@ explicit_iter_loop = "warn"
 get_first = "warn"
 if_same_then_else = "warn"
 needless_range_loop = "warn"
+self_named_module_files = "warn"
 string_add = "warn"
 string_add_assign = "warn"
 to_string_in_format_args = "warn"
@@ -111,7 +112,7 @@ unused_results = "deny"
 
 [[bin]]
 name = "demangle"
-path = "src/bin/demangle.rs"
+path = "src/bin/demangle/main.rs"
 
 [[bench]]
 name = "latency"

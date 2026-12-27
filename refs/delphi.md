@@ -307,8 +307,8 @@ Delphi (and C++Builder) mangle native code as
    rather than guess" rule.
 2. `Scheme::detect` strips a GNU `@version` suffix before a backend is asked,
    which turns a leading-`@` Delphi name into an empty string. The form needs
-   the raw-input check that COFF and MSVC already use, in `src/scheme.rs` and
-   `src/demangler.rs`.
+   the raw-input check that COFF and MSVC already use, in `src/scheme/mod.rs` and
+   `src/demangler/mod.rs`.
 
 Both belong to a later slice together with a Delphi fixture.
 
