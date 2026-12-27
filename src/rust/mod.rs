@@ -264,9 +264,11 @@ pub(crate) fn is_v0_prefix_bytes(symbol: &[u8]) -> bool {
     matches!(rest, [] | [b'0'..=b'9' | b'C' | b'N' | b'Y' | b'B', ..])
 }
 
-/// True for a legacy rustc byte symbol with a trailing crate hash.
+/// True for a legacy rustc byte symbol with a trailing crate hash, which a clone
+/// suffix such as `.cold` may follow.
 #[must_use]
 pub(crate) fn is_legacy_hash_bytes(symbol: &[u8]) -> bool {
+    let (symbol, _) = crate::parse::split_clone_suffix(symbol);
     let inner = symbol
         .strip_prefix(b"__ZN")
         .or_else(|| symbol.strip_prefix(b"_ZN"))

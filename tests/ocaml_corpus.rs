@@ -42,8 +42,8 @@ const COUNTS: Counts = Counts {
     fixture_exact: 94,
     fixture_unsupported: 0,
     runtime_identity: 1045,
-    link_exact: 11,
-    link_unsupported: 5,
+    link_exact: 12,
+    link_unsupported: 4,
     fragment_exact: 12,
     stdlib_contract: 3619,
     stdlib_unsupported: 0,
@@ -264,7 +264,6 @@ fn ocaml_detection_is_precision_only() {
         "camlProbe.foo",
         "camlProbe.11x",
         "camlProbe.11.2",
-        "caml_ba_compare.cold.1",
         "caml_ba_compare.part.",
         "camlOcaml_probe.f_1.cold",
     ] {
@@ -299,8 +298,8 @@ fn ocaml_detection_is_precision_only() {
         ("camlStdlib__List.map_569", "Stdlib__List.map"),
         ("camlStdlib.11", "Stdlib.11"),
         ("caml_system__code_begin", "system__code_begin"),
-        ("caml_ba_compare.cold", "caml_ba_compare"),
-        ("caml_ephe_clean.part.0", "caml_ephe_clean"),
+        ("caml_ba_compare.cold", "caml_ba_compare (.cold)"),
+        ("caml_ephe_clean.part.0", "caml_ephe_clean (.part.0)"),
     ] {
         assert!(ocaml::is_ocaml(symbol.as_bytes()), "{symbol}");
         assert_eq!(

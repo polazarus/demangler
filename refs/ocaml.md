@@ -48,9 +48,9 @@ segment  := upper ( alnum | "_" | escape )*
 member   := marker | body "_" digits            (stamp removed by the printer)
 body     := ( alnum | "_" | "."-escape | escape )+
 label    := digits                              (compiler static-data label)
-helper   := "caml_" name [ "." marker | "__" marker | fragment ]
+helper   := "caml_" name [ "." marker | "__" marker | clone-suffix ]
 name     := alnum+ ( "_" alnum+ )*
-fragment := ".cold" | ".part." digits           (host C compiler suffix)
+clone-suffix := see docs/languages.md            (host C compiler suffix)
 escape   := "$" lower-hex lower-hex             (every byte outside [A-Za-z0-9_.])
 ```
 
@@ -110,8 +110,8 @@ Measured facts the grammar rests on:
 | `caml_alloc` | `caml_alloc` |
 | `caml_startup.code_begin` | `startup.code_begin` |
 | `caml_system__code_begin` | `system__code_begin` |
-| `caml_ba_compare.cold` | `caml_ba_compare` |
-| `caml_ephe_clean.part.0` | `caml_ephe_clean` |
+| `caml_ba_compare.cold` | `caml_ba_compare (.cold)` |
+| `caml_ephe_clean.part.0` | `caml_ephe_clean (.part.0)` |
 
 Rules:
 
@@ -129,9 +129,8 @@ Rules:
 - a runtime pseudo-unit marker prints as `<unit>.<marker>`, and the assembler's
   doubled-underscore spelling prints as `<unit>__<marker>` so the two stay
   distinguishable;
-- a host-compiler fragment prints as the helper it belongs to: `.cold` and
-  `.part.<N>` are linker suffixes on the C runtime function, not part of its
-  name, so they are peeled the way the COFF backend peels its fragments;
+- what the C compiler adds to a runtime helper (`.cold`, `.part.<N>`) is printed
+  in parentheses after it;
 - one optional leading platform underscore (Darwin, PE) is accepted and dropped;
 - a trailing ThinLTO `.llvm.<hex>` decoration is stripped before parsing.
 
@@ -147,7 +146,7 @@ Rules:
 | `refs/ocaml/fixture/ocaml_pack_inner.ml` | `5e0d882e1876818034e5849e75eacb2786d917bb1526fc32b23f45cfaec265db` |
 | `refs/ocaml/fixture/ocaml_main.ml` | `479742bb08786088de22ca2a9ac305e9ce758a1a43345436f1ba8c07b674d9e9` |
 | `refs/ocaml/extract-symbols.sh` | `984cf4f91c266c8a99965de1778b64097d6b8725642ff93ebe3f2f3186a5bf95` |
-| `refs/ocaml/build-corpus.py` | `18ad92d33bd89a0259d741995689b19443ae92177aa964de52ec7ef3db506beb` |
+| `refs/ocaml/build-corpus.py` | `3431176ce097063ff056110615f06d19311c55fd4425d8ccf740bbea1db97748` |
 
 The fixture covers unit-scope values, a three-argument function, a recursive
 function, a closure, a unit-scope ref, submodules and a nested submodule, a
@@ -188,7 +187,7 @@ they are suffix forms the toolchain does not emit.
 |------|------|-------|
 | `refs/ocaml/corpus/fixture.tsv` | 94 | 94 `exact` |
 | `refs/ocaml/corpus/runtime.tsv` | 1045 | 1045 `identity` |
-| `refs/ocaml/corpus/link.tsv` | 16 | 11 `exact`, 5 `unsupported` |
+| `refs/ocaml/corpus/link.tsv` | 16 | 12 `exact`, 4 `unsupported` |
 | `refs/ocaml/corpus/fragments.tsv` | 12 | 12 `exact` |
 | `refs/ocaml/corpus/stdlib.tsv` | 3619 | 3619 `contract` |
 | **total** | **4786** | 4781 accepted, 5 unsupported |
@@ -197,8 +196,8 @@ they are suffix forms the toolchain does not emit.
 |------|--------|
 | `corpus/fixture.tsv` | `95076a8e6042a92b1e6588185634687edd0a9c9dc1241f282bf8c480de69369b` |
 | `corpus/runtime.tsv` | `3951bea39edd1e3f6365a89cb4ca06a3e2e6408d65dfbf50f13864a59a74e2e4` |
-| `corpus/link.tsv` | `470fec44030e28a6c9a5cd9cf15225f3da7029568e4635729a7d2a81d7c3e02b` |
-| `corpus/fragments.tsv` | `7db258ce058139f824fc70163908f3625e2a348867597a0c8f193ff37e98a7ea` |
+| `corpus/link.tsv` | `560e5ce6c54a019eb71785d0557b235b6e9dc68d414a90f1d49b91d5f746aa49` |
+| `corpus/fragments.tsv` | `fb74268607297e3aa9a6a790da5057390580202c47ec3d21f68e93ec3d16ab41` |
 | `corpus/stdlib.tsv` | `170a8ce4ff9dce2fff16c5e91e6d18a4c9f886794e74a9724ac965be0f65b176` |
 
 Columns: `symbol<TAB>source<TAB>class<TAB>expected<TAB>note`.
@@ -211,8 +210,8 @@ Columns: `symbol<TAB>source<TAB>class<TAB>expected<TAB>note`.
 - `identity`: a runtime helper, printed as it stands — the row checks the
   classification and is never counted as reconstructed text;
 - `fragment`: a host-compiler fragment of a runtime helper, generated from the
-  linked program's local symbols; the expected text is the helper the suffix
-  belongs to;
+  linked program's local symbols; the expected text is the helper and, in
+  parentheses, the suffix;
 - `unsupported`: the backend must reject the symbol.
 
 `tests/ocaml_corpus.rs` asserts that every accepted row parses, prints the
@@ -231,9 +230,9 @@ name. The `caml` prefix alone is not enough:
 - a dotted member without a stamp and without a marker name
   (`camlProbe.foo`) is not a name, and a label must be digits only
   (`camlProbe.11x`, `camlProbe.11.2`);
-- a fragment suffix is peeled only from a runtime helper, and only in the two
-  measured shapes (`caml_ba_compare.cold.1` and `caml_ba_compare.part.` are not
-  names, and neither is `camlOcaml_probe.f_1.cold`);
+- only a runtime helper has a suffix of the C compiler, and a well-formed one
+  (`caml_ba_compare.part.` is not a name, and neither is
+  `camlOcaml_probe.f_1.cold`);
 - a doubled-underscore marker needs one of the three runtime pseudo-units and
   one of the seven section markers (`caml_other__code_begin` is not a name).
 
@@ -247,9 +246,7 @@ The first slice rejects, rather than guesses:
 
 - a host-compiler fragment suffix on a *module* symbol
   (`camlFoo.f_1.cold`): the host compiler never sees OCaml-generated code, so
-  the suffix was not measured there and only the runtime-helper form is peeled;
-- a `.cold.<N>` LLVM index on a runtime helper (`caml_ba_compare.cold.1`), which
-  the linked runtime was not observed to produce;
+  only a runtime helper has one;
 - a doubled-underscore marker whose unit or marker is outside the closed sets
   the runtime emits;
 - bytecode global-table names: they are not linker symbols, and the bytecode

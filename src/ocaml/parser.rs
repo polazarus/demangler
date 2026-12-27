@@ -11,9 +11,8 @@
 //! member  := marker | body "_" digits
 //! body    := ( alnum | "_" | "." escape-start | escape )+
 //! label   := digits
-//! helper  := "caml_" name [ "." marker | "__" marker | fragment ]
+//! helper  := "caml_" name [ "." marker | "__" marker | clone-suffix ]
 //! name    := alnum+ ( "_" alnum+ )*
-//! fragment := ".cold" | ".part." digits
 //! escape  := "$" lower-hex lower-hex
 //! ```
 //!
@@ -33,7 +32,7 @@
 use super::Ast;
 use super::node::{Kind, MarkerJoin, NodeData, ParseLimits, Tree};
 use crate::flat::Node;
-use crate::parse::{Cursor, State};
+use crate::parse::{Cursor, State, split_clone_suffix};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
 /// The section markers the compiler emits around every unit's data.
@@ -60,12 +59,6 @@ const PSEUDO_UNITS: [&[u8]; 3] = [b"startup", b"hot", b"system"];
 
 /// The assembler's doubled-underscore marker separator.
 const DOUBLE_UNDERSCORE: &[u8] = b"__";
-
-/// GCC's `-freorder-blocks-and-partition` cold-half suffix.
-const COLD_FRAGMENT: &[u8] = b".cold";
-
-/// The partial-inlining fragment prefix; a decimal index follows.
-const PART_FRAGMENT: &[u8] = b".part.";
 
 /// A symbol that is one name.
 const fn leaf(kind: Kind, text: &[u8]) -> Tree<'_> {
@@ -96,6 +89,7 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     if symbol.len() > limits.input {
         return Err(ParseError::budget(BudgetKind::Input));
     }
+    let (symbol, suffix) = split_clone_suffix(symbol);
 
     let mut state = State::new(limits.cursor());
     let mut cursor = Cursor::new(symbol, 0, &mut state)?;
@@ -119,7 +113,11 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     if !cursor.remaining().is_empty() {
         return Err(cursor.invalid());
     }
-    Ok(Ast { tree })
+    // The runtime is written in C; no C compiler sees what `ocamlopt` makes.
+    if !suffix.is_empty() && tree.root.kind != Kind::Helper {
+        return Err(cursor.invalid());
+    }
+    Ok(Ast { tree, suffix })
 }
 
 /// Advance the cursor by `len` bytes, translating budget failures.
@@ -220,17 +218,6 @@ fn parse_helper<'a>(cursor: &mut Cursor<'a, '_>, start: usize) -> Result<Tree<'a
             .ok_or_else(|| cursor.invalid())?;
         return Ok(leaf(Kind::Helper, symbol));
     }
-    // GCC's cold-half and partial-inlining fragments are linker suffixes on a C
-    // runtime function, not part of its name: `caml_ba_compare.cold` is the cold
-    // half of `caml_ba_compare`. They are peeled off, so the helper prints as it
-    // stands without them.
-    if let Some(len) = fragment_len(cursor.remaining()) {
-        let symbol = cursor
-            .bytes_between(start, cursor.pos())
-            .ok_or_else(|| cursor.invalid())?;
-        advance(cursor, len)?;
-        return Ok(leaf(Kind::Helper, symbol));
-    }
     if !PSEUDO_UNITS.contains(&name) {
         return Err(cursor.invalid());
     }
@@ -254,24 +241,6 @@ fn parse_helper<'a>(cursor: &mut Cursor<'a, '_>, start: usize) -> Result<Tree<'a
         Kind::Marker,
         marker,
     ))
-}
-
-/// The length of a host-compiler fragment suffix, if `rest` is exactly one.
-///
-/// The suffix set is the one measured on the linked runtime: GCC writes
-/// `<name>.cold` for the outlined cold half of a function and `<name>.part.<N>`
-/// for a partially inlined body. Anything else, including a bare `.cold.<N>`
-/// LLVM index that the runtime was not observed to produce, is rejected instead
-/// of being guessed at.
-fn fragment_len(rest: &[u8]) -> Option<usize> {
-    if rest == COLD_FRAGMENT {
-        return Some(rest.len());
-    }
-    let index = rest.strip_prefix(PART_FRAGMENT)?;
-    if index.is_empty() || !index.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    Some(rest.len())
 }
 
 /// Parse one module-path segment: an uppercase letter, then identifier bytes.

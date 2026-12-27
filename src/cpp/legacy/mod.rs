@@ -145,6 +145,7 @@ use super::{
 };
 use crate::arena::NodeId;
 use crate::budget::EffectiveBudget;
+use crate::parse::split_clone_suffix;
 
 /// Maximum nesting depth for recursive productions.
 ///
@@ -189,11 +190,12 @@ pub fn parse_if_legacy_with<'a>(
     budget: EffectiveBudget,
     pool: Option<&Pool>,
 ) -> Option<Ast<'a>> {
-    if !looks_like_legacy_bytes(symbol) {
+    let (name, _) = split_clone_suffix(symbol);
+    if !looks_like_legacy_bytes(name) {
         return None;
     }
     let ast = parse_pooled(symbol, budget, pool).ok()?;
-    (ast.dialect() != Dialect::GnuV2 || has_gnu_v2_signature(symbol)).then_some(ast)
+    (ast.dialect() != Dialect::GnuV2 || has_gnu_v2_signature(name)).then_some(ast)
 }
 
 /// True when a `__` in `symbol`, if there is one, is followed by what `g++` puts there.
@@ -291,6 +293,7 @@ pub fn parse_pooled<'a>(
     if symbol.len() > limits.input() {
         return Err(ParseError::budget(BudgetKind::Input));
     }
+    let (symbol, suffix) = split_clone_suffix(symbol);
     let candidates = if has_cfront_marker(symbol) {
         [Dialect::Arm, Dialect::Edg, Dialect::Hp, Dialect::GnuV2]
     } else {
@@ -298,7 +301,7 @@ pub fn parse_pooled<'a>(
     };
     let mut first_error = None;
     for dialect in candidates {
-        match Parser::new(symbol, dialect, limits, pool).parse_ast() {
+        match Parser::new(symbol, dialect, limits, pool).parse_ast(suffix) {
             Ok(ast) => return Ok(ast),
             Err(error) => {
                 if is_fatal(error.kind()) {
@@ -509,16 +512,20 @@ impl<'a> Parser<'a> {
 
     // -- entry points ------------------------------------------------------
 
-    fn parse_ast(mut self) -> Result<Ast<'a>, ParseError> {
-        let root = self.parse_root()?;
+    fn parse_ast(mut self, suffix: &str) -> Result<Ast<'a>, ParseError> {
+        let root = self.parse_root(suffix)?;
         Ok(Ast::from_graph(self.dialect, self.graph, root))
     }
 
-    /// Parse the whole input into its root [`Kind::Encoding`] node.
-    fn parse_root(&mut self) -> Result<NodeId, ParseError> {
-        let shape = self.parse_symbol(0)?;
+    /// Parse the whole input into its root [`Kind::Encoding`] node, with the
+    /// clone suffix that followed it, if any.
+    fn parse_root(&mut self, suffix: &str) -> Result<NodeId, ParseError> {
+        let mut shape = self.parse_symbol(0)?;
         if self.pos != self.bytes.len() {
             return Err(self.error(ParseErrorKind::Invalid));
+        }
+        if !suffix.is_empty() {
+            shape = self.make(Kind::DotSuffix, Some(Text::Plain(suffix)), 0, [shape])?;
         }
         self.make(Kind::Encoding, None, 0, [shape])
     }
@@ -1038,7 +1045,7 @@ impl<'a> Parser<'a> {
         nested.nodes = self.nodes;
         nested.expanded_visits = self.expanded_visits;
         nested.expanded_bytes = self.expanded_bytes;
-        let parsed = nested.parse_root();
+        let parsed = nested.parse_root("");
         self.work = nested.work;
         self.nodes = nested.nodes;
         self.expanded_visits = nested.expanded_visits;
@@ -2064,6 +2071,12 @@ impl Printer {
     fn shape_inner(&mut self, node: NodeRef<'_>) -> fmt::Result {
         match node.kind() {
             Kind::Encoding => self.shape(required(node, 0)?),
+            Kind::DotSuffix => {
+                self.shape(required(node, 0)?)?;
+                self.write(" (")?;
+                self.write(Self::text(node)?)?;
+                self.write_char(')')
+            }
             Kind::Function => {
                 self.name(required(node, 0)?)?;
                 self.write_char('(')?;

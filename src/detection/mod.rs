@@ -16,6 +16,7 @@ use crate::budget::Budget;
     feature = "fortran"
 ))]
 use crate::budget::EffectiveBudget;
+use crate::parse::split_clone_suffix;
 use crate::pools::Pools;
 use crate::scheme::{Scheme, is_plain_c_name, strip_decorations_bytes};
 
@@ -254,7 +255,8 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
         return with_parsed(plain(scheme, name, parse_symbol), Parsed::Cpp(ast));
     }
 
-    if is_plain_c_name(parse_symbol) {
+    // A part or a copy of a C function (`main.cold`) is as much C as the function.
+    if is_plain_c_name(split_clone_suffix(parse_symbol).0) {
         return plain(Scheme::C, name, parse_symbol);
     }
 

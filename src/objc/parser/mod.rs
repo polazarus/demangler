@@ -13,7 +13,7 @@
 
 use super::Ast;
 use super::node::{Kind, MetadataKind, MethodKind, NodeData, ParseLimits, Stored, Tree};
-use crate::parse::{Cursor, State, find, rfind};
+use crate::parse::{Cursor, State, find, rfind, split_clone_suffix};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
 /// Apple/Mach-O and GNUstep metadata namespaces, longest first.
@@ -33,18 +33,20 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     check_brackets(&mut cursor)?;
 
     if symbol.starts_with(b"-") || symbol.starts_with(b"+") {
+        // Only a method is code: `cold` in `_OBJC_IVAR_$_Foo.cold` is a variable.
+        let (symbol, suffix) = split_clone_suffix(symbol);
         let tree = parse_method(symbol, &mut cursor)?;
-        return Ok(Ast { tree });
+        return Ok(Ast { tree, suffix });
     }
     if BLOCK_PREFIXES
         .iter()
         .any(|prefix| symbol.starts_with(prefix))
     {
         let tree = parse_block_descriptor(symbol, &mut cursor)?;
-        return Ok(Ast { tree });
+        return Ok(Ast { tree, suffix: "" });
     }
     let tree = parse_metadata(symbol, &mut cursor)?;
-    Ok(Ast { tree })
+    Ok(Ast { tree, suffix: "" })
 }
 
 /// A node with text.

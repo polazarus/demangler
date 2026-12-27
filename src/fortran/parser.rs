@@ -23,7 +23,7 @@
 
 use super::Ast;
 use super::node::{HelperTag, Kind, MAX_INPUT_LEN, NodeData, ParseLimits, Stored, Tree};
-use crate::parse::{Cursor, State, find};
+use crate::parse::{Cursor, State, find, split_clone_suffix};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
 /// The marker gfortran inserts between a module name and its member.
@@ -44,13 +44,14 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     if symbol.len() > limits.input {
         return Err(ParseError::budget(BudgetKind::Input));
     }
+    let (symbol, suffix) = split_clone_suffix(symbol);
 
     let mut state = State::new(limits.cursor());
     let mut cursor = Cursor::new(symbol, 0, &mut state)?;
     let tree = classify(symbol)?;
     // The parser makes one bounded pass over the symbol; charge it as work.
     let _ = cursor.advance(symbol.len())?;
-    Ok(Ast { tree })
+    Ok(Ast { tree, suffix })
 }
 
 /// A node with text.

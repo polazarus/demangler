@@ -154,16 +154,12 @@ fn prints_static_data_labels() {
 }
 
 #[test]
-fn peels_host_compiler_fragments() {
+fn keeps_the_suffix_of_the_c_compiler() {
     for (symbol, expected) in [
-        ("caml_ba_compare.cold", "caml_ba_compare"),
-        (
-            "caml_fatal_uncaught_exception.cold",
-            "caml_fatal_uncaught_exception",
-        ),
-        ("caml_ephe_clean.part.0", "caml_ephe_clean"),
-        ("caml_sys_check_path.part.1", "caml_sys_check_path"),
-        ("_caml_ba_hash.cold", "caml_ba_hash"),
+        ("caml_ba_compare.cold", "caml_ba_compare (.cold)"),
+        ("caml_ba_compare.cold.1", "caml_ba_compare (.cold.1)"),
+        ("caml_ephe_clean.part.0", "caml_ephe_clean (.part.0)"),
+        ("_caml_ba_hash.cold", "caml_ba_hash (.cold)"),
     ] {
         assert_eq!(render(symbol), expected, "{symbol}");
     }
@@ -178,11 +174,10 @@ fn strips_linker_decorations() {
 #[test]
 fn rejects_unsupported_forms() {
     for symbol in [
-        // Fragments are only peeled from a runtime helper.
+        // Only a runtime helper is compiled from C.
         "camlProbe.f_1.cold",
         "camlProbe.entry.part.0",
         // A fragment suffix must be well formed.
-        "caml_ba_compare.cold.1",
         "caml_ba_compare.part.",
         "caml_ba_compare.part.x",
         "caml_ba_compare.coldx",
@@ -294,7 +289,6 @@ fn detection_requires_a_full_parse() {
         "caml__alloc",
         "camlProbe.foo",
         "camlProbe.foo.1",
-        "caml_ba_compare.cold.1",
         "_Z3foov",
         "_RNvNtCs1234_7mycrate3foo",
         "kfun:com.example.Foo#bar",

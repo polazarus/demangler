@@ -77,7 +77,7 @@ The detailed grammar and counts are in [coverage](coverage.md). The main gates:
 | Ada/GNAT | 51 exact, 46 unsupported, 12 oracle gaps; GNAT 14.2 fixture. |
 | Fortran | 57 exact, 41 unsupported; gfortran 14.2 fixture. |
 | Delphi | 113 exact, 30 unsupported; FPC 3.2.2 fixture. |
-| OCaml | 4,781 accepted, 5 unsupported; OCaml 5.3.0 fixture. |
+| OCaml | 4,782 accepted, 4 unsupported; OCaml 5.3.0 fixture. |
 | All | 4,258 names chosen from the packages of Debian and conda-forge (`refs/field.md`); for 2,573 of them another tool gives the same text. |
 | PE/COFF | 58 symbols and 68 target-aware rows. |
 

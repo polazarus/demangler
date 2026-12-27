@@ -358,6 +358,12 @@ impl<W: fmt::Write + ?Sized> Printer<'_, W> {
 
     fn shape(&mut self, shape: NodeRef<'_>) -> Result<(), PrintError> {
         match shape.kind() {
+            Kind::DotSuffix => {
+                self.shape(child(shape, 0)?)?;
+                self.put(" (")?;
+                self.put(shape.text().unwrap_or_default())?;
+                self.put(")")
+            }
             Kind::Function | Kind::MemberFunction => self.function(shape, &FunctionText::default()),
             Kind::Variable => self.variable(shape),
             Kind::Vftable => self.table(shape, TableKind::Vftable),

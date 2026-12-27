@@ -13,7 +13,7 @@
 use super::Ast;
 use super::node::{Kind, Modifiers, NodeData, ParseLimits, Pool, Storage, Tree, Variance};
 use crate::arena::{List, Loan, Mark, NodeId};
-use crate::parse::{Cursor, State, find, rfind};
+use crate::parse::{Cursor, State, find, rfind, split_clone_suffix};
 use crate::{ParseError, ParseErrorKind};
 
 /// The UTF-8 encoding of `§`, which separates a type parameter's index from
@@ -51,8 +51,14 @@ pub fn parse_bytes<'a>(
     let mut state = State::new(limits.cursor());
     let mut cursor = Cursor::new(symbol, 0, &mut state)?;
     charge(&mut cursor, symbol.len())?;
+    // A private name has a dot before its last part, so that only what follows a
+    // parameter list is a suffix. Nothing but a function is code.
+    let (body, suffix) = match split_clone_suffix(body) {
+        (body, suffix) if kind == Kind::Function && body.contains(&b'(') => (body, suffix),
+        _ => (body, ""),
+    };
     // Offset of the body inside the symbol the cursor scans.
-    let body_offset = symbol.len() - body.len();
+    let body_offset = symbol.len() - suffix.len() - body.len();
 
     let mut tree = Tree::begin(symbol, pool);
     let root = match kind {
@@ -74,7 +80,7 @@ pub fn parse_bytes<'a>(
             tree.text(kind, NodeData::None, path)
         }
     };
-    Ok(Ast { tree, root })
+    Ok(Ast { tree, root, suffix })
 }
 
 /// Where one parse builds its nodes.

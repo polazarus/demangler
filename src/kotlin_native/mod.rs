@@ -124,6 +124,7 @@ pub use parser::is_kotlin_native;
 pub struct Ast<'a> {
     tree: Tree<'a>,
     root: NodeId,
+    suffix: &'a str,
 }
 
 impl fmt::Display for Ast<'_> {
@@ -135,11 +136,12 @@ impl fmt::Display for Ast<'_> {
 impl Ast<'_> {
     /// Render the parsed symbol into `out`; the printer has no cap.
     pub(crate) fn print<W: fmt::Write + ?Sized>(&self, out: &mut W) -> fmt::Result {
-        printer::print(self.root(), out)
+        printer::print(self.root(), out)?;
+        crate::parse::write_clone_suffix(out, self.suffix)
     }
 }
 
-impl Ast<'_> {
+impl<'a> Ast<'a> {
     /// The root node.
     #[must_use]
     pub const fn root(&self) -> NodeRef<'_> {
@@ -147,6 +149,15 @@ impl Ast<'_> {
             tree: &self.tree,
             id: self.root,
         }
+    }
+
+    /// What GCC or LLVM added to the name of a copy or part of a function, such as
+    /// `.cold` or `.part.0`. It is printed in parentheses.
+    ///
+    /// Empty for most symbols.
+    #[must_use]
+    pub const fn suffix(&self) -> &'a str {
+        self.suffix
     }
 
     /// The scheme this tree was parsed from: always [`crate::Scheme::KotlinNative`].

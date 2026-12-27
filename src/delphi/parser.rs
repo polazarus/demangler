@@ -23,7 +23,7 @@
 
 use super::Ast;
 use super::node::{Kind, NodeData, ParseLimits, Stored, Tree};
-use crate::parse::{Cursor, State};
+use crate::parse::{Cursor, State, split_clone_suffix};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
 /// Free Pascal's open-array-of-`const` token.
@@ -92,6 +92,7 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     if symbol.len() > limits.input {
         return Err(ParseError::budget(BudgetKind::Input));
     }
+    let (symbol, suffix) = split_clone_suffix(symbol);
 
     let mut state = State::new(limits.cursor());
     let mut cursor = Cursor::new(symbol, 0, &mut state)?;
@@ -99,7 +100,7 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     if !cursor.remaining().is_empty() {
         return Err(cursor.invalid());
     }
-    Ok(Ast { tree })
+    Ok(Ast { tree, suffix })
 }
 
 /// Advance the cursor by `len` bytes, translating budget failures.

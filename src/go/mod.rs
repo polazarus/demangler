@@ -292,6 +292,13 @@ pub fn is_go(name: &[u8]) -> bool {
         return true;
     }
 
+    // GCC and LLVM name a part or a copy of a C function `main.cold` or
+    // `main.isra.0`. A Go function `cold` of a package `main` would look the same.
+    let (base, suffix) = crate::parse::split_clone_suffix(name);
+    if !suffix.is_empty() && !base.contains(&b'.') {
+        return false;
+    }
+
     let (package, local) = parser::split_package(name);
     if package.is_empty() || local.is_empty() {
         return false;

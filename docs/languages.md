@@ -79,7 +79,21 @@ then a ThinLTO `.llvm.<hex>` suffix and a GNU `@`/`@@` version suffix. A
 `Demangled` reports the suffixes stripped from it through
 `Demangled::thin_lto_suffix()` and `Demangled::version_suffix()`. Microsoft C++
 names keep their `@`s, Swift and Kotlin/Native strip only the ThinLTO suffix,
-and Go and plain names keep every byte. Detection then runs in three stages,
+and Go and plain names keep every byte.
+
+GCC and LLVM add a suffix to the name of a copy or part of a function: `.cold`,
+`.warm`, `.localalias` (each may have a number), `.part.<n>`, `.isra.<n>`,
+`.constprop.<n>` and `.lto_priv.<n>`, or several of them. It is always printed and
+does not change what language a name is: `main.cold` is C, like `main`, and not a Go
+function `cold` of a package `main` (`demangle_with_scheme` reads that). Rust, Swift,
+Go and C names print it as their own tools do; every other scheme prints it in
+parentheses, `foo() (.cold)`. Itanium, Microsoft and D names may have other suffixes
+with a dot, too. Only functions have one, so `_OBJC_IVAR_$_Foo.cold` is a variable
+`cold`, and in OCaml only the runtime's helpers, which are written in C. C++ and D
+trees have a `Kind::DotSuffix`, and Ada's a `Kind::Copy`; the `Ast` of Rust, Fortran,
+Delphi, JNI, Objective-C, Kotlin/Native and OCaml has `suffix()`.
+
+Detection then runs in three stages,
 prefix tests first:
 
 1. **Unambiguous prefixes** — Rust v0 `_R`, Rust legacy `_ZN` with the trailing

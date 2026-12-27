@@ -25,7 +25,7 @@ use super::Ast;
 use super::node::{
     HARD_DEPTH, Kind, NodeData, ParseLimits, Primitive, Stored, Token, Tree, decoded, token,
 };
-use crate::parse::{Cursor, State};
+use crate::parse::{Cursor, State, split_clone_suffix};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
 /// The prefix every JNI native-method name starts with.
@@ -41,6 +41,7 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     let mut cursor = Cursor::new(symbol, 0, &mut state)?;
     charge(&mut cursor, body.len())?;
 
+    let (body, suffix) = split_clone_suffix(body);
     let body = split_body(body, PREFIX.len())?;
     let mut tree = Tree::new(Stored::new(Kind::Method, NodeData::None, None));
     tree.push(Stored::new(Kind::Class, NodeData::None, Some(body.class)));
@@ -50,7 +51,7 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
         tree.root.data = NodeData::Signature;
         parse_descriptor(signature, body.signature_at, limits.depth, &mut tree)?;
     }
-    Ok(Ast { tree })
+    Ok(Ast { tree, suffix })
 }
 
 /// Charge `units` of work against the shared budget without moving the cursor.

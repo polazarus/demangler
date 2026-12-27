@@ -291,11 +291,11 @@ The in-tree OCaml backend (`src/ocaml/`) decodes native linker names such as
 operator names and `caml_*` runtime helpers. The numeric stamp is removed;
 `$XX` escapes are decoded only when printable.
 
-`tests/ocaml_corpus.rs` gates **4,781 accepted / 5 unsupported** rows from an
+`tests/ocaml_corpus.rs` gates **4,782 accepted / 4 unsupported** rows from an
 OCaml 5.3.0 fixture, stdlib and runtime archives. Detection runs before Go so
 dotted `caml...` names are not stolen by the Go backend. Static-data numeric
-labels, `caml_<unit>__<marker>` runtime markers and safe `.cold`/`.part.N`
-fragments are decoded; bytecode tables, OCaml 4.x and unverified Mach-O/PE
+labels, `caml_<unit>__<marker>` runtime markers and the suffixes that C
+compilers add (`.cold`) are decoded; bytecode tables, OCaml 4.x and unverified Mach-O/PE
 spellings are documented unsupported in `refs/ocaml.md`.
 
 ### PE/COFF decorations

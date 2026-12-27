@@ -30,9 +30,8 @@
 //!   (`caml_startup.code_begin` -> `startup.code_begin`, `caml_hot.frametable`,
 //!   `caml_system.frametable`) and the assembler's doubled-underscore spelling of
 //!   the same markers (`caml_system__code_begin` -> `system__code_begin`);
-//! - a host C compiler's fragment suffix on a runtime helper: `.cold` (GCC's
-//!   outlined cold half) and `.part.<N>` (partial inlining). The suffix is not
-//!   part of the name, so `caml_ba_compare.cold` prints as `caml_ba_compare`;
+//! - what a C compiler adds to a runtime helper, such as `.cold` or `.part.<N>`,
+//!   printed in parentheses (`caml_ba_compare.cold` -> `caml_ba_compare (.cold)`);
 //! - one optional leading platform underscore (Darwin, PE), which the printed
 //!   text drops;
 //! - a trailing ThinLTO decoration (`.llvm.<hex>`) is stripped before parsing,
@@ -54,7 +53,7 @@
 //! | `caml_alloc` | `caml_alloc` |
 //! | `caml_startup.code_begin` | `startup.code_begin` |
 //! | `caml_system__code_begin` | `system__code_begin` |
-//! | `caml_ba_compare.cold` | `caml_ba_compare` |
+//! | `caml_ba_compare.cold` | `caml_ba_compare (.cold)` |
 //!
 //! The path and the member are joined with `.`, the numeric stamp is dropped and
 //! the `$XX` escapes are decoded. A static-data label has no name of its own, so
@@ -105,10 +104,7 @@
 //! Unsupported forms are rejected, not guessed:
 //!
 //! - C section suffixes on a *module* symbol (`camlFoo.f_1.cold`): the host
-//!   compiler never sees OCaml-generated code, so the suffix was not measured
-//!   there and only the runtime-helper form is peeled;
-//! - a `.cold.<N>` LLVM index on a runtime helper, which the linked runtime was
-//!   not observed to produce;
+//!   compiler never sees OCaml-generated code, so only a runtime helper has one;
 //! - bytecode global-table names: they are not linker symbols, and the bytecode
 //!   compiler's spelling is not verified here;
 //! - local labels (`.L…`) and anything else the assembler emits;
@@ -134,6 +130,7 @@ pub use parser::is_ocaml;
 #[derive(Clone, Debug)]
 pub struct Ast<'a> {
     tree: Tree<'a>,
+    suffix: &'a str,
 }
 
 impl fmt::Display for Ast<'_> {
@@ -145,15 +142,25 @@ impl fmt::Display for Ast<'_> {
 impl Ast<'_> {
     /// Render the parsed name into `out`, without a print cap
     pub(crate) fn print<W: fmt::Write + ?Sized>(&self, out: &mut W) -> fmt::Result {
-        printer::print(self.root(), out)
+        printer::print(self.root(), out)?;
+        crate::parse::write_clone_suffix(out, self.suffix)
     }
 }
 
-impl Ast<'_> {
+impl<'a> Ast<'a> {
     /// The root node.
     #[must_use]
     pub fn root(&self) -> NodeRef<'_> {
         NodeRef::root(&self.tree.root, self.tree.parts())
+    }
+
+    /// What GCC or LLVM added to the name of a copy or part of a function, such as
+    /// `.cold` or `.part.0`. It is printed in parentheses.
+    ///
+    /// Empty for most symbols.
+    #[must_use]
+    pub const fn suffix(&self) -> &'a str {
+        self.suffix
     }
 
     /// The scheme this tree was parsed from: always [`crate::Scheme::OCaml`].

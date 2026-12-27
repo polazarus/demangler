@@ -8,6 +8,8 @@
 //!   keep untrusted symbol names bounded (AST node budgets stay with the
 //!   building backend);
 //! - [`find`] and [`rfind`] locate a marker inside a byte slice;
+//! - [`split_clone_suffix`] splits off what GCC and LLVM add to the name of a copy or
+//!   part of a function, the same way for every scheme;
 //! - [`Children`] stores one or two AST children without allocating;
 //! - [`text`] and [`owned`] turn identifier or payload bytes into the node
 //!   text a printer writes, escaping them under an explicit [`Escape`] policy;
@@ -47,6 +49,7 @@
     allow(dead_code)
 )]
 
+mod clone;
 mod combinator;
 mod cursor;
 mod error;
@@ -71,6 +74,11 @@ mod text;
 
 // Backends are feature-gated, so any given feature subset leaves some of these
 // re-exports unused; the core-only build is covered by the module attribute.
+#[allow(
+    unused_imports,
+    reason = "each backend feature uses a different subset"
+)]
+pub use clone::{split_clone_suffix, write_clone_suffix};
 #[allow(
     unused_imports,
     reason = "each backend feature uses a different subset"

@@ -12,8 +12,8 @@ this crate's display contract, restated here from `refs/ocaml.md`:
     caml_<name>                   ->  caml_<name>          (identity)
     caml_<unit>.<marker>          ->  <unit>.<marker>
     caml_<unit>__<marker>         ->  <unit>__<marker>
-    caml_<name>.cold              ->  caml_<name>          (host fragment peeled)
-    caml_<name>.part.<N>          ->  caml_<name>          (host fragment peeled)
+    caml_<name>.cold              ->  caml_<name> (.cold)
+    caml_<name>.part.<N>          ->  caml_<name> (.part.<N>)
 
 The path and member are printed with `.` separators, the numeric stamp is
 dropped and the compiler's `$XX` escapes are decoded. The fixture rows are
@@ -115,12 +115,19 @@ LINK_MARKERS = {
     "caml_system__code_end": "runtime system object, code-section end",
 }
 
+# Forms of the contract that the linked program does not have, hand-authored.
+LINK_EXTRA = {
+    "caml_ba_compare.cold.1": (
+        "caml_ba_compare (.cold.1)",
+        "runtime helper split by LLVM, which numbers the cold half",
+    ),
+}
+
 # Linked-program symbols the contract refuses, keyed by the symbol. They are
 # hand-authored because the extractor only lists the names the toolchain emits:
 # each one is a suffix form the contract deliberately does not claim.
 LINK_UNSUPPORTED = {
     "camlOcaml_probe.f_1.cold": "host fragment suffix on an OCaml-generated member",
-    "caml_ba_compare.cold.1": "LLVM cold-fragment index, not measured on the runtime",
     "caml_ba_compare.part.": "partial-inlining fragment without an index",
     "caml_other__code_begin": "pseudo-unit the runtime does not have",
     "camlOcaml_probe.3.1": "nested static-data label",
@@ -364,6 +371,8 @@ def link_rows(symbols: list[str]) -> list[tuple[str, str, str, str, str]]:
             if note is None:
                 raise SystemExit(f"linked symbol {symbol} has no authored note")
             rows.append((symbol, "link", "exact", text, note))
+    for symbol, (text, note) in LINK_EXTRA.items():
+        rows.append((symbol, "link", "exact", text, note))
     for symbol, note in LINK_UNSUPPORTED.items():
         rows.append((symbol, "link", "unsupported", "", note))
     return rows
@@ -378,10 +387,11 @@ def fragment_rows(symbols: list[str]) -> list[tuple[str, str, str, str, str]]:
             raise SystemExit(f"linked fragment {symbol} is not a contract form")
         base = parsed[1]
         if symbol.endswith(".cold"):
-            note = "GCC cold-half fragment; the suffix is not part of the name"
+            note = "cold half made by GCC"
         else:
-            note = "partial-inlining fragment; the suffix is not part of the name"
-        rows.append((symbol, "fragment", "exact", base, f"{base}: {note}"))
+            note = "partially inlined body made by GCC"
+        text = f"{base} ({symbol.removeprefix(base)})"
+        rows.append((symbol, "fragment", "exact", text, f"{base}: {note}"))
     return rows
 
 
@@ -431,8 +441,8 @@ HEADERS = {
     "fragments.tsv": (
         "OCaml 5.3.0 host-compiler fragments of runtime helpers, read from the",
         "local symbols of the linked fixture program. Generated with",
-        "refs/ocaml/build-corpus.py; a `.cold`/`.part.<N>` suffix is peeled, so",
-        "the expected text is the helper name the fragment belongs to.",
+        "refs/ocaml/build-corpus.py; the suffix that GCC adds is printed in",
+        "parentheses after the name of the helper.",
         "Columns: symbol<TAB>source<TAB>class<TAB>expected<TAB>note",
     ),
     "stdlib.tsv": (

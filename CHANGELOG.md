@@ -38,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `Node` trait lets one function walk the tree of any language.
 - `rust::NodeRef` has `child()`, `child_count()` and `is_leaf()`, and `swift::Kind` is
   `Hash`.
+- The `Ast` of Fortran, Delphi, JNI, Objective-C, Kotlin/Native and OCaml has
+  `suffix()`: what GCC or LLVM added to the name of a copy or part of a function
+  (`.cold`, `.part.0`).
 - `rust::PatternKind` is exported.
 - `Demangled` and every `Ast` are `Send`, `Sync` and `UnwindSafe`, also for C++, Rust
   and Swift.
@@ -67,10 +70,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `go::Ast::version` a `&str`.
 - Demangle Go, JNI, Ada and Delphi symbols without allocating, unless they have a
   long list of parts.
+- Print the suffix of a copy or part of a function in every language
+  (`foo() (.cold)`). Microsoft C++ and OCaml names lost it, a Delphi name took it for a
+  part of a type, and Fortran, JNI, Objective-C, Kotlin/Native and legacy C++ names with
+  one were rejected.
 - Speed up Swift parsing: about twice as fast with a reused `Demangler`.
 
 ### Fixed
 
+- C functions with a suffix of GCC or LLVM, such as `main.cold` or `foo.isra.0`, are C
+  and no longer Go. Legacy Rust names with one are Rust and no longer C++.
 - `demangle` (the command) no longer stops, without an error, at the first line of its
   input that is not UTF-8.
 - A legacy C++ name that exceeds a configured budget says so when its scheme is

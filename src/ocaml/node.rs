@@ -89,8 +89,8 @@ pub enum Kind {
     /// [`NodeData::Join`]. Children: the [`Self::Unit`] and the [`Self::Marker`].
     RuntimeSection,
     /// `caml_<name>`, at the root: a runtime helper; the text is the whole name,
-    /// `caml_` included. A fragment suffix of the host compiler (`.cold`,
-    /// `.part.<N>`) is not part of it.
+    /// `caml_` included. A suffix of the C compiler (`.cold`) is not part of it:
+    /// see [`Ast::suffix`](super::Ast::suffix).
     Helper,
 
     /// The path of a compilation unit, separated by `.`. At the root, it is the

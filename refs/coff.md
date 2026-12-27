@@ -12,11 +12,10 @@ names unchanged.
 
 Two contracts are recorded because the parser has two kinds of entry point:
 
-- **Platform-agnostic** (`coff::parse_bytes`, `coff::parse`, `coff::is_coff`).
+- **Platform-agnostic** (`coff::parse`, `coff::is_coff`).
   This is what `Scheme::detect` and `Demangler::demangle_bytes` call. It claims
   only markers that no other platform spells the same way.
-- **Target-aware** (`coff::parse_bytes_for`, `coff::parse_for`) plus the
-  dedicated `coff::parse_leading_underscore*` helper. These decode the forms
+- **Target-aware** (`coff::parse_for`). It decodes the forms
   that are only unambiguous once the caller declares the machine the object was
   built for.
 
@@ -195,8 +194,8 @@ input is empty, or starts with a marker that the target's rules cannot decode.
 
 `Target::X86` (32-bit):
 
-- `_name` — `cdecl` (`LeadingUnderscore`), the same form the
-  `coff::parse_leading_underscore*` helper decodes;
+- `_name` — `cdecl` (`LeadingUnderscore`), decoded only when the
+  target is declared;
 - `_name@N` — `stdcall`; `@name@N` — `fastcall`;
 - `name@@N` — `vectorcall`, where `N` is the argument-block size
   (4 bytes per parameter; measured: 0, 4, 8, 12);
@@ -265,7 +264,7 @@ Measured with the vendored probes:
 
 The base keeps its own rules, so `__Z11cpp_stdcallii.cold.1` (x86) decodes to
 `_Z11cpp_stdcallii` through the leading-underscore rule, and
-`?cold_cpp@@YAHH@Z.cold.1` stays an undecorated MSVC name.
+`?cold_cpp@@YAHH@Z.cold.1` has no other decoration.
 
 The index is a decimal `u16`; a value above 65535 is rejected. A marker with an
 empty base (`.cold`, `.part.0`), an empty or non-decimal index
@@ -334,23 +333,20 @@ through as plain text:
 ## Integration with the crate dispatcher
 
 `Scheme::detect_bytes` and `Demangler::demangle_bytes` call the
-platform-agnostic `coff::parse_bytes`, which has no target parameter. The
+platform-agnostic `coff::parse`, which has no target parameter. The
 forms that need a target therefore stay undecorated in the crate's default
 path:
 
 - `_coff_cdecl` is pass-through (`Scheme::Unknown`), not `cdecl`;
 - `coff_vectorcall@@8` is pass-through, and ELF `_ZN...@@16` keeps its GNU
-  version (`Scheme::Rust`);
+  version (`Scheme::CppItanium`);
 - `.weak._weak_cdecl.default` is pass-through (`Scheme::Unknown`);
-- `.cold`/`.part.N` fragments are pass-through too. The Itanium backend already
-  prints its own clone suffix (`_Z11cpp_stdcallii.cold.1` ->
-  `cpp_stdcall(int, int) (.cold.1)`), and the MSVC backend drops it; a dotted
-  C name such as `cold_plain.cold.1` is claimed by the Go prefilter with
-  unchanged text. Decoding the fragment into metadata therefore requires the
+- `.cold`/`.part.N` fragments are not decorations either. The C++ backends print them
+  (`_Z11cpp_stdcallii.cold.1` -> `cpp_stdcall(int, int) (.cold.1)`), and a C name
+  such as `cold_plain.cold.1` is pass-through. Decoding the fragment into metadata therefore requires the
   declared target, which also gives the base name without the suffix.
 
-These names are exposed through `coff::parse_bytes_for` /
-`parse_leading_underscore*` and then `Demangler::demangle_bytes_with_scheme` with the decoded
+These names are exposed through `coff::parse_for` and then `Demangler::demangle_bytes_with_scheme` with the decoded
 `Decoration::symbol`; global auto-detection intentionally stays conservative.
 
 ## Checksums
@@ -379,7 +375,7 @@ bf4f1cdda6068c61403498797f3585e7fedc3360a3358d36c0a88406447c88ba  probe-weak-msv
 da06da54a0458e9ffcfec6e36d0d16e252ec56c26f383d44670941e0ef25df36  probe-weak.c
 bd157ed5951a516491c56dcdf61af46e6b20f525362451a876c95ca201377c40  probe.c
 cf36fe84d4115010b100a47ae6ef0228d8df1315b62ea14be0e4f7137d1b3727  probe.cpp
-62dd2f1f0707acfc00618534aa68d7434de8a0523655b20348595f8a5d5ca5f2  symbols.tsv
+d73ee09c92a52d6584460d6f946fe51d46fe0df84a839022860755f718c2d838  symbols.tsv
 7a318ae97a26643ee88feb85d416e97e96cad0c97cf7e4e27554babe67c5ff8a  targets.tsv
 ```
 

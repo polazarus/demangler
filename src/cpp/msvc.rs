@@ -343,8 +343,14 @@ impl<'a, 's> Parser<'a, 's> {
 
     fn parse(mut self) -> Result<Ast<'a>, ParseError> {
         let start = self.input.pos();
-        let shape = self.parse_symbol_shape()?;
-        // Like `llvm-undname`, ignore trailing characters after a complete
+        let mut shape = self.parse_symbol_shape()?;
+        // A suffix from the compiler or linker, such as `.cold`, as in Itanium names.
+        let rest = self.input.remaining();
+        if rest.starts_with(b".") {
+            let suffix = Some(Text::Bytes(rest));
+            shape = self.make(Kind::DotSuffix, suffix, start, [shape])?;
+        }
+        // Like `llvm-undname`, ignore other trailing characters after a complete
         // encoding. The RTTI type descriptor and typeinfo name parsers keep
         // their own exact end-of-input check, which rejects trailing text.
         let root = self.make(Kind::Encoding, None, start, [shape])?;

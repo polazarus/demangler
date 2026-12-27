@@ -239,3 +239,47 @@ fn text_borrows_only_when_the_policy_rewrites_nothing() {
     assert_eq!(owned(b"a\\b", Escape::Identifier), "a\\\\b");
     assert_eq!(owned(b"a\\b", Escape::Verbatim), "a\\b");
 }
+
+#[test]
+fn clone_suffixes_are_split_from_the_end() {
+    use super::clone::{split_clone_suffix, write_clone_suffix};
+
+    for (name, suffix) in [
+        ("main", ".cold"),
+        ("main", ".cold.1"),
+        ("main", ".warm"),
+        ("main", ".part.0"),
+        ("main", ".constprop.0.isra.12.cold"),
+        ("main", ".lto_priv.3"),
+        ("main", ".localalias"),
+        ("a.b", ".cold"),
+        // These are not suffixes, or are malformed.
+        ("main", ""),
+        ("main.colder", ""),
+        ("main.part", ""),
+        ("main.part.", ""),
+        ("main.part0", ""),
+        ("main.part.x", ""),
+        ("main.0", ""),
+        ("main.eh", ""),
+        ("maincold", ""),
+        // A name is never empty.
+        (".cold", ""),
+        (".part.0", ""),
+        (".cold", ".cold"),
+        ("", ""),
+        ("0", ""),
+    ] {
+        let symbol = std::format!("{name}{suffix}");
+        assert_eq!(
+            split_clone_suffix(symbol.as_bytes()),
+            (name.as_bytes(), suffix),
+            "{symbol}"
+        );
+    }
+
+    let mut out = String::new();
+    write_clone_suffix(&mut out, "").unwrap();
+    write_clone_suffix(&mut out, ".cold").unwrap();
+    assert_eq!(out, " (.cold)");
+}
