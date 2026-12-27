@@ -251,6 +251,9 @@ pub fn is_go(name: &[u8]) -> bool {
         || name.starts_with(b"_Z")
         || name.starts_with(b"_RN")
         || contains(name, b".llvm.")
+        // Free Pascal puts these between a unit and what it declares.
+        || contains(name, b"_$$_")
+        || contains(name, b"$_$")
     {
         return false;
     }

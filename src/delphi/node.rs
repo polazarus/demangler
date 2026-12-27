@@ -98,6 +98,28 @@ pub enum Kind {
     RuntimeTypeInfo,
     /// `INIT_$<chain>`: a type's initialization table.
     TypeInit,
+    /// `TC_$<chain>`: a typed constant or an initialized variable.
+    TypedConstant,
+    /// `RESSTR_$<chain>`: a resource string, or the start or end of a unit's.
+    ResourceString,
+    /// `IID_$<chain>`: the identifier of an interface.
+    InterfaceId,
+    /// `IIDSTR_$<chain>`: the identifier of an interface as text.
+    InterfaceIdText,
+    /// `DBG_$<chain>`: the debug information of a type.
+    DebugType,
+    /// `DBGREF_$<chain>`: the debug information of a reference to a type.
+    DebugReference,
+    /// `_$<unit>$_Ld<n>`: data without a name, such as the text of a string literal.
+    /// The name is `Ld<n>`.
+    LocalData,
+    /// `DEBUGSTART_$<unit>`: the start of a unit's debug information. Like the next
+    /// four, it has no name.
+    DebugStart,
+    /// `DEBUGEND_$<unit>`: the end of a unit's debug information.
+    DebugEnd,
+    /// `THREADVARLIST_$<unit>`: the thread variables of a unit.
+    ThreadVariables,
     /// `INIT$_$<unit>`: a unit's initialization entry. It has no name.
     UnitInit,
     /// `FINALIZE$_$<unit>`: a unit's finalization entry. It has no name.
@@ -116,15 +138,58 @@ pub enum Kind {
     Parameter,
     /// The type of the result, as for [`Self::Parameter`].
     Result,
+    /// `crc<hex>`: the checksum that replaces a long signature, or its end.
+    Checksum,
 }
 
 impl Kind {
-    /// True for the three table symbols Free Pascal emits in a `$indirect`
-    /// variant next to the plain one.
-    pub(crate) const fn is_table(self) -> bool {
+    /// What Free Pascal puts in front of a symbol of this kind, which is printed.
+    pub(super) const fn prefix(self) -> &'static str {
+        match self {
+            Self::UnitVariable => "U_$",
+            Self::VirtualMethodTable => "VMT_$",
+            Self::RuntimeTypeInfo => "RTTI_$",
+            Self::TypeInit => "INIT_$",
+            Self::TypedConstant => "TC_$",
+            Self::ResourceString => "RESSTR_$",
+            Self::InterfaceId => "IID_$",
+            Self::InterfaceIdText => "IIDSTR_$",
+            Self::DebugType => "DBG_$",
+            Self::DebugReference => "DBGREF_$",
+            Self::LocalData => "_$",
+            Self::DebugStart => "DEBUGSTART_$",
+            Self::DebugEnd => "DEBUGEND_$",
+            Self::ThreadVariables => "THREADVARLIST_$",
+            Self::UnitInit => "INIT$_$",
+            Self::UnitFinalize => "FINALIZE$_$",
+            _ => "",
+        }
+    }
+
+    /// True for data of a whole unit, which has no name.
+    pub(super) const fn is_unit_data(self) -> bool {
         matches!(
             self,
-            Self::VirtualMethodTable | Self::RuntimeTypeInfo | Self::TypeInit
+            Self::DebugStart
+                | Self::DebugEnd
+                | Self::ThreadVariables
+                | Self::UnitInit
+                | Self::UnitFinalize
+        )
+    }
+
+    /// True for the symbols Free Pascal emits in a `$indirect` variant next to the
+    /// plain one.
+    pub(super) const fn may_be_indirect(self) -> bool {
+        matches!(
+            self,
+            Self::VirtualMethodTable
+                | Self::RuntimeTypeInfo
+                | Self::TypeInit
+                | Self::InterfaceId
+                | Self::InterfaceIdText
+                | Self::ThreadVariables
+                | Self::ResourceString
         )
     }
 }

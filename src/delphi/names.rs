@@ -26,7 +26,12 @@ pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
             b"$destroyclass" => SymbolKind::Destructor,
             _ => SymbolKind::Function,
         },
-        Kind::UnitVariable => SymbolKind::Variable,
+        // The name is a number the compiler gave it.
+        Kind::LocalData => {
+            own = b"";
+            SymbolKind::CompilerGenerated
+        }
+        Kind::UnitVariable | Kind::TypedConstant => SymbolKind::Variable,
         Kind::VirtualMethodTable => SymbolKind::VTable,
         Kind::RuntimeTypeInfo => SymbolKind::TypeInfo,
         _ => SymbolKind::CompilerGenerated,

@@ -94,38 +94,38 @@ DELPHI_PROBE_$$_finalize_implicit$	generated	exact	DELPHI_PROBE.finalize_implici
 DELPHI_PROBE_$$_init$	generated	exact	DELPHI_PROBE.init$()	unit initialization routine
 DELPHI_PROBE_DATA_$$_finalize$	generated	exact	DELPHI_PROBE_DATA.finalize$()	unit finalization routine
 DELPHI_PROBE_DATA_$$_init$	generated	exact	DELPHI_PROBE_DATA.init$()	unit initialization routine
-DEBUGEND_$DELPHI_PROBE	generated	unsupported		unit debug marker
-DEBUGEND_$DELPHI_PROBE.NS	generated	unsupported		namespaced unit debug marker
-DEBUGEND_$DELPHI_PROBE_DATA	generated	unsupported		unit debug marker
-DEBUGEND_$DELPHI_PROBE_DELPHI	generated	unsupported		unit debug marker
-DEBUGEND_$P$DELPHI_PROBE_PROG	generated	unsupported		program debug marker
-DEBUGSTART_$DELPHI_PROBE	generated	unsupported		unit debug marker
-DEBUGSTART_$DELPHI_PROBE.NS	generated	unsupported		namespaced unit debug marker
-DEBUGSTART_$DELPHI_PROBE_DATA	generated	unsupported		unit debug marker
-DEBUGSTART_$DELPHI_PROBE_DELPHI	generated	unsupported		unit debug marker
-DEBUGSTART_$P$DELPHI_PROBE_PROG	generated	unsupported		program debug marker
+DEBUGEND_$DELPHI_PROBE	generated	exact	DEBUGEND_$DELPHI_PROBE	unit debug marker
+DEBUGEND_$DELPHI_PROBE.NS	generated	exact	DEBUGEND_$DELPHI_PROBE.NS	namespaced unit debug marker
+DEBUGEND_$DELPHI_PROBE_DATA	generated	exact	DEBUGEND_$DELPHI_PROBE_DATA	unit debug marker
+DEBUGEND_$DELPHI_PROBE_DELPHI	generated	exact	DEBUGEND_$DELPHI_PROBE_DELPHI	unit debug marker
+DEBUGEND_$P$DELPHI_PROBE_PROG	generated	exact	DEBUGEND_$P$DELPHI_PROBE_PROG	program debug marker
+DEBUGSTART_$DELPHI_PROBE	generated	exact	DEBUGSTART_$DELPHI_PROBE	unit debug marker
+DEBUGSTART_$DELPHI_PROBE.NS	generated	exact	DEBUGSTART_$DELPHI_PROBE.NS	namespaced unit debug marker
+DEBUGSTART_$DELPHI_PROBE_DATA	generated	exact	DEBUGSTART_$DELPHI_PROBE_DATA	unit debug marker
+DEBUGSTART_$DELPHI_PROBE_DELPHI	generated	exact	DEBUGSTART_$DELPHI_PROBE_DELPHI	unit debug marker
+DEBUGSTART_$P$DELPHI_PROBE_PROG	generated	exact	DEBUGSTART_$P$DELPHI_PROBE_PROG	program debug marker
 DELPHI_PROBE$_$$CRCC737F8A3_$$_LOCALOFLONGPROCEDURE	generated	unsupported		`$CRC` scope-chain hash substitution
 DELPHI_PROBE$_$NESTEDOWNER_$$_LOCALPROC$LONGINT	generated	unsupported		nested routine: `_`-joined scope chain is ambiguous
 DELPHI_PROBE$_$OVERLOADED$ANSISTRING_$$_LOCALINOVERLOAD	generated	unsupported		nested routine of an overload
 DELPHI_PROBE$_$OVERLOADED$LONGINT_$$_LOCALINOVERLOAD	generated	unsupported		nested routine of an overload
-DELPHI_PROBE$_$TPROBEBOX$1$CRC9F312717_$__$$_PUT$LONGINT	generated	unsupported		generic instantiation in the scope chain
+DELPHI_PROBE$_$TPROBEBOX$1$CRC9F312717_$__$$_PUT$LONGINT	generated	exact	DELPHI_PROBE.TPROBEBOX$1$CRC9F312717.PUT(LONGINT)	generic instantiation in the scope chain
 DELPHI_PROBE$_$TPROBECLASS_$_WITHLOCAL_$$_LOCALOFMETHOD$LONGINT	generated	unsupported		nested routine of a method
-DELPHI_PROBE_$$_MANYSTRINGPARAMS$crc8415F53F	generated	unsupported		`$crc` parameter hash substitution
-DELPHI_PROBE_$$_USESGENERIC$TPROBEBOX$1$CRC9F312717	generated	unsupported		generic instantiation as a parameter type
+DELPHI_PROBE_$$_MANYSTRINGPARAMS$crc8415F53F	generated	exact	DELPHI_PROBE.MANYSTRINGPARAMS($crc8415F53F)	`$crc` parameter hash substitution
+DELPHI_PROBE_$$_USESGENERIC$TPROBEBOX$1$CRC9F312717	generated	exact	DELPHI_PROBE.USESGENERIC(TPROBEBOX$1$CRC9F312717)	generic instantiation as a parameter type
 FPC_RESLOCATION	generated	unsupported		compiler runtime table
 FPC_RESOURCESTRINGTABLES	generated	unsupported		compiler runtime table
 FPC_RESSTRINITTABLES	generated	unsupported		compiler runtime table
 FPC_THREADVARTABLES	generated	unsupported		compiler runtime table
 FPC_WIDEINITTABLES	generated	unsupported		compiler runtime table
 INITFINAL	generated	unsupported		compiler runtime table
-INIT_$DELPHI_PROBE_$$_TPROBEBOX$1$CRC9F312717	generated	unsupported		generic instantiation in a table symbol
-INIT_$DELPHI_PROBE_$$_TPROBEBOX$1$CRC9F312717$indirect	generated	unsupported		generic instantiation in a table symbol
-RTTI_$DELPHI_PROBE_$$_TPROBEBOX$1$CRC9F312717	generated	unsupported		generic instantiation in a table symbol
-RTTI_$DELPHI_PROBE_$$_TPROBEBOX$1$CRC9F312717$indirect	generated	unsupported		generic instantiation in a table symbol
-THREADVARLIST_$DELPHI_PROBE_DATA	generated	unsupported		unit-wide thread-variable table
-THREADVARLIST_$DELPHI_PROBE_DATA$indirect	generated	unsupported		unit-wide thread-variable table
-VMT_$DELPHI_PROBE_$$_TPROBEBOX$1$CRC9F312717	generated	unsupported		generic instantiation in a table symbol
-VMT_$DELPHI_PROBE_$$_TPROBEBOX$1$CRC9F312717$indirect	generated	unsupported		generic instantiation in a table symbol
+INIT_$DELPHI_PROBE_$$_TPROBEBOX$1$CRC9F312717	generated	exact	INIT_$DELPHI_PROBE.TPROBEBOX$1$CRC9F312717	generic instantiation in a table symbol
+INIT_$DELPHI_PROBE_$$_TPROBEBOX$1$CRC9F312717$indirect	generated	exact	INIT_$DELPHI_PROBE.TPROBEBOX$1$CRC9F312717$indirect	generic instantiation in a table symbol
+RTTI_$DELPHI_PROBE_$$_TPROBEBOX$1$CRC9F312717	generated	exact	RTTI_$DELPHI_PROBE.TPROBEBOX$1$CRC9F312717	generic instantiation in a table symbol
+RTTI_$DELPHI_PROBE_$$_TPROBEBOX$1$CRC9F312717$indirect	generated	exact	RTTI_$DELPHI_PROBE.TPROBEBOX$1$CRC9F312717$indirect	generic instantiation in a table symbol
+THREADVARLIST_$DELPHI_PROBE_DATA	generated	exact	THREADVARLIST_$DELPHI_PROBE_DATA	unit-wide thread-variable table
+THREADVARLIST_$DELPHI_PROBE_DATA$indirect	generated	exact	THREADVARLIST_$DELPHI_PROBE_DATA$indirect	unit-wide thread-variable table
+VMT_$DELPHI_PROBE_$$_TPROBEBOX$1$CRC9F312717	generated	exact	VMT_$DELPHI_PROBE.TPROBEBOX$1$CRC9F312717	generic instantiation in a table symbol
+VMT_$DELPHI_PROBE_$$_TPROBEBOX$1$CRC9F312717$indirect	generated	exact	VMT_$DELPHI_PROBE.TPROBEBOX$1$CRC9F312717$indirect	generic instantiation in a table symbol
 __fpc_ident	generated	unsupported		compiler runtime table
 __fpc_valgrind	generated	unsupported		compiler runtime table
 __heapsize	generated	unsupported		compiler runtime table

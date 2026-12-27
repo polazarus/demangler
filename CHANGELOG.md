@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tasks and package bodies, and the subprograms GNAT makes for a type
   (`pkg__tSR` is `pkg.t'Read`; `ada::TypeSupport`), also in parts and copies that GCC
   makes of them (`.cold`). `ada::Suffix` is `non_exhaustive`.
+- Free Pascal generics, checksums of long signatures, untyped parameters, and the names
+  of string literals, typed constants, resource strings, interface identifiers and
+  debug information. Those of a unit such as `STDCTRLS` were taken for Swift, and those
+  of a unit such as `GENERICS.DEFAULTS` for Go.
 - `Demangled::symbol()` gives a symbol's name, enclosing scope and kind
   (`SymbolInfo`, `Name`, `Scope`, `SymbolKind`) in every language, without walking
   the scheme-specific tree. It adds nothing to the tree.

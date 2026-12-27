@@ -38,8 +38,16 @@
 //! - the unit entries `INIT$_$<unit>` and `FINALIZE$_$<unit>`, which name the
 //!   unit alone (`INIT$_$DELPHI_PROBE` -> `INIT$_$DELPHI_PROBE`), and the
 //!   compiler-generated entry routines `<unit>_$$_init$`, `<unit>_$$_finalize$`
-//!   and `<unit>_$$_finalize_implicit$`
+//!   (or `init_implicit$`, `finalize_implicit$`)
 //!   (`DELPHI_PROBE_$$_init$` -> `DELPHI_PROBE.init$()`);
+//! - the debug information, thread variables, resource strings, typed constants and
+//!   interface identifiers of a unit (`DEBUGSTART_$`, `THREADVARLIST_$`, `RESSTR_$`,
+//!   `TC_$`, `IID_$`, ...; see [`crate::delphi::Kind`]), and data without a name, such as a string
+//!   literal (`_$CLASSES$_Ld12` -> `_$CLASSES.Ld12`);
+//! - generic instantiations, whose `$<n>$CRC<hex>` marker stands for the type
+//!   arguments and is printed as it is, as is the `$crc<hex>` that replaces a long
+//!   signature (`DELPHI_PROBE_$$_MANYPARAMS$crc8415F53F` ->
+//!   `DELPHI_PROBE.MANYPARAMS($crc8415F53F)`);
 //! - a trailing linker decoration (`.llvm.<hex>` or `@version`) is stripped
 //!   before parsing, matching the other backends.
 //!
@@ -121,17 +129,12 @@
 //! - local routines nested in routines: Free Pascal joins the enclosing
 //!   routines with `_`, which is also the identifier separator, so
 //!   `outer_local_$$_inner` cannot be split without guessing
-//!   (`DELPHI_PROBE$_$NESTEDOWNER_$$_LOCALPROC$LONGINT`);
-//! - generic instantiations, whose scope or type token carries an undecodable
-//!   `$<n>$CRC<hex>` marker (`DELPHI_PROBE_$$_USESGENERIC$TPROBEBOX$1$CRC9F312717`);
-//! - the `$crc`/`$CRC` substitutions Free Pascal uses for over-long parameter
-//!   lists and scope chains, which replace the tokens with a hash — including a
-//!   `VMT_$`/`RTTI_$`/`INIT_$` table of a generic instantiation, whose type
-//!   token carries the marker;
-//! - the compiler data symbols that name a table of the whole unit rather than
-//!   one of its types or variables (`DBG_$`, `DEBUGSTART_$`, `DEBUGEND_$`,
-//!   `THREADVARLIST_$`) and the runtime tables (`FPC_*`, `INITFINAL`,
-//!   `__fpc_*`);
+//!   (`DELPHI_PROBE$_$NESTEDOWNER_$$_LOCALPROC$LONGINT`), and the static variables of
+//!   a routine, which have the same form;
+//! - the wrappers for interface methods (`WRPR_$`), which contain a whole second name,
+//!   often cut;
+//! - a scope chain that is replaced by a checksum (`DELPHI_PROBE$_$$CRCF62B7D7C_$$_X`);
+//! - the runtime tables (`FPC_*`, `INITFINAL`, `__fpc_*`), which are plain names;
 //! - `file of X` parameters (`FILE$OF$X`), which cannot be told apart from a
 //!   `FILE` parameter followed by an `OF` parameter;
 //! - anonymous procedural-type tokens (`$_nestedprovar…_$`) and the `error`
@@ -158,6 +161,7 @@ pub use node::{ChildIter, Children, Kind, NodeData, NodeRef};
 pub(crate) use node::{MAX_INPUT_LEN, MAX_WORK};
 use node::{ParseLimits, Tree};
 pub use parser::is_delphi;
+pub(crate) use parser::is_local_data;
 
 /// A parsed Free Pascal linker name.
 #[derive(Clone, Debug)]

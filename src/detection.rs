@@ -143,6 +143,12 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
         return plain(Scheme::RustLegacy, name, parse_symbol);
     }
 
+    // `_$S`, which starts a Swift 4.2 name, also starts data of a unit named `S...`.
+    #[cfg(feature = "delphi")]
+    if crate::delphi::is_local_data(parse_symbol) {
+        return plain(Scheme::Delphi, name, parse_symbol);
+    }
+
     #[cfg(feature = "swift")]
     if let Some((scheme, parsed)) = swift_scheme_bytes(parse_symbol, budget, pools) {
         let detection = plain(scheme, name, parse_symbol);

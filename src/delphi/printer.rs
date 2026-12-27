@@ -13,20 +13,13 @@ use crate::parse::{Escape, write_escaped};
 
 /// Render the linker name `root`.
 pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
-    out.write_str(match root.kind() {
-        Kind::UnitVariable => "U_$",
-        Kind::VirtualMethodTable => "VMT_$",
-        Kind::RuntimeTypeInfo => "RTTI_$",
-        Kind::TypeInit => "INIT_$",
-        Kind::UnitInit => "INIT$_$",
-        Kind::UnitFinalize => "FINALIZE$_$",
-        _ => "",
-    })?;
+    out.write_str(root.kind().prefix())?;
     let mut parameters = 0;
     for part in root.children() {
         match part.kind() {
             Kind::Unit => {}
             Kind::Program => out.write_str("P$")?,
+            Kind::Checksum => out.write_str("($")?,
             Kind::Parameter => {
                 out.write_str(if parameters == 0 { "(" } else { ", " })?;
                 parameters += 1;
@@ -45,7 +38,7 @@ pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Res
         // A result has closed the list.
         match root.children().last().map(NodeRef::kind) {
             Some(Kind::Result) => {}
-            Some(Kind::Parameter) => out.write_str(")")?,
+            Some(Kind::Parameter | Kind::Checksum) => out.write_str(")")?,
             _ => out.write_str("()")?,
         }
     }

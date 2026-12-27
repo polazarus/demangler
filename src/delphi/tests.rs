@@ -183,20 +183,9 @@ fn rejects_unsupported_forms() {
         "DELPHI_PROBE$_$NESTEDOWNER_$$_LOCALPROC$LONGINT",
         "DELPHI_PROBE$_$OVERLOADED$LONGINT_$$_LOCALINOVERLOAD",
         "DELPHI_PROBE$_$TPROBECLASS_$_WITHLOCAL_$$_LOCALOFMETHOD$LONGINT",
-        // Generic instantiations carry an undecodable `$<n>$CRC<hex>`.
-        "DELPHI_PROBE$_$TPROBEBOX$1$CRC9F312717_$__$$_PUT$LONGINT",
-        "DELPHI_PROBE_$$_USESGENERIC$TPROBEBOX$1$CRC9F312717",
-        "VMT_$DELPHI_PROBE_$$_TPROBEBOX$1$CRC9F312717",
-        "RTTI_$DELPHI_PROBE_$$_TPROBEBOX$1$CRC9F312717$indirect",
-        "INIT_$DELPHI_PROBE_$$_TPROBEBOX$1$CRC9F312717",
-        // Hash substitutions.
-        "DELPHI_PROBE_$$_MANYPARAMS$crc8415F53F",
+        // A checksum in place of the scope chain.
         "DELPHI_PROBE$_$$CRCF62B7D7C_$$_INNEROFLONGOUTER",
-        // Unit-wide tables and runtime data, which name no type or variable.
-        "DBG_$DELPHI_PROBE_$$_TPROBECLASS",
-        "DEBUGSTART_$DELPHI_PROBE",
-        "DEBUGEND_$DELPHI_PROBE.NS",
-        "THREADVARLIST_$DELPHI_PROBE",
+        // Runtime tables.
         "FPC_THREADVARTABLES",
         "INITFINAL",
         "__fpc_ident",
@@ -310,7 +299,6 @@ fn detection_requires_a_full_parse() {
         "_Z3foov",
         "_RNvNtCs1234_7mycrate3foo",
         "DELPHI_PROBE_$$_NOARGS$",
-        "DELPHI_PROBE_$$_USESGENERIC$TPROBEBOX$1$CRC9F312717",
         "@System@@LStrClr$QQRPV",
     ] {
         assert!(
@@ -362,5 +350,91 @@ fn the_tree_can_be_inspected() {
         let parts = parts.iter().copied();
         let parts = parts.map(|(kind, data, text)| (kind, data, text.map(str::as_bytes)));
         assert!(found.eq(parts), "{symbol}: {root:?}");
+    }
+}
+
+#[test]
+fn reads_generics_checksums_and_data() {
+    for (symbol, expected) in [
+        (
+            "DELPHI_PROBE$_$TPROBEBOX$1$CRC9F312717_$__$$_PUT$LONGINT",
+            "DELPHI_PROBE.TPROBEBOX$1$CRC9F312717.PUT(LONGINT)",
+        ),
+        (
+            "DELPHI_PROBE_$$_USESGENERIC$TPROBEBOX$1$CRC9F312717$$LONGINT",
+            "DELPHI_PROBE.USESGENERIC(TPROBEBOX$1$CRC9F312717): LONGINT",
+        ),
+        (
+            "RTTI_$DELPHI_PROBE_$$_TPROBEBOX$1$CRC9F312717$indirect",
+            "RTTI_$DELPHI_PROBE.TPROBEBOX$1$CRC9F312717$indirect",
+        ),
+        (
+            "DELPHI_PROBE_$$_MANYPARAMS$crc8415F53F",
+            "DELPHI_PROBE.MANYPARAMS($crc8415F53F)",
+        ),
+        (
+            "TC_$GEN.DEF_$$__static_tservice$1$crc98633504_VMT",
+            "TC_$GEN.DEF._static_tservice$1$crc98633504_VMT",
+        ),
+        (
+            "U_$GEN.DEF_$$__static_tservice$1_VMT",
+            "U_$GEN.DEF._static_tservice$1_VMT",
+        ),
+        (
+            "SYSTEM_$$_MOVE$formal$formal$INT64",
+            "SYSTEM.MOVE(formal, formal, INT64)",
+        ),
+        ("UNIX_$$_CLOSE$file", "UNIX.CLOSE(file)"),
+        ("SYSUTILS_$$_init_implicit$", "SYSUTILS.init_implicit$()"),
+        ("_$STDCTRLS$_Ld12", "_$STDCTRLS.Ld12"),
+        ("RESSTR_$RTLCONSTS_$$_START", "RESSTR_$RTLCONSTS.START"),
+        (
+            "IID_$CLASSES_$$_IFOO$indirect",
+            "IID_$CLASSES.IFOO$indirect",
+        ),
+        ("IIDSTR_$CLASSES_$$_IFOO", "IIDSTR_$CLASSES.IFOO"),
+        ("DBG_$CLASSES_$$_TLIST", "DBG_$CLASSES.TLIST"),
+        (
+            "DBGREF_$GRIDS_$$_vmtdef$TGrid.TCELL",
+            "DBGREF_$GRIDS.vmtdef$TGrid.TCELL",
+        ),
+        ("DEBUGSTART_$CLASSES", "DEBUGSTART_$CLASSES"),
+        ("DEBUGEND_$DELPHI_PROBE.NS", "DEBUGEND_$DELPHI_PROBE.NS"),
+        (
+            "THREADVARLIST_$P$PROG$indirect",
+            "THREADVARLIST_$P$PROG$indirect",
+        ),
+    ] {
+        let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+            .unwrap_or_else(|error| panic!("{symbol}: {error:?}"));
+        assert_eq!(ast.to_string(), expected, "{symbol}");
+        assert_eq!(
+            crate::Scheme::detect(symbol),
+            crate::Scheme::Delphi,
+            "{symbol}"
+        );
+    }
+}
+
+#[test]
+fn rejects_malformed_checksums_and_data() {
+    for symbol in [
+        "UNIT1_$$_P$crc8415F53",
+        "UNIT1_$$_P$crc8415F53G",
+        "UNIT1_$$_P$crc8415F53F$LONGINT",
+        "UNIT1_$$_P$LONGINT$crc8415F53F",
+        "UNIT1_$$_P$TBOX$1$CRC9F31271",
+        "UNIT1_$$_P$formalX",
+        "_$UNIT1$_Ld",
+        "_$UNIT1$_Ld1x",
+        "_$$_Ld1",
+        "TC_$UNIT1_$$_X$indirect",
+        "DBG_$UNIT1_$$_vmtdef$",
+        "DEBUGSTART_$UNIT1$indirect",
+    ] {
+        assert!(
+            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_err(),
+            "{symbol} should be rejected"
+        );
     }
 }

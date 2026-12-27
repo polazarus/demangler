@@ -275,10 +275,11 @@ namespaced units, open-array and typed parameters, constructors and overload
 suffixes. Output is a project-defined Pascal-like spelling such as
 `DELPHI_PROBE.TPROBECLASS.ADD(LONGINT, LONGINT): LONGINT`.
 
-`tests/delphi_corpus.rs` gates **92 exact / 51 unsupported** rows from a Free
+`tests/delphi_corpus.rs` gates **113 exact / 30 unsupported** rows from a Free
 Pascal 3.2.2 fixture and hand cases. Compiler data symbols (`U_$`, `VMT_$`,
 `RTTI_$`, `INIT_$`, `INIT$_$`/`FINALIZE$_$`, unit entry routines) are decoded;
-nested routines, CRC-substituted generics and runtime tables remain rejected;
+generics and checksums are printed as mangled; nested routines, interface
+wrappers and runtime tables remain rejected;
 `refs/delphi.md` records the grammar and gaps.
 
 ### OCaml coverage

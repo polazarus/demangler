@@ -37,12 +37,13 @@ The mangling algorithm, as implemented here, is:
 
 ```text
 symbol      := [ data-prefix ] unit [ "$_$" scope ] [ "_$$_" name ]
-data-prefix := "U_$" | "VMT_$" | "RTTI_$" | "INIT_$" | "INIT$_$" | "FINALIZE$_$"
+data-prefix := "U_$" | "VMT_$" | "RTTI_$" | "INIT_$" | ...     (table below)
 unit        := identifier | "P$" identifier        (program marker)
 scope       := ( identifier "_$_" )*               (class/record scopes)
 name        := identifier signature | entry-name
-signature   := ( "$" type )* [ "$$" type ]
-entry-name  := "init$" | "finalize$" | "finalize_implicit$"
+signature   := ( "$" type )* [ "$$" type ] | "$crc" hex{8}
+generic     := identifier "$" digits "$CRC" hex{8}  (in a scope, name or type)
+entry-name  := "init$" | "init_implicit$" | "finalize$" | "finalize_implicit$"
 ```
 
 `make_mangledname` appends the unit name, `$_$` plus the scope chain and `_$$_`
@@ -67,6 +68,13 @@ says which table a symbol is.
 | `INIT_$` | a type's initialization table | `INIT_$DELPHI_PROBE_$$_TPROBECLASS` |
 | `INIT$_$` | a unit's initialization entry | `INIT$_$DELPHI_PROBE` |
 | `FINALIZE$_$` | a unit's finalization entry | `FINALIZE$_$DELPHI_PROBE` |
+| `TC_$` | a typed constant or initialized variable | `TC_$SYSUTILS_$$_CASETABLE` |
+| `RESSTR_$` | a resource string | `RESSTR_$RTLCONSTS_$$_START` |
+| `IID_$`, `IIDSTR_$` | the identifier of an interface, and as text | `IIDSTR_$CLASSES_$$_IFPOBSERVED` |
+| `DBG_$`, `DBGREF_$` | the debug information of a type; of a class's table layout with `vmtdef$` | `DBG_$SETTINGSSTREAM_$$_vmtdef$TSETTINGSINPUTSTRING` |
+| `DEBUGSTART_$`, `DEBUGEND_$` | the ends of a unit's debug information | `DEBUGSTART_$DELPHI_PROBE` |
+| `THREADVARLIST_$` | the thread variables of a unit | `THREADVARLIST_$DELPHI_PROBE_DATA` |
+| `_$` | data without a name, such as a string literal | `_$STDCTRLS$_Ld1` |
 
 Measured facts:
 
@@ -86,8 +94,8 @@ Measured facts:
   contain: `init$` for a unit with an `initialization` section, `finalize$` for
   a unit whose `finalization` section has a body, and `finalize_implicit$` for a
   unit whose managed variables need an implicit finalizer;
-- a generic instantiation keeps its undecodable `$<n>$CRC<hex>` marker in the
-  chain, so its tables are rejected like its routines.
+- a generic instantiation keeps its `$<n>$CRC<hex>` marker in the chain: the
+  number of type arguments and a checksum of their names, printed as it is.
 
 A data symbol has no parameter list, and a unit entry has no member at all, so
 neither is printed with one.
@@ -146,15 +154,15 @@ symbol<TAB>source<TAB>class<TAB>expected<TAB>note
   - `unsupported`: `delphi::parse` must reject; `expected` is empty.
 - `note`: what the row demonstrates.
 
-SHA256: `1aa12105dc28147cf1ab002ad9ebaf1fdcd852d7cf503096ea6957115ebe8456`.
+SHA256: `112d34250391e81afe3846b3ec3cfd5f507da437f2a657ef5c5bbcc6c11ee25c`.
 
 ### Measured counts
 
 | Source | Exact | Unsupported | Total |
 |--------|------:|------------:|------:|
-| Generated (Free Pascal 3.2.2 fixture) | 92 | 36 | 128 |
+| Generated (Free Pascal 3.2.2 fixture) | 113 | 15 | 128 |
 | Hand-authored | 0 | 15 | 15 |
-| **Total** | **92** | **51** | **143** |
+| **Total** | **113** | **30** | **143** |
 
 The generated exact rows cover:
 
@@ -176,21 +184,20 @@ The generated exact rows cover:
 - the compiler data symbols: `U_$` unit variables (including the program marker
   form `U_$P$…` and a thread variable), `VMT_$`, `RTTI_$` and `INIT_$` tables
   with and without the `$indirect` variant, the enum `_o2s`/`_s2o` RTTI tables,
-  the unit entries `INIT$_$`/`FINALIZE$_$` and the entry routines `init$` and
+  the debug markers and thread-variable tables, the unit entries
+  `INIT$_$`/`FINALIZE$_$` and the entry routines `init$` and
   `finalize$`/`finalize_implicit$` (see [Compiler data symbols](#compiler-data-symbols)).
+
+- generic instantiations (`DELPHI_PROBE_$$_USESGENERIC$TPROBEBOX$1$CRC9F312717`) and
+  the checksum of a long signature (`DELPHI_PROBE_$$_MANYSTRINGPARAMS$crc8415F53F`).
 
 The generated unsupported rows, by class:
 
 | Class | Count | Examples |
 |-------|------:|----------|
 | Nested routines (ambiguous `_`-joined chain) | 4 | `DELPHI_PROBE$_$NESTEDOWNER_$$_LOCALPROC$LONGINT` |
-| CRC substitutions (`$CRC`/`$crc`) | 2 | `DELPHI_PROBE$_$$CRCC737F8A3_$$_LOCALOFLONGPROCEDURE` |
-| Generic instantiations (`$<n>$CRC<hex>`) | 2 | `DELPHI_PROBE_$$_USESGENERIC$TPROBEBOX$1$CRC9F312717` |
-| Unit/program entries and debug markers | 7 | `DELPHI_PROBE_$$_init$`, `DEBUGSTART_$DELPHI_PROBE` |
-| Initialization and RTTI tables | 4 | `INIT_$DELPHI_PROBE_$$_TPROBECLASS`, `RTTI_$…_o2s` |
-| Virtual method tables | 2 | `VMT_$DELPHI_PROBE_$$_TPROBECLASS` |
-| Unit variables | 1 | `U_$DELPHI_PROBE_$$_UNITCOUNTER` |
-| Compiler runtime tables | 4 | `FPC_THREADVARTABLES`, `__fpc_ident` |
+| Checksum for a scope chain | 1 | `DELPHI_PROBE$_$$CRCC737F8A3_$$_LOCALOFLONGPROCEDURE` |
+| Compiler runtime tables | 10 | `FPC_THREADVARTABLES`, `__fpc_ident` |
 
 The hand-authored unsupported rows cover the classic Delphi form
 (`@System@@LStrClr$QQRPV`, `@System@TObject@Create`, `@Unit@Name`), malformed
@@ -256,28 +263,29 @@ detection is a full parse rather than a prefix test.
 
 A namespaced unit puts a `.` in the linker name (`DELPHI_PROBE.NS_$$_…`).
 Detection runs Delphi before Go (a Go linker name never contains `_$$_`), so
-these names are claimed end to end. A compiler data prefix ends with `$`, which
-no unit name can contain, so `U_$`, `VMT_$`, `RTTI_$`, `INIT_$`, `INIT$_$` and
-`FINALIZE$_$` cannot be confused with a unit that happens to start with the same
+these names are claimed end to end. `_$S` starts a Swift 4.2 name, so `_$<unit>$_Ld<n>` is tried before Swift. A compiler data prefix ends with `$`, which
+no unit name can contain, so none can be confused with a unit that happens to start with the same
 letters.
 
 ## Gaps
+
+Free Pascal 3.2.2 and Lazarus 4.0 as packaged by Debian 13 (`fp-units-rtl`,
+`-fcl`, `-db`, `-net`, `lcl-units`) have 273,012 different names that contain a
+`$` or start with `FPC_`, `INIT` or `THREADVAR`, without the 280,000 of the form
+`_$<unit>$_Ld<n>`; 264,639 are read. The rest are in this list.
 
 Rejected rather than guessed:
 
 - local routines nested in routines: `make_mangledname` joins the enclosing
   routines with `_`, which is also the identifier separator, so
   `outer_local_$$_inner` cannot be split without guessing;
-- generic instantiations, whose scope or type token carries an undecodable
-  `$<n>$CRC<hex>` marker;
-- the `$crc`/`$CRC` substitutions, which replace a parameter list or scope
-  chain with a CRC32, including the `VMT_$`/`RTTI_$`/`INIT_$` table of a generic
-  instantiation, whose type token carries the marker;
-- the compiler symbols that name a table of the whole unit rather than one of
-  its types or variables: the debug markers `DEBUGSTART_$`/`DEBUGEND_$`, the
-  thread-variable tables `THREADVARLIST_$`/`THREADVARLIST_$…$indirect` and the
-  `DBG_$` group, plus the runtime tables (`FPC_*`, `INITFINAL`, `__fpc_*`,
-  `__stklen`, `__heapsize`);
+- the static variables of a routine, which have the same form
+  (`TC_$SYSTEM$_$fpc_exp_real$EXTENDED$$EXTENDED_$$_HALF`);
+- the wrappers for interface methods (`WRPR_$<class>_$_<interface>_$_<n>_$_<name>`),
+  which contain a whole second name, usually cut and replaced by a checksum;
+- a scope chain that is replaced by a checksum;
+- the runtime tables (`FPC_*`, `INITFINAL`, `__fpc_*`, `__stklen`,
+  `__heapsize`), which are plain names;
 - `file of X` parameter tokens (`FILE$OF$X`): Free Pascal rejects inline file
   types in parameter lists, and the token sequence is byte-identical to three
   parameters named `FILE`, `OF` and `X`, so `FILE` and `OF` tokens are rejected;

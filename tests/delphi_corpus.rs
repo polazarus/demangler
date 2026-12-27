@@ -27,8 +27,8 @@ const CORPUS: &str = "refs/delphi/corpus/fpc-3.2.2-linux-x86_64.tsv";
 
 /// Exact measured counts. Raise them when coverage improves; never lower them.
 const COUNTS: Counts = Counts {
-    generated_exact: 92,
-    generated_unsupported: 36,
+    generated_exact: 113,
+    generated_unsupported: 15,
     hand_exact: 0,
     hand_unsupported: 15,
 };
@@ -215,7 +215,7 @@ fn delphi_detection_is_precision_only() {
         "DELPHI_PROBE_$$_",
         "DELPHI_PROBE_$$_NOARGS$",
         "DELPHI_PROBE$_$TPROBECLASS_$$_PLAIN",
-        "DELPHI_PROBE_$$_USESGENERIC$TPROBEBOX$1$CRC9F312717",
+        "DELPHI_PROBE_$$_USESGENERIC$TPROBEBOX$1$CRC9F",
         "@System@@LStrClr$QQRPV",
     ] {
         assert!(!delphi::is_delphi(symbol.as_bytes()), "{symbol}");
