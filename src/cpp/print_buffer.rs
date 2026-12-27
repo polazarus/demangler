@@ -11,7 +11,9 @@
 use alloc::string::String;
 use core::fmt;
 
-use crate::{BudgetKind, ParseErrorKind};
+use crate::BudgetKind;
+#[cfg(feature = "cpp-itanium")]
+use crate::ParseErrorKind;
 
 /// Output text with the depth and visit accounting of one print run.
 pub struct PrintBuffer {
