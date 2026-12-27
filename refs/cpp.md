@@ -510,8 +510,10 @@ copied into this Apache/MIT repository:
   must keep a fallback path rather than assuming every `_Z`/`?` is a supported
   C++ symbol.
 - **Legacy schemes have no prefix.** `foo__bar` is a plain C identifier while
-  `foo__Fiv` is legacy C++, and `a__b__c` demangles as `a__b(char)`. A legacy
-  dialect may only be claimed when its parser consumes the whole symbol, which
+  `foo__Fiv` is legacy C++. A legacy
+  dialect may only be claimed when its parser consumes the whole symbol, and GNU v2
+  only when `F` or a class follows a `__`, as `g++` writes it: `a__b__c` parses as
+  `a__b(char)`, but all 769 such names in Debian packages were Ada's. That
   is why `Scheme::detect` validates candidate legacy names instead of matching
   a prefix.
 

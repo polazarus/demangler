@@ -192,7 +192,55 @@ pub fn parse_if_legacy_with<'a>(
     if !looks_like_legacy_bytes(symbol) {
         return None;
     }
-    parse_pooled(symbol, budget, pool).ok()
+    let ast = parse_pooled(symbol, budget, pool).ok()?;
+    (ast.dialect() != Dialect::GnuV2 || has_gnu_v2_signature(symbol)).then_some(ast)
+}
+
+/// True when a `__` in `symbol`, if there is one, is followed by what `g++` puts there.
+///
+/// The parser reads any list of types, so a C or Ada name such as `gdk__pixbuf__fill`
+/// would be `gdk__pixbuf(float, int, long, long)`. But `g++` always writes `F` before the
+/// parameters of a function, and a class before those of a method.
+fn has_gnu_v2_signature(symbol: &[u8]) -> bool {
+    // An operator or a special name.
+    if symbol.starts_with(b"_") {
+        return true;
+    }
+    let separators = symbol
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| pair == b"__");
+    // A name with `__` between words is one of another language more likely.
+    let mut words = false;
+    for (at, _) in separators {
+        let before = at.checked_sub(1).and_then(|before| symbol.get(before));
+        let rest = symbol.get(at + 2..).unwrap_or_default();
+        match rest {
+            [b'0'..=b'9', ..] => {
+                let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+                let class = rest.get(digits..).unwrap_or_default();
+                // GNAT writes `__2X`, `__2Xn` or `__2.5` after a name.
+                let serial = matches!(class, [b'.', b'0'..=b'9', ..])
+                    || (words
+                        && class.strip_prefix(b"X").is_some_and(|nesting| {
+                            nesting.iter().all(|byte| matches!(byte, b'n' | b'b'))
+                        }));
+                if !serial {
+                    return true;
+                }
+            }
+            [
+                b'C' | b'F' | b'G' | b'H' | b'K' | b'Q' | b'S' | b'U' | b'V' | b'X',
+                ..,
+            ]
+            | [b't', b'0'..=b'9' | b'Q', ..] => return true,
+            [byte, ..] => {
+                words |= byte.is_ascii_lowercase() && before.is_some_and(u8::is_ascii_alphanumeric);
+            }
+            [] => {}
+        }
+    }
+    false
 }
 
 /// Cheap byte pre-filter for a legacy C++ name.

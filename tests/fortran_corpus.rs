@@ -180,9 +180,10 @@ fn fortran_detection_is_precision_only() {
 
     // Legacy GNU v2 C++ also uses `__`, but only when its parser consumes the
     // whole symbol. Fortran must not take it over.
-    assert_ne!(Scheme::detect("a__b__c"), Scheme::Fortran);
+    assert_ne!(Scheme::detect("a__b__Fc"), Scheme::Fortran);
+    assert_eq!(Scheme::detect("a__b__c"), Scheme::C);
     #[cfg(feature = "cpp-gnu-v2")]
-    assert_eq!(Scheme::detect("a__b__c"), Scheme::CppGnuV2);
+    assert_eq!(Scheme::detect("a__b__Fc"), Scheme::CppGnuV2);
 
     // The module form is claimed, including the generated derived-type helpers.
     for symbol in [

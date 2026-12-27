@@ -250,7 +250,7 @@ is a prefix prefilter: `ada::parse` still rejects unsupported bodies, so an
 `ada__...TB` task helper is detected as Ada and then fails instead of being
 guessed or silently passed through as C. General `pkg__subp` GNAT names are
 valid through `ada::parse` but are indistinguishable from plain C, so they are
-not claimed. This keeps `foo__bar` a C name and leaves legacy GNU v2 `a__b__c`
+not claimed. This keeps `foo__bar` a C name and leaves legacy GNU v2 `a__b__Fc`
 to the C++ backend.
 
 ## Refresh

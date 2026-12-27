@@ -68,6 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- C and Ada names such as `gdk__pixbuf__fill` or `a__b__c` are no longer taken for GNU
+  v2 C++ functions; `demangle_with_scheme` still reads them.
 - C names that start like Rust's, such as `__RML_close_factory`, are C and not a Rust
   error.
 - A Swift signature with a parameter pack no longer takes the next type for a

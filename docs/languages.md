@@ -96,7 +96,7 @@ prefix tests first:
    Swift `_T` have no unambiguous prefix, so they are claimed only when a
    parser consumes the whole symbol. Plain C is the final fallback, and an
    unclaimed name is `Unknown`. `foo__bar` stays plain C, `_Time` is not
-   claimed as legacy Swift, `a__b__c` is GNU v2 and `_TtSi` is legacy Swift.
+   claimed as legacy Swift, `a__b__Fc` is GNU v2 and `_TtSi` is legacy Swift.
 
 Detection is conservative for names that overlap with ordinary C identifiers.
 When the source language is known, bypass detection with

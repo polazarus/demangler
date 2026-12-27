@@ -829,7 +829,7 @@ fn go_is_not_detected_without_its_feature() {
 #[cfg(not(feature = "cpp-gnu-v2"))]
 #[test]
 fn legacy_is_not_detected_without_its_feature() {
-    for symbol in ["foo__Fiv", "_$_3foo", "_3foo$bar", "a__b__c"] {
+    for symbol in ["foo__Fiv", "_$_3foo", "_3foo$bar", "a__b__Fc"] {
         assert_ne!(
             Scheme::detect(symbol).language(),
             demangler::Language::Cpp,

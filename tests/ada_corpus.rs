@@ -210,9 +210,10 @@ fn ada_detection_is_precision_only() {
 
     // Legacy GNU v2 C++ also uses `__`, but only when its parser consumes the
     // whole symbol. Ada must not take it over.
-    assert_ne!(Scheme::detect("a__b__c"), Scheme::Ada);
+    assert_ne!(Scheme::detect("a__b__Fc"), Scheme::Ada);
+    assert_eq!(Scheme::detect("a__b__c"), Scheme::C);
     #[cfg(feature = "cpp-gnu-v2")]
-    assert_eq!(Scheme::detect("a__b__c"), Scheme::CppGnuV2);
+    assert_eq!(Scheme::detect("a__b__Fc"), Scheme::CppGnuV2);
 
     // High-confidence GNAT prefixes are claimed.
     for symbol in [
