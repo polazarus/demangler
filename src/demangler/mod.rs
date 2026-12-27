@@ -158,14 +158,14 @@ impl Demangler {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Parse`] when the selected backend is not
-    /// compiled in or cannot demangle the input.
+    /// Returns [`Error::Parse`] when the selected backend cannot demangle the
+    /// input, and [`Error::NotCompiled`] when it is not compiled in.
     pub fn demangle_with_scheme<'a>(
         &self,
         scheme: Scheme,
         symbol: &'a str,
     ) -> Result<Demangled<'a>, Error> {
-        self.demangle_bytes_with_scheme(scheme, symbol.as_bytes())
+        self.demangle_with_scheme_bytes(scheme, symbol.as_bytes())
     }
 
     /// Demangle a raw symbol byte string with an explicitly selected scheme.
@@ -177,9 +177,9 @@ impl Demangler {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Parse`] when the selected backend is not
-    /// compiled in or cannot demangle the input.
-    pub fn demangle_bytes_with_scheme<'a>(
+    /// Returns [`Error::Parse`] when the selected backend cannot demangle the
+    /// input, and [`Error::NotCompiled`] when it is not compiled in.
+    pub fn demangle_with_scheme_bytes<'a>(
         &self,
         scheme: Scheme,
         symbol: &'a [u8],
@@ -196,7 +196,8 @@ impl Demangler {
     ///
     /// Returns [`Error::Parse`] when the language has one scheme and it
     /// rejects the symbol, and [`Error::NoMatchingScheme`] when several members
-    /// were tried and all of them failed.
+    /// were tried and all of them failed. The other errors are those of
+    /// [`Selection::demangle`].
     pub fn demangle_with_language<'a>(
         &self,
         language: Language,
@@ -213,13 +214,42 @@ impl Demangler {
     ///
     /// Returns [`Error::Parse`] when the language has one scheme and it
     /// rejects the symbol, and [`Error::NoMatchingScheme`] when several members
-    /// were tried and all of them failed.
-    pub fn demangle_bytes_with_language<'a>(
+    /// were tried and all of them failed. The other errors are those of
+    /// [`Selection::demangle`].
+    pub fn demangle_with_language_bytes<'a>(
         &self,
         language: Language,
         symbol: &'a [u8],
     ) -> Result<Demangled<'a>, Error> {
         self.selection().allow(language).demangle_bytes(symbol)
+    }
+
+    /// The former name of [`Self::demangle_with_scheme_bytes`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::demangle_with_scheme_bytes`].
+    #[deprecated(note = "renamed to `demangle_with_scheme_bytes`")]
+    pub fn demangle_bytes_with_scheme<'a>(
+        &self,
+        scheme: Scheme,
+        symbol: &'a [u8],
+    ) -> Result<Demangled<'a>, Error> {
+        self.demangle_with_scheme_bytes(scheme, symbol)
+    }
+
+    /// The former name of [`Self::demangle_with_language_bytes`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::demangle_with_language_bytes`].
+    #[deprecated(note = "renamed to `demangle_with_language_bytes`")]
+    pub fn demangle_bytes_with_language<'a>(
+        &self,
+        language: Language,
+        symbol: &'a [u8],
+    ) -> Result<Demangled<'a>, Error> {
+        self.demangle_with_language_bytes(language, symbol)
     }
 
     /// Peel PE/COFF decorations and dispatch to the selected backend.
@@ -567,6 +597,9 @@ impl Demangler {
         symbol: &'a [u8],
         allow_rust_fallback: bool,
     ) -> Result<Demangled<'a>, Error> {
+        if !scheme.is_compiled() {
+            return Err(Error::NotCompiled { scheme });
+        }
         let split = crate::scheme::split_linker_suffixes(
             symbol,
             crate::scheme::SuffixRule::for_scheme(scheme),
@@ -625,8 +658,13 @@ impl Demangler {
                     {
                         Ok(Demangled::rust(scheme, parsed))
                     }
-                    Err(error) => Err(parse_error(scheme, error)),
-                    Ok(_) => Err(Error::parse(scheme, crate::ParseErrorKind::NotThisScheme)),
+                    Err(error)
+                        if error.budget_kind().is_some()
+                            || crate::rust::may_be(stripped, scheme) =>
+                    {
+                        Err(parse_error(scheme, error))
+                    }
+                    _ => Err(Error::parse(scheme, crate::ParseErrorKind::NotThisScheme)),
                 }
             }
             #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
@@ -660,10 +698,16 @@ impl Demangler {
                     let scheme = crate::scheme::scheme_for_rust_encoding(parsed.encoding());
                     return Ok(Demangled::rust(scheme, parsed));
                 }
-                Err(cpp_error.map_or_else(
-                    || Error::parse(scheme, crate::ParseErrorKind::Invalid),
-                    |error| parse_error(scheme, error),
-                ))
+                Err(match cpp_error {
+                    // The parser that the prefix selects may be another scheme's.
+                    Some(error)
+                        if error.budget_kind().is_some()
+                            || crate::cpp::may_be(stripped, scheme) =>
+                    {
+                        parse_error(scheme, error)
+                    }
+                    _ => Error::parse(scheme, crate::ParseErrorKind::NotThisScheme),
+                })
             }
             #[cfg(feature = "swift")]
             Scheme::SwiftStable | Scheme::SwiftLegacy => {
@@ -678,8 +722,13 @@ impl Demangler {
                     {
                         Ok(Demangled::swift(scheme, parsed))
                     }
-                    Ok(_) => Err(Error::parse(scheme, crate::ParseErrorKind::NotThisScheme)),
-                    Err(error) => Err(parse_error(scheme, error)),
+                    Err(error)
+                        if error.budget_kind().is_some()
+                            || crate::swift::may_be(stripped, scheme) =>
+                    {
+                        Err(parse_error(scheme, error))
+                    }
+                    _ => Err(Error::parse(scheme, crate::ParseErrorKind::NotThisScheme)),
                 }
             }
             #[cfg(feature = "go")]
@@ -748,7 +797,7 @@ impl Demangler {
                 unreachable_patterns,
                 reason = "reachable when a backend feature is disabled"
             )]
-            _ => Err(Error::parse(scheme, crate::ParseErrorKind::Invalid)),
+            _ => Err(Error::NotCompiled { scheme }),
         }
     }
 }

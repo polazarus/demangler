@@ -162,6 +162,12 @@ pub(crate) fn prefix_len_bytes(symbol: &[u8]) -> Option<usize> {
     }
 }
 
+/// True when `symbol` has a prefix of `scheme`, a Swift one.
+pub(crate) fn may_be(symbol: &[u8], scheme: crate::Scheme) -> bool {
+    let legacy = symbol.starts_with(b"_T") && !symbol.starts_with(b"_T0");
+    prefix_len_bytes(symbol).is_some() && legacy == (scheme == crate::Scheme::SwiftLegacy)
+}
+
 /// True when `symbol` is a Swift mangling this backend claims, as detection
 /// uses it.
 ///

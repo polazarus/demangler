@@ -103,7 +103,7 @@
 //! # Explicit schemes
 //!
 //! [`Demangler::demangle_with_scheme`] (`&str`) and
-//! [`Demangler::demangle_bytes_with_scheme`] (`&[u8]`) bypass detection when
+//! [`Demangler::demangle_with_scheme_bytes`] (`&[u8]`) bypass detection when
 //! the caller already knows the scheme. They validate the selected backend and
 //! return the same [`Error::Parse`] a detected name would. A scheme is
 //! exact: a C++ dialect, rustc encoding or Swift mangling the parser did not

@@ -1070,7 +1070,7 @@ fn read_tree(demangled: &demangler::Demangled<'_>, symbol: &[u8]) -> (usize, Str
     feature = "ocaml"
 ))]
 fn check_tree(warm: &Demangler, scheme: Scheme, symbol: &[u8]) -> bool {
-    let Ok(demangled) = warm.demangle_bytes_with_scheme(scheme, symbol) else {
+    let Ok(demangled) = warm.demangle_with_scheme_bytes(scheme, symbol) else {
         return false;
     };
     let tree = read_tree(&demangled, symbol);
@@ -1083,7 +1083,7 @@ fn check_tree(warm: &Demangler, scheme: Scheme, symbol: &[u8]) -> bool {
         symbol.escape_ascii()
     );
     let fresh = Demangler::new();
-    let fresh = fresh.demangle_bytes_with_scheme(scheme, symbol).unwrap();
+    let fresh = fresh.demangle_with_scheme_bytes(scheme, symbol).unwrap();
     assert_eq!(demangled.to_string(), fresh.to_string());
     assert_eq!(tree, read_tree(&fresh, symbol));
     true

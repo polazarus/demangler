@@ -21,7 +21,7 @@ use crate::{BudgetKind, ParseError, ParseErrorKind};
 pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseError> {
     let symbol = crate::scheme::strip_decorations_bytes(symbol);
     if symbol.is_empty() {
-        return Err(ParseError::new(ParseErrorKind::Invalid));
+        return Err(ParseError::new(ParseErrorKind::NotThisScheme));
     }
     if symbol.len() > limits.input {
         return Err(ParseError::budget(BudgetKind::Input));

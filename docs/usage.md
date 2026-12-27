@@ -66,7 +66,7 @@ let ada = demangler.demangle_with_scheme(Scheme::Ada, "pkg__subp")?;
 assert_eq!(ada.to_string(), "pkg.subp");
 
 // Byte form, matching `demangle_bytes`.
-let raw = demangler.demangle_bytes_with_scheme(Scheme::C, b"plain\xff")?;
+let raw = demangler.demangle_with_scheme_bytes(Scheme::C, b"plain\xff")?;
 assert_eq!(raw.to_string(), "plain\\xff");
 ```
 
@@ -87,7 +87,7 @@ assert!(matches!(error, Error::Parse { scheme: Scheme::CppMsvc, .. }));
 
 `Scheme::C` and `Scheme::Unknown` are pass-through schemes and return the input
 as text; they never parse. A scheme whose backend is not compiled into the
-build fails with `Error::Parse` for that scheme.
+build fails with `Error::NotCompiled`.
 
 ## Languages and candidate lists
 
@@ -118,10 +118,12 @@ order given, each with the exact-scheme rules above. Errors:
 - one allowed candidate fails: `Error::Parse { scheme, error }`, whose
   `ParseError` says why; `Error::budget_kind()` is `Some` when a parser limit
   rejected it;
-- several allowed candidates all fail: `Error::NoMatchingScheme`;
+- several allowed candidates all fail: `Error::NoMatchingScheme`, or the
+  `Error::Parse` of one that exceeded its budget;
+- no allowed candidate is compiled in: `Error::NotCompiled`;
 - `Error::scheme()` is `None` for `NoMatchingScheme`.
 
-The byte twins are `demangle_bytes_with_language` and
+The byte twins are `demangle_with_language_bytes` and
 `Selection::demangle_bytes`.
 
 ## Reuse

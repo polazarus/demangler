@@ -25,10 +25,13 @@ const BLOCK_PREFIXES: [&[u8]; 2] = [b"___block_descriptor_", b"__block_descripto
 /// Parse an Objective-C symbol name from raw bytes within `limits`.
 pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseError> {
     if symbol.is_empty() {
-        return Err(ParseError::new(ParseErrorKind::Invalid));
+        return Err(ParseError::new(ParseErrorKind::NotThisScheme));
     }
     let mut state = State::new(limits.cursor());
     let mut cursor = Cursor::new(symbol, 0, &mut state)?;
+    if !has_prefix(symbol) {
+        return Err(ParseError::new(ParseErrorKind::NotThisScheme));
+    }
     charge(&mut cursor, symbol.len())?;
     check_brackets(&mut cursor)?;
 
@@ -47,6 +50,20 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     }
     let tree = parse_metadata(symbol, &mut cursor)?;
     Ok(Ast { tree, suffix: "" })
+}
+
+/// True when `symbol` starts like one of the name families.
+fn has_prefix(symbol: &[u8]) -> bool {
+    let metadata = strip_abi2_decoration(symbol);
+    [b"-[", b"+["]
+        .iter()
+        .any(|prefix| symbol.starts_with(*prefix))
+        || BLOCK_PREFIXES
+            .iter()
+            .any(|prefix| symbol.starts_with(prefix))
+        || OBJC_PREFIXES
+            .iter()
+            .any(|prefix| metadata.starts_with(prefix))
 }
 
 /// A node with text.

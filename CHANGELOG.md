@@ -75,7 +75,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`foo() (.cold)`). Microsoft C++ and OCaml names lost it, a Delphi name took it for a
   part of a type, and Fortran, JNI, Objective-C, Kotlin/Native and legacy C++ names with
   one were rejected.
+- A scheme whose backend is not compiled in fails with the new `Error::NotCompiled`,
+  not with "invalid mangling".
+- A name without the prefix or shape of the scheme asked for is always
+  `ParseErrorKind::NotThisScheme`; Ada, Fortran, Delphi, OCaml, Objective-C and forced
+  C++, Rust and Swift schemes could say `Invalid`. Go and Ada names have no prefix, so
+  that a bad character is still `Invalid`.
 - The body of a C++ or D lambda is a `SymbolKind::Closure`, as in Rust and Swift.
+- Rename `demangle_bytes_with_scheme` and `demangle_bytes_with_language` to
+  `demangle_with_scheme_bytes` and `demangle_with_language_bytes`, like every other
+  method for bytes. The former names are deprecated.
+- `rust::parse`, `objc::parse` and `jni::parse` ignore linker suffixes as `Demangler`
+  does.
+- `Scheme`, `Language` and `BudgetKind` can be padded (`{scheme:<12}`), and the `Debug`
+  text of a `ParseError` without an offset says so.
 - Speed up Swift parsing: about twice as fast with a reused `Demangler`.
 
 ### Fixed

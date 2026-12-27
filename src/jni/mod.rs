@@ -176,6 +176,9 @@ impl<'a> Ast<'a> {
 
 /// Parse a JNI native-method name into a reusable [`Ast`].
 ///
+/// A ThinLTO `.llvm.<hex>` suffix and a GNU symbol-version `@` suffix are
+/// ignored, as [`crate::Demangler`] does.
+///
 /// `budget` overrides the compiled-in limits per dimension, exactly as on a
 /// [`Demangler`](crate::Demangler): [`Budget::default`](crate::Budget::default)
 /// keeps them, and every value is clamped to
@@ -189,6 +192,7 @@ impl<'a> Ast<'a> {
 /// deeper than `MAX_DEPTH`; and [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) when the input
 /// or work budget is exceeded.
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, crate::ParseError> {
+    let symbol = crate::scheme::strip_linker_suffixes(symbol, crate::Scheme::Jni);
     parse_bytes_with_budget(symbol, budget.effective(crate::Scheme::Jni))
 }
 

@@ -128,7 +128,7 @@ fn jni_does_not_claim_invalid_identifier_bytes() {
     assert_eq!(demangled.scheme(), Scheme::Unknown);
     assert_eq!(demangled.to_string(), "Java_com_example_Foo_b\\xffar__I");
     let error = Demangler::new()
-        .demangle_bytes_with_scheme(Scheme::Jni, symbol)
+        .demangle_with_scheme_bytes(Scheme::Jni, symbol)
         .expect_err("the forced JNI backend must reject the byte");
     assert!(
         matches!(error, demangler::Error::Parse { scheme: Scheme::Jni, error: err_detail } if err_detail.budget_kind().is_none())
@@ -151,7 +151,7 @@ fn delphi_does_not_claim_invalid_identifier_bytes() {
         "DELPHI_PROBE_$$_UNITPROC$LONGIN\\xffT"
     );
     let error = Demangler::new()
-        .demangle_bytes_with_scheme(Scheme::Delphi, symbol)
+        .demangle_with_scheme_bytes(Scheme::Delphi, symbol)
         .expect_err("the forced Delphi backend must reject the byte");
     assert!(
         matches!(error, demangler::Error::Parse { scheme: Scheme::Delphi, error: err_detail } if err_detail.budget_kind().is_none())
@@ -170,7 +170,7 @@ fn ocaml_does_not_claim_invalid_identifier_bytes() {
     assert_eq!(demangled.scheme(), Scheme::Unknown);
     assert_eq!(demangled.to_string(), "camlPro\\xffbe");
     let error = Demangler::new()
-        .demangle_bytes_with_scheme(Scheme::OCaml, symbol)
+        .demangle_with_scheme_bytes(Scheme::OCaml, symbol)
         .expect_err("the forced OCaml backend must reject the byte");
     assert!(
         matches!(error, demangler::Error::Parse { scheme: Scheme::OCaml, error: err_detail } if err_detail.budget_kind().is_none())

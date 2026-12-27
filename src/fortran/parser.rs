@@ -39,7 +39,7 @@ const MAIN_PROGRAM: &[u8] = b"MAIN__";
 pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseError> {
     let symbol = crate::scheme::strip_decorations_bytes(symbol);
     if symbol.is_empty() {
-        return Err(ParseError::new(ParseErrorKind::Invalid));
+        return Err(ParseError::new(ParseErrorKind::NotThisScheme));
     }
     if symbol.len() > limits.input {
         return Err(ParseError::budget(BudgetKind::Input));
@@ -68,8 +68,13 @@ fn classify(symbol: &[u8]) -> Result<Tree<'_>, ParseError> {
         // A `__` prefix is the module form. There is no external reading of it
         // (a Fortran name starts with a letter), so a malformed module symbol is
         // an error instead of falling through to the external rule.
-        let (module, member) =
-            module_shape(symbol).ok_or(ParseError::new(ParseErrorKind::Invalid))?;
+        let (module, member) = module_shape(symbol).ok_or_else(|| {
+            ParseError::new(if find(symbol, MODULE_MARKER).is_some() {
+                ParseErrorKind::Invalid
+            } else {
+                ParseErrorKind::NotThisScheme
+            })
+        })?;
         // A user entity is a lowercase identifier. The generated derived-type
         // helpers start with `__` and carry the type name in gfortran's
         // capitalized spelling, so they are matched before the identifier rule.
@@ -190,7 +195,7 @@ fn split_module(body: &[u8]) -> Option<(&[u8], &[u8])> {
 fn external_name(symbol: &[u8]) -> Result<Tree<'_>, ParseError> {
     let base = symbol
         .strip_suffix(b"_")
-        .ok_or(ParseError::new(ParseErrorKind::Invalid))?;
+        .ok_or(ParseError::new(ParseErrorKind::NotThisScheme))?;
     if let Some(without_second) = base.strip_suffix(b"_")
         && without_second.contains(&b'_')
     {

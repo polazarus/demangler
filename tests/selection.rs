@@ -304,9 +304,7 @@ fn a_disabled_scheme_fails_and_falls_through() {
         .allow(Scheme::D)
         .demangle("_Dmain")
         .expect_err("the D backend is not compiled in");
-    assert!(
-        matches!(error, Error::Parse { scheme: Scheme::D, error: err_detail } if err_detail.budget_kind().is_none())
-    );
+    assert!(matches!(error, Error::NotCompiled { scheme: Scheme::D }));
 
     // With a later candidate the selection falls through to it.
     let plain = demangler

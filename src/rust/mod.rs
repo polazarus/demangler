@@ -225,6 +225,7 @@ pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, ParseError
     } else {
         crate::Scheme::RustLegacy
     };
+    let symbol = crate::scheme::strip_linker_suffixes(symbol, scheme);
     parse_bytes_with_budget(symbol, budget.effective(scheme))
 }
 
@@ -262,6 +263,15 @@ pub(crate) fn is_v0_prefix_bytes(symbol: &[u8]) -> bool {
     }
     // An encoding version, or a path that ends early, is for the parser to reject.
     matches!(rest, [] | [b'0'..=b'9' | b'C' | b'N' | b'Y' | b'B', ..])
+}
+
+/// True when `symbol` has a prefix of `scheme`, a Rust one.
+pub(crate) fn may_be(symbol: &[u8], scheme: crate::Scheme) -> bool {
+    if scheme == crate::Scheme::RustV0 {
+        v0::prefix(symbol).is_some()
+    } else {
+        legacy::prefix(symbol).is_some()
+    }
 }
 
 /// True for a legacy rustc byte symbol with a trailing crate hash, which a clone

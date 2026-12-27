@@ -108,7 +108,7 @@ fn check_one(name: &str, symbol: &[u8], scheme: Option<Scheme>) {
             scheme
                 .map_or_else(
                     || demangler.demangle_bytes(&bytes),
-                    |scheme| demangler.demangle_bytes_with_scheme(scheme, &bytes),
+                    |scheme| demangler.demangle_with_scheme_bytes(scheme, &bytes),
                 )
                 .map_or(0, |demangled| {
                     demangled.to_string().len() + view(&demangled)

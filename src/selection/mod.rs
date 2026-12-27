@@ -188,7 +188,9 @@ impl Selection {
     ///
     /// Returns [`Error::Parse`] when exactly one scheme was a candidate
     /// and it rejected the symbol, and [`Error::NoMatchingScheme`] when several
-    /// candidates were tried and all of them failed.
+    /// candidates were tried and all of them failed. If one of these exceeded its
+    /// budget, that [`Error::Parse`] is returned instead: a larger budget may
+    /// help. [`Error::NotCompiled`] says that no candidate is compiled in.
     pub fn demangle<'a>(&self, symbol: &'a str) -> Result<Demangled<'a>, Error> {
         self.demangle_bytes(symbol.as_bytes())
     }
@@ -202,7 +204,9 @@ impl Selection {
     ///
     /// Returns [`Error::Parse`] when exactly one scheme was a candidate
     /// and it rejected the symbol, and [`Error::NoMatchingScheme`] when several
-    /// candidates were tried and all of them failed.
+    /// candidates were tried and all of them failed. If one of these exceeded its
+    /// budget, that [`Error::Parse`] is returned instead: a larger budget may
+    /// help. [`Error::NotCompiled`] says that no candidate is compiled in.
     pub fn demangle_bytes<'a>(&self, symbol: &'a [u8]) -> Result<Demangled<'a>, Error> {
         if self.allowed.is_empty() {
             return self.demangler.demangle_bytes(symbol);
@@ -228,11 +232,13 @@ impl Selection {
         let mut attempted = 0_usize;
         let mut last_error = Error::parse(Scheme::Unknown, crate::ParseErrorKind::NotThisScheme);
         let mut budget_error = None;
+        let mut compiled = false;
         for scheme in self.candidates() {
             attempted += 1;
             match self.demangler.dispatch_bytes(scheme, symbol, false) {
                 Ok(demangled) => return Ok(demangled),
                 Err(error) => {
+                    compiled |= !matches!(error, Error::NotCompiled { .. });
                     last_error = error;
                     if budget_error.is_none() && error.budget_kind().is_some() {
                         budget_error = Some(error);
@@ -240,7 +246,7 @@ impl Selection {
                 }
             }
         }
-        if attempted == 1 {
+        if attempted == 1 || !compiled {
             Err(last_error)
         } else if let Some(error) = budget_error {
             // A capacity failure is not a scheme-selection failure: the caller

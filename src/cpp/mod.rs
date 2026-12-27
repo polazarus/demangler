@@ -655,6 +655,18 @@ fn dispatch_scheme(symbol: &[u8]) -> Scheme {
     Scheme::CppGnuV2
 }
 
+/// True when the prefix of `symbol` selects the parser of `scheme`.
+#[allow(
+    clippy::missing_const_for_fn,
+    reason = "const only when the Itanium and Microsoft checks are compiled out"
+)]
+pub(crate) fn may_be(symbol: &[u8], scheme: Scheme) -> bool {
+    match dispatch_scheme(symbol) {
+        Scheme::CppGnuV2 => !matches!(scheme, Scheme::CppItanium | Scheme::CppMsvc),
+        selected => selected == scheme,
+    }
+}
+
 /// Parse a C++ mangled name from raw bytes with one scheme's resolved budget.
 ///
 /// [`parse`] wraps this with [`DEFAULT_BUDGET`]; a [`crate::Demangler`]

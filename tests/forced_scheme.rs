@@ -1,7 +1,7 @@
 //! Forced-scheme entry points.
 //!
 //! [`Demangler::demangle_with_scheme`] and
-//! [`Demangler::demangle_bytes_with_scheme`] bypass detection for names whose
+//! [`Demangler::demangle_with_scheme_bytes`] bypass detection for names whose
 //! automatic detection is intentionally conservative. These tests pin the
 //! backend-validation, pass-through, feature-gating and COFF-integration
 //! semantics of the explicit entry points, plus the text/byte equivalence.
@@ -13,7 +13,7 @@ fn forced_c_and_unknown_are_plain_pass_through() {
     let demangler = Demangler::new();
     for scheme in [Scheme::C, Scheme::Unknown] {
         let demangled_symbol = demangler
-            .demangle_bytes_with_scheme(scheme, b"main")
+            .demangle_with_scheme_bytes(scheme, b"main")
             .unwrap();
         assert_eq!(demangled_symbol.scheme(), scheme);
         assert_eq!(demangled_symbol.to_string(), "main");
@@ -24,7 +24,7 @@ fn forced_c_and_unknown_are_plain_pass_through() {
     }
 
     let escaped = demangler
-        .demangle_bytes_with_scheme(Scheme::C, b"plain\xff")
+        .demangle_with_scheme_bytes(Scheme::C, b"plain\xff")
         .unwrap();
     assert_eq!(escaped.scheme(), Scheme::C);
     assert_eq!(escaped.to_string(), "plain\\xff");
@@ -96,7 +96,7 @@ fn text_and_byte_forms_produce_identical_output() {
             .demangle_with_scheme(scheme, symbol)
             .unwrap_or_else(|error| panic!("forced {scheme:?} text form failed: {error}"));
         let from_bytes = demangler
-            .demangle_bytes_with_scheme(scheme, symbol.as_bytes())
+            .demangle_with_scheme_bytes(scheme, symbol.as_bytes())
             .unwrap_or_else(|error| panic!("forced {scheme:?} byte form failed: {error}"));
 
         assert_eq!(from_text.scheme(), from_bytes.scheme(), "{scheme:?}");
@@ -118,7 +118,7 @@ fn forced_ada_accepts_general_external_names() {
     assert_ne!(Scheme::detect("pkg__subp"), Scheme::Ada);
 
     let demangled_symbol = demangler
-        .demangle_bytes_with_scheme(Scheme::Ada, b"pkg__subp")
+        .demangle_with_scheme_bytes(Scheme::Ada, b"pkg__subp")
         .expect("forced Ada name");
     assert_eq!(demangled_symbol.scheme(), Scheme::Ada);
     assert_eq!(demangled_symbol.language(), demangler::Language::Ada);
@@ -138,7 +138,7 @@ fn forced_fortran_accepts_external_names() {
     assert_ne!(Scheme::detect("foo_"), Scheme::Fortran);
 
     let demangled_symbol = demangler
-        .demangle_bytes_with_scheme(Scheme::Fortran, b"foo_")
+        .demangle_with_scheme_bytes(Scheme::Fortran, b"foo_")
         .expect("forced Fortran external name");
     assert_eq!(demangled_symbol.scheme(), Scheme::Fortran);
     assert_eq!(demangled_symbol.language(), demangler::Language::Fortran);
@@ -161,7 +161,7 @@ fn forced_delphi_routes_dotted_units() {
     assert_eq!(Scheme::detect(symbol), Scheme::Delphi);
 
     let demangled_symbol = demangler
-        .demangle_bytes_with_scheme(Scheme::Delphi, symbol.as_bytes())
+        .demangle_with_scheme_bytes(Scheme::Delphi, symbol.as_bytes())
         .expect("forced Delphi name");
     assert_eq!(demangled_symbol.scheme(), Scheme::Delphi);
     assert_eq!(demangled_symbol.language(), demangler::Language::Delphi);
@@ -182,7 +182,7 @@ fn forced_ocaml_is_validated_by_the_ocaml_backend() {
     let demangler = Demangler::new();
     // OCaml detection is precision-only. The forced entry point must route to
     // the OCaml backend and must never fall through to plain C.
-    match demangler.demangle_bytes_with_scheme(Scheme::OCaml, b"camlFoo.bar_1") {
+    match demangler.demangle_with_scheme_bytes(Scheme::OCaml, b"camlFoo.bar_1") {
         Ok(demangled_symbol) => {
             assert_eq!(demangled_symbol.scheme(), Scheme::OCaml);
             assert_eq!(demangled_symbol.language(), demangler::Language::OCaml);
@@ -325,7 +325,7 @@ fn forced_scheme_still_validates_the_backend() {
     // Forcing a scheme bypasses detection, not parsing: a malformed Ada name
     // is an error rather than a C pass-through.
     assert!(
-        matches!(Demangler::new().demangle_bytes_with_scheme(Scheme::Ada, b"ada__Foo"), Err(Error::Parse { scheme: Scheme::Ada, error: err_detail }) if err_detail.budget_kind().is_none())
+        matches!(Demangler::new().demangle_with_scheme_bytes(Scheme::Ada, b"ada__Foo"), Err(Error::Parse { scheme: Scheme::Ada, error: err_detail }) if err_detail.budget_kind().is_none())
     );
 }
 
@@ -333,11 +333,20 @@ fn forced_scheme_still_validates_the_backend() {
 #[test]
 fn forced_disabled_ada_scheme_is_rejected() {
     let demangler = Demangler::new();
-    assert!(
-        matches!(demangler.demangle_bytes_with_scheme(Scheme::Ada, b"pkg__subp"), Err(Error::Parse { scheme: Scheme::Ada, error: err_detail }) if err_detail.budget_kind().is_none())
+    let expected = Error::NotCompiled {
+        scheme: Scheme::Ada,
+    };
+    assert_eq!(
+        demangler
+            .demangle_with_scheme_bytes(Scheme::Ada, b"pkg__subp")
+            .unwrap_err(),
+        expected
     );
-    assert!(
-        matches!(demangler.demangle_with_scheme(Scheme::Ada, "pkg__subp"), Err(Error::Parse { scheme: Scheme::Ada, error: err_detail }) if err_detail.budget_kind().is_none())
+    assert_eq!(
+        demangler
+            .demangle_with_scheme(Scheme::Ada, "pkg__subp")
+            .unwrap_err(),
+        expected
     );
 }
 
@@ -345,11 +354,18 @@ fn forced_disabled_ada_scheme_is_rejected() {
 #[test]
 fn forced_disabled_d_scheme_is_rejected() {
     let demangler = Demangler::new();
-    assert!(
-        matches!(demangler.demangle_bytes_with_scheme(Scheme::D, b"_Dmain"), Err(Error::Parse { scheme: Scheme::D, error: err_detail }) if err_detail.budget_kind().is_none())
+    let expected = Error::NotCompiled { scheme: Scheme::D };
+    assert_eq!(
+        demangler
+            .demangle_with_scheme_bytes(Scheme::D, b"_Dmain")
+            .unwrap_err(),
+        expected
     );
-    assert!(
-        matches!(demangler.demangle_with_scheme(Scheme::D, "_Dmain"), Err(Error::Parse { scheme: Scheme::D, error: err_detail }) if err_detail.budget_kind().is_none())
+    assert_eq!(
+        demangler
+            .demangle_with_scheme(Scheme::D, "_Dmain")
+            .unwrap_err(),
+        expected
     );
 }
 
@@ -357,7 +373,7 @@ fn forced_disabled_d_scheme_is_rejected() {
 #[test]
 fn forced_scheme_peels_generic_coff_decorations() {
     let demangled = Demangler::new()
-        .demangle_bytes_with_scheme(Scheme::C, b"_foo@8")
+        .demangle_with_scheme_bytes(Scheme::C, b"_foo@8")
         .expect("forced C with a stdcall decoration");
     assert_eq!(demangled.scheme(), Scheme::C);
     assert_eq!(demangled.to_string(), "foo");
@@ -388,7 +404,7 @@ fn forced_scheme_accepts_target_decoded_coff_forms() {
     let decoration = coff::parse_for(b"_foo", Target::X86).expect("x86 decoration");
     assert_eq!(decoration.kind(), DecorationKind::LeadingUnderscore);
     let demangled = Demangler::new()
-        .demangle_bytes_with_scheme(Scheme::C, decoration.symbol())
+        .demangle_with_scheme_bytes(Scheme::C, decoration.symbol())
         .expect("forced C name");
     assert_eq!(demangled.to_string(), "foo");
 }

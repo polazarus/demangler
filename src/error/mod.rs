@@ -19,6 +19,12 @@ pub enum Error {
         error: ParseError,
     },
 
+    /// The backend for `scheme` is not compiled in: its Cargo feature is off.
+    NotCompiled {
+        /// The scheme that was asked for.
+        scheme: Scheme,
+    },
+
     /// Several candidate schemes were tried and none could demangle the
     /// symbol.
     ///
@@ -77,7 +83,7 @@ impl Error {
     #[must_use]
     pub const fn scheme(&self) -> Option<Scheme> {
         match self {
-            Self::Parse { scheme, .. } => Some(*scheme),
+            Self::Parse { scheme, .. } | Self::NotCompiled { scheme } => Some(*scheme),
             Self::NoMatchingScheme => None,
         }
     }
@@ -87,7 +93,7 @@ impl Error {
     pub const fn parse_error(&self) -> Option<ParseError> {
         match self {
             Self::Parse { error, .. } => Some(*error),
-            Self::NoMatchingScheme => None,
+            Self::NotCompiled { .. } | Self::NoMatchingScheme => None,
         }
     }
 
@@ -96,14 +102,14 @@ impl Error {
     pub const fn budget_kind(&self) -> Option<BudgetKind> {
         match self {
             Self::Parse { error, .. } => error.budget_kind(),
-            Self::NoMatchingScheme => None,
+            Self::NotCompiled { .. } | Self::NoMatchingScheme => None,
         }
     }
 }
 
 impl fmt::Display for BudgetKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+        f.pad(self.as_str())
     }
 }
 
@@ -118,6 +124,9 @@ impl fmt::Display for Error {
                 ),
                 None => write!(f, "invalid {} symbol: {error}", scheme.language().as_str()),
             },
+            Self::NotCompiled { scheme } => {
+                write!(f, "support for {scheme} symbols is not compiled in")
+            }
             Self::NoMatchingScheme => f.write_str("no selected scheme could demangle the symbol"),
         }
     }
@@ -133,7 +142,7 @@ impl core::error::Error for Error {}
 /// [`UnexpectedEnd`](ParseErrorKind::UnexpectedEnd). A parser that backtracks
 /// reports the alternative that failed last, so the offset is where it gave
 /// up, which is not always where the mistake is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ParseError {
     kind: ParseErrorKind,
     /// The offset, or [`NO_OFFSET`]: a `u32` keeps the error as small as the
@@ -245,6 +254,15 @@ impl fmt::Display for ParseErrorKind {
             Self::Unsupported => f.write_str("unsupported production"),
             Self::Budget(kind) => write!(f, "{kind} budget exceeded"),
         }
+    }
+}
+
+impl fmt::Debug for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ParseError")
+            .field("kind", &self.kind)
+            .field("offset", &self.offset())
+            .finish()
     }
 }
 

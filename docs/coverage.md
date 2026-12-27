@@ -327,7 +327,7 @@ prefix.
 ### Explicit schemes, selection and encodings
 
 `Demangler::demangle_with_scheme` (`&str`) and
-`Demangler::demangle_bytes_with_scheme` (`&[u8]`) bypass detection when the
+`Demangler::demangle_with_scheme_bytes` (`&[u8]`) bypass detection when the
 caller already knows the exact grammar. Forced schemes are exact: a name parsed
 by a different dialect or encoding is rejected with
 `Error::Parse` for the requested scheme instead of being retagged, and the

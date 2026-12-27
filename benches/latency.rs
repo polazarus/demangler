@@ -190,7 +190,7 @@ fn bench_forced(c: &mut Criterion) {
         let _ = group.bench_function(*name, |b| {
             b.iter(|| {
                 let demangled_symbol = demangler
-                    .demangle_bytes_with_scheme(black_box(*scheme), black_box(*symbol))
+                    .demangle_with_scheme_bytes(black_box(*scheme), black_box(*symbol))
                     .expect("forced benchmark symbol should demangle");
                 black_box(demangled_symbol)
             });

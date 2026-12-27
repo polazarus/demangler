@@ -42,7 +42,7 @@ pub fn parse_bytes<'a>(
     pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
     if symbol.is_empty() {
-        return Err(ParseError::new(ParseErrorKind::Invalid));
+        return Err(ParseError::new(ParseErrorKind::NotThisScheme));
     }
     let symbol = strip_platform_underscores(symbol);
     let (kind, body) =

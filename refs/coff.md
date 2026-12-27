@@ -346,7 +346,7 @@ path:
   such as `cold_plain.cold.1` is pass-through. Decoding the fragment into metadata therefore requires the
   declared target, which also gives the base name without the suffix.
 
-These names are exposed through `coff::parse_for` and then `Demangler::demangle_bytes_with_scheme` with the decoded
+These names are exposed through `coff::parse_for` and then `Demangler::demangle_with_scheme_bytes` with the decoded
 `Decoration::symbol`; global auto-detection intentionally stays conservative.
 
 ## Checksums

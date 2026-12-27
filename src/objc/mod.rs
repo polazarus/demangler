@@ -167,9 +167,8 @@ impl<'a> Ast<'a> {
 
 /// Parse an Objective-C symbol name into a reusable [`Ast`].
 ///
-/// `symbol` is expected to be decoration-free; [`crate::Demangler`] strips a
-/// ThinLTO `.llvm.<hex>` suffix and a GNU symbol-version `@` suffix before
-/// calling this parser.
+/// A ThinLTO `.llvm.<hex>` suffix and a GNU symbol-version `@` suffix are
+/// ignored, as [`crate::Demangler`] does.
 ///
 /// `budget` overrides the compiled-in limits per dimension, exactly as on a
 /// [`Demangler`](crate::Demangler): [`Budget::default`](crate::Budget::default)
@@ -184,6 +183,7 @@ impl<'a> Ast<'a> {
 /// `MAX_DEPTH`, and [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) when the input or work
 /// budget is exceeded.
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, crate::ParseError> {
+    let symbol = crate::scheme::strip_linker_suffixes(symbol, crate::Scheme::ObjC);
     parse_bytes_with_budget(symbol, budget.effective(crate::Scheme::ObjC))
 }
 

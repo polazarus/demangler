@@ -6,6 +6,9 @@ use super::*;
 fn shape_errors_reject_the_whole_symbol() {
     // The grammar classifies the whole symbol, so a rejection has no offset.
     let error = parse_bytes_with_budget(b"foo", DEFAULT_BUDGET).unwrap_err();
+    assert_eq!(error.kind(), crate::ParseErrorKind::NotThisScheme);
+    assert_eq!(error.offset(), None);
+    let error = parse_bytes_with_budget(b"__m_MOD_", DEFAULT_BUDGET).unwrap_err();
     assert_eq!(error.kind(), crate::ParseErrorKind::Invalid);
     assert_eq!(error.offset(), None);
 }

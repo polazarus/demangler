@@ -1069,7 +1069,7 @@ fn language_and_scheme_convenience_methods() {
     );
     assert_eq!(
         demangler
-            .demangle_bytes_with_language(Language::Cpp, b"_ZN3Foo3barEv")
+            .demangle_with_language_bytes(Language::Cpp, b"_ZN3Foo3barEv")
             .unwrap()
             .to_string(),
         "Foo::bar()"

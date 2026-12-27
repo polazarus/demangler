@@ -285,15 +285,40 @@ impl Scheme {
     }
 }
 
+impl Scheme {
+    /// True when the backend for this scheme is compiled in.
+    pub(crate) const fn is_compiled(self) -> bool {
+        match self {
+            Self::C | Self::Unknown => true,
+            Self::RustLegacy | Self::RustV0 => cfg!(feature = "rust"),
+            Self::CppItanium => cfg!(feature = "cpp-itanium"),
+            Self::CppMsvc => cfg!(feature = "cpp-msvc"),
+            Self::CppGnuV2 | Self::CppArm | Self::CppEdg | Self::CppHp => {
+                cfg!(feature = "cpp-gnu-v2")
+            }
+            Self::SwiftStable | Self::SwiftLegacy => cfg!(feature = "swift"),
+            Self::Go => cfg!(feature = "go"),
+            Self::ObjC => cfg!(feature = "objc"),
+            Self::KotlinNative => cfg!(feature = "kotlin-native"),
+            Self::D => cfg!(feature = "d"),
+            Self::Jni => cfg!(feature = "jni"),
+            Self::Ada => cfg!(feature = "ada"),
+            Self::Fortran => cfg!(feature = "fortran"),
+            Self::Delphi => cfg!(feature = "delphi"),
+            Self::OCaml => cfg!(feature = "ocaml"),
+        }
+    }
+}
+
 impl core::fmt::Display for Scheme {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(self.as_str())
+        f.pad(self.as_str())
     }
 }
 
 impl core::fmt::Display for Language {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(self.as_str())
+        f.pad(self.as_str())
     }
 }
 
@@ -492,6 +517,13 @@ pub fn split_linker_suffixes<'a>(name: &'a [u8], rule: SuffixRule) -> LinkerSpli
         thin_lto: non_empty(thin_lto).and_then(|bytes| core::str::from_utf8(bytes).ok()),
         version: non_empty(version_before).or_else(|| non_empty(version_after)),
     }
+}
+
+/// `name` without the linker suffixes that [`crate::Demangler`] strips for
+/// `scheme`, so that a backend's `parse` takes the same names.
+#[allow(dead_code, reason = "only some backends use it")]
+pub fn strip_linker_suffixes(name: &[u8], scheme: Scheme) -> &[u8] {
+    split_linker_suffixes(name, SuffixRule::for_scheme(scheme)).symbol
 }
 
 /// Strip a trailing `.llvm.<hex>` ThinLTO suffix from a byte string.

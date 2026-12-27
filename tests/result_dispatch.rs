@@ -78,7 +78,7 @@ fn forced_scheme_shares_the_coff_peel_and_pass_through() {
     // The detected and forced paths must agree on the decoration metadata.
     let detected = demangler.demangle("__imp__foo@8").unwrap();
     let forced = demangler
-        .demangle_bytes_with_scheme(Scheme::C, b"__imp__foo@8")
+        .demangle_with_scheme_bytes(Scheme::C, b"__imp__foo@8")
         .unwrap();
     assert_eq!(forced.scheme(), detected.scheme());
     assert_eq!(forced.to_string(), detected.to_string());
@@ -97,7 +97,7 @@ fn forced_scheme_shares_the_coff_peel_and_pass_through() {
 fn forced_cpp_keeps_a_peeled_decoration_and_cpp_text() {
     let demangler = Demangler::new();
     let forced = demangler
-        .demangle_bytes_with_scheme(Scheme::CppItanium, b"__imp__Z3foov")
+        .demangle_with_scheme_bytes(Scheme::CppItanium, b"__imp__Z3foov")
         .expect("forced C++ with an import decoration");
     assert_eq!(forced.scheme(), Scheme::CppItanium);
     assert_eq!(forced.to_string(), "foo()");
