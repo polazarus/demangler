@@ -108,6 +108,8 @@
 //! - bytecode global-table names: they are not linker symbols, and the bytecode
 //!   compiler's spelling is not verified here;
 //! - local labels (`.L…`) and anything else the assembler emits;
+//! - members named by OCaml 4 (`camlStdlib__List__map_11`), except a functor
+//!   (`camlLib__Make_12`), which looks like a unit of OCaml 5;
 //! - the Mach-O/PE spelling of the path separator: only the `.` form the ELF
 //!   fixture produces is verified, so a `camlFoo__bar_1` name is not claimed;
 //! - OCaml type, arity and signature information, which the linker name does not

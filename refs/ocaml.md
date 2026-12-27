@@ -253,7 +253,11 @@ The first slice rejects, rather than guesses:
   compiler's spelling is not verified here;
 - the Mach-O/PE spelling of the path separator: only the `.` form the ELF
   fixture produces is verified, so a `camlFoo__bar_1` name is not claimed;
-- OCaml 4.x: the corpus is pinned to 5.3.0 and nothing older was measured;
+- OCaml 4.x: the corpus is pinned to 5.3.0 and nothing older was measured. What
+  follows the last `__` of a name without a dot is taken for a member of OCaml 4 if it
+  is a stamped name, a marker or a number, and does not start with an upper-case
+  letter (`camlStdlib__List__map_11`). A functor of OCaml 4 (`camlLib__Make_12`)
+  looks like a unit `lib__Make_12` and is read as one;
 - type, arity and signature information, which the linker name does not carry;
 - submodule paths, which the compiler flattens into the compilation-unit path;
 - overloaded or shadowed values: the stamp distinguishes them, and the printed

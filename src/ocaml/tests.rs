@@ -370,3 +370,29 @@ fn trees_are_values() {
     assert_ne!(ast.root(), copy.root());
     assert_eq!(copy.root().child_count(), 2);
 }
+
+#[test]
+fn rejects_the_members_of_ocaml_4() {
+    for symbol in [
+        "camlStdlib__List__map_11",
+        "camlStdlib__entry",
+        "camlStdlib__List__code_begin",
+        "camlStdlib__3",
+        "camlStdlib__$5e_101",
+        "camlFoo___x_12",
+    ] {
+        let error = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err();
+        assert_eq!(error.kind(), crate::ParseErrorKind::Unsupported, "{symbol}");
+        assert_ne!(crate::Scheme::detect(symbol), crate::Scheme::OCaml);
+    }
+    for (symbol, expected) in [
+        ("camlStdlib__List", "Stdlib__List"),
+        ("camlLib__helper", "Lib__helper"),
+        ("camlLib__Test_1", "Lib__Test_1"),
+        ("camlLib__", "Lib__"),
+        // A dot is only in names of OCaml 5.
+        ("camlLib__part_1.map_12", "Lib__part_1.map"),
+    ] {
+        assert_eq!(render(symbol), expected, "{symbol}");
+    }
+}

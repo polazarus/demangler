@@ -32,7 +32,7 @@
 use super::Ast;
 use super::node::{Kind, MarkerJoin, NodeData, ParseLimits, Tree};
 use crate::flat::Node;
-use crate::parse::{Cursor, State, split_clone_suffix};
+use crate::parse::{Cursor, State, rfind, split_clone_suffix};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
 /// The section markers the compiler emits around every unit's data.
@@ -84,7 +84,7 @@ fn pair<'a>(kind: Kind, data: NodeData, unit: &'a [u8], part: Kind, text: &'a [u
 pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseError> {
     let symbol = crate::scheme::strip_decorations_bytes(symbol);
     if symbol.is_empty() {
-        return Err(ParseError::new(ParseErrorKind::Invalid));
+        return Err(ParseError::new(ParseErrorKind::NotThisScheme));
     }
     if symbol.len() > limits.input {
         return Err(ParseError::budget(BudgetKind::Input));
@@ -101,7 +101,7 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     }
     let start = cursor.pos();
     if !cursor.starts_with(b"caml") {
-        return Err(cursor.invalid());
+        return Err(ParseError::new(ParseErrorKind::NotThisScheme));
     }
     advance(&mut cursor, 4)?;
 
@@ -136,6 +136,9 @@ fn parse_module<'a>(cursor: &mut Cursor<'a, '_>) -> Result<Tree<'a>, ParseError>
             let path = cursor
                 .bytes_between(start, cursor.pos())
                 .ok_or_else(|| cursor.invalid())?;
+            if is_older_member(path) {
+                return Err(ParseError::new(ParseErrorKind::Unsupported));
+            }
             return Ok(leaf(Kind::Unit, path));
         }
         if cursor.peek() != Some(b'.') {
@@ -317,6 +320,22 @@ fn parse_escape(cursor: &mut Cursor<'_, '_>) -> Result<(), ParseError> {
 /// True when `member` is one of the compiler's section markers.
 fn is_marker(member: &[u8]) -> bool {
     MARKERS.contains(&member)
+}
+
+/// True when `path` ends like a name from OCaml 4, which has `__` between a unit
+/// and its member: `Stdlib__List__map_11`, `Stdlib__entry`, `Stdlib__3`.
+///
+/// `Stdlib__List` is a unit in both, and `Lib__Test_1` is taken for one, though
+/// it might be a functor of OCaml 4.
+fn is_older_member(path: &[u8]) -> bool {
+    let Some(at) = rfind(path, DOUBLE_UNDERSCORE) else {
+        return false;
+    };
+    let member = path.get(at + DOUBLE_UNDERSCORE.len()..).unwrap_or_default();
+    !member.first().is_some_and(u8::is_ascii_uppercase)
+        && (is_marker(member)
+            || stamped_body(member).is_some()
+            || (!member.is_empty() && member.iter().all(u8::is_ascii_digit)))
 }
 
 /// The body of a stamped member, `<body>_<digits>`, without its stamp.

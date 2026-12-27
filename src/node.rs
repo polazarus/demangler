@@ -29,7 +29,7 @@ use core::hash::Hash;
 /// }
 /// # #[cfg(feature = "ocaml")]
 /// # {
-/// let ast = demangler::ocaml::parse(b"camlStdlib__List__map_11", Default::default()).unwrap();
+/// let ast = demangler::ocaml::parse(b"camlStdlib__List.map_11", Default::default()).unwrap();
 /// assert_eq!(size(ast.root(), 100), 1 + ast.root().child_count());
 /// # }
 /// ```

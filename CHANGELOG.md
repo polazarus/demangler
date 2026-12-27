@@ -78,6 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reject the names of members from OCaml 4, such as `camlStdlib__List__map_11`, which
+  were taken for a unit of that name.
 - C functions with a suffix of GCC or LLVM, such as `main.cold` or `foo.isra.0`, are C
   and no longer Go. Legacy Rust names with one are Rust and no longer C++.
 - `demangle` (the command) no longer stops, without an error, at the first line of its
