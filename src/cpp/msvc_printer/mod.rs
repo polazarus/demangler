@@ -156,9 +156,12 @@ impl QualSet {
     fn parse(node: NodeRef<'_>) -> Result<Self, PrintError> {
         let text = text(node)?;
         let mut set = Self::default();
-        let rest = if let Some(index) = text.find("__ptrauth(") {
-            set.ptrauth = Some(String::from(&text[index..]));
-            text.get(..index).unwrap_or("").trim_end()
+        let ptrauth = text
+            .find("__ptrauth(")
+            .and_then(|index| text.split_at_checked(index));
+        let rest = if let Some((before, ptrauth)) = ptrauth {
+            set.ptrauth = Some(String::from(ptrauth));
+            before.trim_end()
         } else {
             text
         };
@@ -242,9 +245,9 @@ fn split_modifiers(text: Option<&str>) -> Modifiers<'_> {
     }
     match conv {
         Some((start, end, token)) => Modifiers {
-            leading: text[..start].trim_end(),
+            leading: text.get(..start).unwrap_or_default().trim_end(),
             calling_conv: Some(token),
-            trailing: text[end..].trim_start(),
+            trailing: text.get(end..).unwrap_or_default().trim_start(),
         },
         None => Modifiers {
             leading: text.trim_end(),

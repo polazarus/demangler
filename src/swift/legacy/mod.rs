@@ -1012,7 +1012,8 @@ impl<'a> LegacyParser<'a, '_, '_> {
                 BasicEntity::Function => Kind::Function,
                 BasicEntity::Variable => Kind::Variable,
                 BasicEntity::Subscript => Kind::Subscript,
-                BasicEntity::Initializer => unreachable!(),
+                // Read above.
+                BasicEntity::Initializer => return None,
             }
         };
 

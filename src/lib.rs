@@ -165,6 +165,26 @@
 //! before demangling.
 
 #![no_std]
+// No name may stop the program. Tests may, so these are not in `Cargo.toml`.
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::expect_used,
+        clippy::panic,
+        clippy::string_slice,
+        clippy::unreachable,
+        clippy::unwrap_used
+    )
+)]
+// The crate builds without `std`, and its core without `alloc`.
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::alloc_instead_of_core,
+        clippy::std_instead_of_alloc,
+        clippy::std_instead_of_core
+    )
+)]
 
 #[cfg(any(
     feature = "cpp-itanium",

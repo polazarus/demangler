@@ -86,6 +86,7 @@ style = { level = "warn", priority = -1 }
 complexity = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 # Restriction-style lints that do not fit this crate.
+allow_attributes_without_reason = "warn"
 dbg_macro = "warn"
 decimal_literal_representation = "warn"
 explicit_auto_deref = "warn"
@@ -98,6 +99,7 @@ string_add = "warn"
 string_add_assign = "warn"
 to_string_in_format_args = "warn"
 todo = "warn"
+undocumented_unsafe_blocks = "warn"
 unimplemented = "warn"
 unnecessary_wraps = "warn"
 unseparated_literal_suffix = "warn"

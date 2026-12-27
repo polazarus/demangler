@@ -2389,13 +2389,12 @@ fn template_param_level_index(text: &str) -> Option<(usize, usize)> {
     let mut rest = text.strip_prefix('T')?;
     let mut level = 0;
     if let Some(after_level) = rest.strip_prefix('L') {
-        let underscore = after_level.find('_')?;
-        let digits = &after_level[..underscore];
+        let (digits, index) = after_level.split_once('_')?;
         if digits.is_empty() {
             return None;
         }
         level = parse_usize(digits)?.checked_add(1)?;
-        rest = &after_level[underscore + 1..];
+        rest = index;
     }
     let index = if rest == "_" {
         0

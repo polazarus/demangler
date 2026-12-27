@@ -77,7 +77,8 @@ behaviour lives in `docs/`; grammar provenance and corpora in `refs/`.
 
 - Edition 2024. Format with `cargo fmt --all`.
 - Lint levels live in `Cargo.toml` (`[lints.clippy]`, including `pedantic`,
-  and `[lints.rust]`), which only raises levels: never add a crate-wide
+  and `[lints.rust]`), and those that tests may break at the top of `lib.rs` and
+  `main.rs`. Both only raise levels: never add a crate-wide
   `allow`. Fix a warning when it is pertinent; otherwise use a local
   `#[expect(lint, reason = "...")]`. Use `#[allow(lint, reason = "...")]` only
   for a lint that fires in some feature sets and not others.

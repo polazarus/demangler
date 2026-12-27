@@ -46,7 +46,7 @@
         feature = "delphi",
         feature = "ocaml"
     )),
-    allow(dead_code)
+    allow(dead_code, reason = "each backend uses a part of it")
 )]
 
 mod clone;

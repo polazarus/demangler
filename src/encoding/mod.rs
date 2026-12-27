@@ -132,11 +132,10 @@ impl Encoding {
         while index < bytes.len() {
             if bytes[index] != b'\\' {
                 // Copy the whole non-escape run in one push.
-                let next = text[index..]
-                    .find('\\')
-                    .map_or(bytes.len(), |offset| index + offset);
-                decoded.push_str(&text[index..next]);
-                index = next;
+                let rest = text.get(index..).ok_or(EncodingError::InvalidEscape)?;
+                let run = rest.split_once('\\').map_or(rest, |(run, _)| run);
+                decoded.push_str(run);
+                index += run.len();
                 continue;
             }
             if bytes.get(index + 1) == Some(&b'\\') {

@@ -9,6 +9,18 @@
 //!   demangle --help        print this usage
 //!   demangle --version     print the version
 
+// No name may stop the program. Tests may, so these are not in `Cargo.toml`.
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::expect_used,
+        clippy::panic,
+        clippy::string_slice,
+        clippy::unreachable,
+        clippy::unwrap_used
+    )
+)]
+
 use std::ffi::OsString;
 use std::io::{self, BufRead, Write};
 
