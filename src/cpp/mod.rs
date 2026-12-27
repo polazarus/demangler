@@ -108,6 +108,7 @@ mod print_buffer;
 mod printer;
 mod text;
 
+use crate::role::Sink;
 use core::fmt;
 
 pub use graph::{ChildIter, Children};
@@ -412,6 +413,8 @@ pub(crate) enum Dialect {
 /// A [`fmt::Write`] sink that drops its input, for [`Ast::renders`].
 struct Discard;
 
+impl Sink for Discard {}
+
 impl fmt::Write for Discard {
     fn write_str(&mut self, _: &str) -> fmt::Result {
         Ok(())
@@ -575,6 +578,13 @@ impl fmt::Display for Ast<'_> {
     /// re-renders the retained tree; cache the text if it is printed
     /// repeatedly.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.print(f)
+    }
+}
+
+impl Ast<'_> {
+    /// Write the text into any sink.
+    pub(crate) fn print<W: Sink + ?Sized>(&self, f: &mut W) -> fmt::Result {
         match self.dialect {
             #[cfg(feature = "cpp-itanium")]
             Dialect::Itanium => printer::print(self, f),

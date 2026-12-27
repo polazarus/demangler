@@ -83,6 +83,7 @@ mod parser;
 mod printer;
 mod text;
 
+use crate::role::Sink;
 use core::fmt;
 
 pub use graph::{ChildIter, Children};
@@ -380,8 +381,12 @@ impl Ast<'_> {
     }
 
     /// Render the retained graph into `out`.
-    pub(crate) fn print<W: fmt::Write + ?Sized>(&self, out: &mut W) -> fmt::Result {
-        Printer::new(out).print(self.root())
+    pub(crate) fn print<W: Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
+        let mut printer = Printer::new(out);
+        if printer.has_roles() {
+            printer.name(names::own(self));
+        }
+        printer.print(self.root())
     }
 }
 

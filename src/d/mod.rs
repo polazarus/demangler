@@ -94,6 +94,7 @@ mod node;
 mod parser;
 mod printer;
 
+use crate::role::Sink;
 use core::fmt;
 
 use crate::arena::NodeId;
@@ -123,7 +124,7 @@ impl fmt::Display for Ast<'_> {
 
 impl Ast<'_> {
     /// Render the parsed symbol.
-    pub(crate) fn print<W: fmt::Write + ?Sized>(&self, out: &mut W) -> fmt::Result {
+    pub(crate) fn print<W: Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
         printer::print(self.root(), out)
     }
 }

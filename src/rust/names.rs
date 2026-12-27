@@ -141,6 +141,19 @@ fn self_type(node: NodeRef<'_>) -> Option<NodeRef<'_>> {
     }
 }
 
+/// The node that gives the symbol its name: the last part of its path.
+pub fn own(root: NodeRef<'_>) -> Option<NodeRef<'_>> {
+    if root.kind() == Kind::LegacyPath {
+        let mut elements = root.children().iter();
+        return elements.rfind(|element| !matches!(element.data(), NodeData::Hash(true)));
+    }
+    let mut item = root;
+    while item.kind() == Kind::GenericArgs {
+        item = item.children().first()?;
+    }
+    Some(item)
+}
+
 /// The kind of a parsed symbol, and its names.
 pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
     let root: NodeRef<'d> = ast.root();

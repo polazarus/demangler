@@ -394,6 +394,36 @@ const fn is_type_kind(kind: Kind) -> bool {
         )
 }
 
+/// The node whose text is the symbol's own name: an identifier, or a declaration
+/// such as `init` that has none.
+pub fn own<'d>(ast: &'d Ast<'_>) -> Option<NodeRef<'d>> {
+    let mut node = ast.root();
+    while let Some(inner) = subject(node) {
+        node = inner;
+    }
+    let _ = declaration(node)?;
+    let children = node.children();
+    let mut name = match node.kind() {
+        Kind::Module
+        | Kind::Identifier
+        | Kind::Subscript
+        | Kind::Allocator
+        | Kind::Constructor
+        | Kind::Deinitializer
+        | Kind::ExplicitClosure
+        | Kind::ImplicitClosure => return Some(node),
+        Kind::AnonymousContext | Kind::DependentAssociatedTypeRef => children.first()?,
+        Kind::Global => children.get(1)?.children().first()?,
+        _ => children.get(1)?,
+    };
+    while matches!(name.kind(), Kind::LocalDeclName | Kind::PrivateDeclName)
+        && let Some(inner) = name.children().get(1)
+    {
+        name = inner;
+    }
+    Some(name)
+}
+
 /// The kind of a parsed symbol, and its names.
 ///
 /// The outermost layer decides the kind, the innermost one the names.

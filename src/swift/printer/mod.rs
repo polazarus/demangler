@@ -11,8 +11,8 @@
 //! passed that gate prints completely into any working sink. The counters this
 //! module keeps are measurements for those tests, not limits.
 
+use crate::role::{Role, Sink};
 use core::fmt::{self, Write};
-use core::marker::PhantomData;
 
 use crate::swift::node::{
     Accessor, AttributeKind, AutoDiffCode, DeinitializerKind, GenericSpecializationKind, Global,
@@ -33,12 +33,13 @@ const fn operand_index(operand: GlobalOperand) -> u32 {
 }
 
 /// Printer state.
-pub struct Printer<'a, 'o, W: Write + ?Sized> {
+pub struct Printer<'a, 'o, W: Sink + ?Sized> {
     out: &'o mut W,
     depth: u16,
     max_depth: u16,
     visits: usize,
-    marker: PhantomData<&'a ()>,
+    /// The node that names the symbol, when the sink wants the roles.
+    name: Option<NodeRef<'a>>,
 }
 
 /// A sink that counts the bytes written through it.
@@ -46,13 +47,16 @@ pub struct Printer<'a, 'o, W: Write + ?Sized> {
 /// Only the differential tests need the count: the printer itself has no
 /// output limit, so nothing in the production path measures its own output.
 #[cfg(test)]
-struct CountingSink<'a, W: Write + ?Sized> {
+struct CountingSink<'a, W: Sink + ?Sized> {
     out: &'a mut W,
     written: usize,
 }
 
 #[cfg(test)]
-impl<W: Write + ?Sized> Write for CountingSink<'_, W> {
+impl<W: Sink + ?Sized> Sink for CountingSink<'_, W> {}
+
+#[cfg(test)]
+impl<W: Sink + ?Sized> Write for CountingSink<'_, W> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         self.out.write_str(text)?;
         self.written = self.written.saturating_add(text.len());
@@ -62,7 +66,7 @@ impl<W: Write + ?Sized> Write for CountingSink<'_, W> {
 
 /// Render a retained graph and return the printer's visit/depth/byte counts.
 #[cfg(test)]
-pub fn stats<W: Write + ?Sized>(
+pub fn stats<W: Sink + ?Sized>(
     ast: &crate::swift::Ast<'_>,
     out: &mut W,
 ) -> Result<(usize, u16, usize), fmt::Error> {
@@ -72,7 +76,7 @@ pub fn stats<W: Write + ?Sized>(
     Ok((printer.visits, printer.max_depth, sink.written))
 }
 
-impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
+impl<'a, 'o, W: Sink + ?Sized> Printer<'a, 'o, W> {
     /// Create a printer.
     pub(crate) const fn new(out: &'o mut W) -> Self {
         Self {
@@ -80,7 +84,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             depth: 0,
             max_depth: 0,
             visits: 0,
-            marker: PhantomData,
+            name: None,
         }
     }
 
@@ -95,9 +99,68 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         self.visits = self.visits.saturating_add(1);
         self.depth = self.depth.saturating_add(1);
         self.max_depth = self.max_depth.max(self.depth);
+        let before = self.out.set_role(self.role(node));
         let result = self.print_node(node);
+        let _ = self.out.set_role(before);
         self.depth = self.depth.saturating_sub(1);
         result
+    }
+
+    /// True when the sink uses the roles.
+    pub(crate) fn has_roles(&self) -> bool {
+        self.out.has_roles()
+    }
+
+    /// Give the role of the symbol's name to `name`.
+    pub(crate) const fn name(&mut self, name: Option<NodeRef<'a>>) {
+        self.name = name;
+    }
+
+    /// The role of what is written for `node` itself.
+    fn role(&self, node: NodeRef<'a>) -> Role {
+        match node.kind() {
+            Kind::Module
+            | Kind::Identifier
+            | Kind::InfixOperator
+            | Kind::PrefixOperator
+            | Kind::PostfixOperator => self.name_role(node),
+            Kind::BuiltinTypeName
+            | Kind::BuiltinVector
+            | Kind::DynamicSelf
+            | Kind::DependentGenericParamType
+            | Kind::ErrorType => Role::Type,
+            Kind::InOut
+            | Kind::Shared
+            | Kind::Owned
+            | Kind::Unowned
+            | Kind::Unmanaged
+            | Kind::Weak
+            | Kind::NoDerivative
+            | Kind::Sending
+            | Kind::Isolated
+            | Kind::CompileTimeLiteral
+            | Kind::ConstValue
+            | Kind::AsyncAnnotation
+            | Kind::ThrowsAnnotation
+            | Kind::Static
+            | Kind::Attribute => Role::Qualifier,
+            Kind::Suffix => Role::Suffix,
+            _ => Role::Text,
+        }
+    }
+
+    /// The role of the name of `node`, which is the symbol's or a scope.
+    fn name_role(&self, node: NodeRef<'a>) -> Role {
+        if self.name == Some(node) {
+            Role::Name
+        } else {
+            Role::Scope
+        }
+    }
+
+    /// Write `text`, the name of a declaration that has no identifier.
+    fn write_name(&mut self, node: NodeRef<'a>, text: &str) -> fmt::Result {
+        self.out.write_role(self.name_role(node), text)
     }
 
     fn write(&mut self, text: &str) -> fmt::Result {
@@ -1388,7 +1451,7 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             self.print(context)?;
             self.write(".")?;
         }
-        self.write("subscript")?;
+        self.write_name(id, "subscript")?;
         let code = id.accessor_code();
         if let Some(code) = code {
             self.write(accessor_name(code))?;
@@ -1442,13 +1505,13 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             context.map(NodeRef::kind),
             Some(Kind::Class | Kind::BoundGenericClass)
         );
-        match (id.deinitializer_kind(), is_class) {
-            (DeinitializerKind::Deallocating, true) => self.write(".__deallocating_deinit"),
-            (DeinitializerKind::IsolatedDeallocating, true) => {
-                self.write(".__isolated_deallocating_deinit")
-            }
-            _ => self.write(".deinit"),
-        }
+        self.write(".")?;
+        let name = match (id.deinitializer_kind(), is_class) {
+            (DeinitializerKind::Deallocating, true) => "__deallocating_deinit",
+            (DeinitializerKind::IsolatedDeallocating, true) => "__isolated_deallocating_deinit",
+            _ => "deinit",
+        };
+        self.write_name(id, name)
     }
 
     fn print_constructor(&mut self, id: NodeRef<'a>, kind: Kind) -> fmt::Result {
@@ -1468,9 +1531,9 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
             Some(Kind::Class | Kind::BoundGenericClass)
         );
         if kind == Kind::Allocator && is_class {
-            self.write("__allocating_init")?;
+            self.write_name(id, "__allocating_init")?;
         } else {
-            self.write("init")?;
+            self.write_name(id, "init")?;
         }
         self.print_entity_signature(id, false)?;
         if suffix {
@@ -1506,12 +1569,14 @@ impl<'a, 'o, W: Write + ?Sized> Printer<'a, 'o, W> {
         let context = id.child(0);
         let ty = id.child(1);
         let index = id.entity_index();
+        let before = self.out.set_role(self.name_role(id));
         if kind == Kind::ImplicitClosure {
             self.write("implicit closure #")?;
         } else {
             self.write("closure #")?;
         }
         write_number(&mut self.out, index.saturating_add(1))?;
+        let _ = self.out.set_role(before);
         if ty.is_some() {
             // A closure's type prints in function style only when it is a
             // function type; other types use the entity colon form.

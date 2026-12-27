@@ -1,5 +1,6 @@
 //! The suffixes that GCC and LLVM add to the name of a copy or part of a function.
 
+use crate::role::{Role, Sink};
 use core::fmt;
 
 /// Suffixes that have no number, or may have one.
@@ -42,11 +43,13 @@ fn strip_one(name: &[u8]) -> Option<&[u8]> {
 }
 
 /// Write a clone suffix after a name as ` (.cold)`, or nothing when it is empty.
-pub fn write_clone_suffix<W: fmt::Write + ?Sized>(out: &mut W, suffix: &str) -> fmt::Result {
+pub fn write_clone_suffix<W: Sink + ?Sized>(out: &mut W, suffix: &str) -> fmt::Result {
     if suffix.is_empty() {
         return Ok(());
     }
-    out.write_str(" (")?;
-    out.write_str(suffix)?;
-    out.write_str(")")
+    out.with_role(Role::Suffix, |out| {
+        out.write_str(" (")?;
+        out.write_str(suffix)?;
+        out.write_str(")")
+    })
 }

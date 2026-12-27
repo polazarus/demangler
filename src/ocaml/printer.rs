@@ -6,25 +6,32 @@
 //! stand for. A static-data label keeps its number, and a runtime helper is
 //! printed as it stands, because its linker name already is the C identifier.
 
+use crate::role::{Role, Sink};
 use core::fmt;
 
 use super::node::{MarkerJoin, NodeData, NodeRef};
 use crate::parse::{Escape, write_escaped};
 
 /// Render one parsed name.
-pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
+pub fn print<W: Sink + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
     if let Some(text) = root.text() {
-        return write_name(out, text);
+        return out.with_role(Role::Name, |out| write_name(out, text));
     }
     let join = match root.data() {
         NodeData::Join(join) => join,
         NodeData::None => MarkerJoin::Dot,
     };
+    let count = root.child_count();
     for (index, part) in root.children().iter().enumerate() {
         if index > 0 {
             out.write_str(join.as_str())?;
         }
-        write_name(out, part.text().unwrap_or_default())?;
+        let role = if index + 1 == count {
+            Role::Name
+        } else {
+            Role::Scope
+        };
+        out.with_role(role, |out| write_name(out, part.text().unwrap_or_default()))?;
     }
     Ok(())
 }

@@ -6,6 +6,7 @@ use core::fmt;
 use crate::encoding::{Encoding, EncodingError};
 #[cfg(feature = "encoding")]
 use crate::error::Error;
+use crate::role::{Parts, Role, Sink};
 use crate::scheme::{Language, Scheme};
 
 /// The demangled text of a symbol.
@@ -217,6 +218,70 @@ impl<'a> Demangled<'a> {
             EncodingError::Demangle(Error::parse(self.scheme, crate::ParseErrorKind::Invalid))
         })?;
         encoding.decode_identifier_escapes(&rendered)
+    }
+
+    /// Give each piece of the demangled text to `write`, with what it is.
+    ///
+    /// The pieces together are the text of [`Display`](fmt::Display). One name or
+    /// type can come in several pieces.
+    ///
+    /// ```
+    /// # #[cfg(feature = "cpp-itanium")] {
+    /// use demangler::{Demangler, Role};
+    ///
+    /// let demangled = Demangler::new().demangle("_ZN3foo3barEi").unwrap();
+    /// let mut names = Vec::new();
+    /// demangled.write_parts(&mut |role, text| {
+    ///     if role == Role::Name {
+    ///         names.push(text.to_string());
+    ///     }
+    ///     Ok(())
+    /// })?;
+    /// assert_eq!(names, ["bar"]);
+    /// # }
+    /// # Ok::<(), std::fmt::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `write`.
+    pub fn write_parts(&self, write: &mut dyn FnMut(Role, &str) -> fmt::Result) -> fmt::Result {
+        let mut parts = Parts::new(write);
+        self.print(&mut parts)
+    }
+
+    /// Write the text into any sink.
+    fn print<W: Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
+        match &self.text {
+            Text::Plain(text) => out.write_role(Role::Name, text),
+            Text::Bytes(bytes) => out.with_role(Role::Name, |out| {
+                crate::parse::write_escaped(out, bytes, crate::parse::Escape::Identifier)
+            }),
+            #[cfg(feature = "rust")]
+            Text::Rust(ast) => ast.print(out),
+            #[cfg(feature = "d")]
+            Text::D(parsed) => parsed.print(out),
+            #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+            Text::Cpp(parsed) => parsed.print(out),
+            #[cfg(feature = "swift")]
+            Text::Swift(parsed) => parsed.print(out),
+            #[cfg(feature = "go")]
+            Text::Go(parsed) => parsed.print(out),
+            #[cfg(feature = "objc")]
+            Text::ObjC(parsed) => parsed.print(out),
+            #[cfg(feature = "kotlin-native")]
+            Text::KotlinNative(parsed) => parsed.print(out),
+            #[cfg(feature = "jni")]
+            Text::Jni(parsed) => parsed.print(out),
+            #[cfg(feature = "ada")]
+            Text::Ada(parsed) => parsed.print(out),
+            #[cfg(feature = "fortran")]
+            Text::Fortran(parsed) => parsed.print(out),
+            #[cfg(feature = "delphi")]
+            Text::Delphi(parsed) => parsed.print(out),
+            #[cfg(feature = "ocaml")]
+            Text::OCaml(parsed) => parsed.print(out),
+        }
     }
 
     /// Decoded PE/COFF decoration metadata, when the input was decorated.
@@ -582,34 +647,9 @@ pub enum AstRef<'d, 'a> {
 impl fmt::Display for Demangled<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.text {
-            Text::Plain(text) => f.write_str(text),
-            Text::Bytes(bytes) => {
-                crate::parse::write_escaped(f, bytes, crate::parse::Escape::Identifier)
-            }
             #[cfg(feature = "rust")]
-            Text::Rust(text) => fmt::Display::fmt(text, f),
-            #[cfg(feature = "d")]
-            Text::D(parsed) => fmt::Display::fmt(parsed, f),
-            #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
-            Text::Cpp(parsed) => fmt::Display::fmt(parsed, f),
-            #[cfg(feature = "swift")]
-            Text::Swift(parsed) => parsed.print(f),
-            #[cfg(feature = "go")]
-            Text::Go(parsed) => parsed.print(f),
-            #[cfg(feature = "objc")]
-            Text::ObjC(parsed) => parsed.print(f),
-            #[cfg(feature = "kotlin-native")]
-            Text::KotlinNative(parsed) => parsed.print(f),
-            #[cfg(feature = "jni")]
-            Text::Jni(parsed) => fmt::Display::fmt(parsed, f),
-            #[cfg(feature = "ada")]
-            Text::Ada(parsed) => fmt::Display::fmt(parsed, f),
-            #[cfg(feature = "fortran")]
-            Text::Fortran(parsed) => fmt::Display::fmt(parsed, f),
-            #[cfg(feature = "delphi")]
-            Text::Delphi(parsed) => fmt::Display::fmt(parsed, f),
-            #[cfg(feature = "ocaml")]
-            Text::OCaml(parsed) => fmt::Display::fmt(parsed, f),
+            Text::Rust(ast) => fmt::Display::fmt(ast, f),
+            _ => self.print(f),
         }
     }
 }

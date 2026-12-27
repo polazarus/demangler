@@ -122,6 +122,8 @@ fn shared_graph_prints_completely() {
 
 struct FailingSink;
 
+impl crate::role::Sink for FailingSink {}
+
 impl core::fmt::Write for FailingSink {
     fn write_str(&mut self, _text: &str) -> core::fmt::Result {
         Err(core::fmt::Error)

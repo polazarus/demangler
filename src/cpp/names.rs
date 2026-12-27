@@ -9,6 +9,7 @@ use core::fmt;
 use super::node::{Kind, NodeRef};
 use super::{Ast, Dialect};
 use crate::SymbolKind;
+use crate::role::Role;
 
 /// One C++ name.
 #[derive(Debug, Clone, Copy)]
@@ -296,6 +297,59 @@ pub fn describe<'d>(ast: &'d Ast<'_>) -> (SymbolKind, Names<'d>) {
         _ => (SymbolKind::CompilerGenerated, subject.and_then(named)),
     };
     (kind, Names::new(dialect, node))
+}
+
+/// The node that gives a symbol its name: the innermost part of it.
+pub fn own<'d>(ast: &'d Ast<'_>) -> Option<NodeRef<'d>> {
+    let Some(Place::Node(mut node)) = describe(ast).1.current else {
+        return None;
+    };
+    loop {
+        node = match node.kind() {
+            Kind::NestedName | Kind::LocalName => node.children().last()?,
+            Kind::Encoding
+            | Kind::Function
+            | Kind::MemberFunction
+            | Kind::Data
+            | Kind::Variable
+            | Kind::Name
+            | Kind::UnqualifiedName
+            | Kind::AbiTag
+            | Kind::FriendName
+            | Kind::VendorType => node.children().first()?,
+            _ => return Some(node),
+        };
+    }
+}
+
+/// The role of what the printers write for `node` itself. `own` names the symbol.
+pub fn role(node: NodeRef<'_>, own: Option<NodeRef<'_>>) -> Role {
+    if own == Some(node) {
+        return Role::Name;
+    }
+    match node.kind() {
+        Kind::Identifier
+        | Kind::CtorDtorName
+        | Kind::OperatorName
+        | Kind::Lambda
+        | Kind::UnnamedType
+        | Kind::StructuredBinding => Role::Scope,
+        Kind::Substitution if node.text() == Some("std") => Role::Scope,
+        Kind::Substitution | Kind::BuiltinType => Role::Type,
+        Kind::PointerType
+        | Kind::ReferenceType
+        | Kind::RvalueReferenceType
+        | Kind::QualifiedType
+        | Kind::MemberPointerType
+        | Kind::PostfixQualifiedType
+        | Kind::VendorExtQualifier
+        | Kind::ElaboratedType
+        | Kind::TaggedType
+        | Kind::ExceptionSpec
+        | Kind::ComplexType => Role::Qualifier,
+        Kind::DotSuffix | Kind::AllocToken => Role::Suffix,
+        _ => Role::Text,
+    }
 }
 
 /// The kind a function's own name gives away, if it does.

@@ -5,6 +5,7 @@
 //! a bounded `String` only when the input contains one. Text is rendered from
 //! symbol bytes, so a name that is not valid UTF-8 prints `\xNN` escapes.
 
+use crate::role::{Role, Sink};
 use core::fmt;
 
 use super::node::{Kind, NodeData, NodeRef};
@@ -22,7 +23,7 @@ fn write_unescaped<W: fmt::Write + ?Sized>(f: &mut W, bytes: &[u8]) -> fmt::Resu
 }
 
 /// Write a name of GCC's compiler, with its escapes decoded.
-fn print_gccgo<W: fmt::Write + ?Sized>(root: NodeRef<'_>, f: &mut W) -> fmt::Result {
+fn print_gccgo<W: Sink + ?Sized>(root: NodeRef<'_>, f: &mut W) -> fmt::Result {
     match (root.kind(), root.data()) {
         (Kind::GccgoType, _) => f.write_str("type..")?,
         (Kind::GccgoInterfaceTable, NodeData::Pointer) => f.write_str("pimt..")?,
@@ -36,13 +37,18 @@ fn print_gccgo<W: fmt::Write + ?Sized>(root: NodeRef<'_>, f: &mut W) -> fmt::Res
             Kind::Name | Kind::Internal => ".",
             _ => "..",
         })?;
-        f.write_str(&gccgo_decoded(part.text().unwrap_or_default()))?;
+        let role = match part.kind() {
+            Kind::Name => Role::Name,
+            Kind::Closure => Role::Text,
+            _ => Role::Scope,
+        };
+        f.write_role(role, &gccgo_decoded(part.text().unwrap_or_default()))?;
     }
     Ok(())
 }
 
 /// Write the parsed name `root`.
-pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, f: &mut W) -> fmt::Result {
+pub fn print<W: Sink + ?Sized>(root: NodeRef<'_>, f: &mut W) -> fmt::Result {
     if root.kind().is_gccgo() {
         return print_gccgo(root, f);
     }
@@ -54,7 +60,7 @@ pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, f: &mut W) -> fmt::Resul
             if kind.is_opaque() {
                 write_escaped(f, text, Escape::Verbatim)
             } else {
-                write_unescaped(f, text)
+                f.with_role(Role::Name, |f| write_unescaped(f, text))
             }
         }
         (Kind::Constant, NodeData::Constant(class)) => {
@@ -95,13 +101,15 @@ pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, f: &mut W) -> fmt::Resul
 }
 
 /// Write a package-qualified or package-local symbol.
-fn print_symbol<W: fmt::Write + ?Sized>(root: NodeRef<'_>, f: &mut W) -> fmt::Result {
+fn print_symbol<W: Sink + ?Sized>(root: NodeRef<'_>, f: &mut W) -> fmt::Result {
     let mut parts = root.children().iter();
     if let Some(package) = root.child(0)
         && package.kind() == Kind::Package
     {
         let _ = parts.next();
-        write_unescaped(f, package.text().unwrap_or_default())?;
+        f.with_role(Role::Scope, |f| {
+            write_unescaped(f, package.text().unwrap_or_default())
+        })?;
         f.write_str(".")?;
     }
     f.write_str(root.kind().local_prefix())?;
@@ -109,19 +117,23 @@ fn print_symbol<W: fmt::Write + ?Sized>(root: NodeRef<'_>, f: &mut W) -> fmt::Re
 }
 
 /// Write a part of a symbol after its package.
-fn print_part<W: fmt::Write + ?Sized>(part: NodeRef<'_>, f: &mut W) -> fmt::Result {
+fn print_part<W: Sink + ?Sized>(part: NodeRef<'_>, f: &mut W) -> fmt::Result {
     let text = part.text().unwrap_or_default();
     let before = match part.kind() {
-        Kind::Name | Kind::Type => return write_unescaped(f, text),
+        Kind::Name | Kind::Type => {
+            return f.with_role(Role::Name, |f| write_unescaped(f, text));
+        }
         Kind::Receiver => {
             let pointer = part.data() == NodeData::Pointer;
             f.write_str(if pointer { "(*" } else { "(" })?;
-            write_unescaped(f, text)?;
+            f.with_role(Role::Scope, |f| write_unescaped(f, text))?;
             return f.write_str(").");
         }
         Kind::Inlined => {
-            f.write_str(".")?;
-            return write_unescaped(f, text);
+            return f.with_role(Role::Name, |f| {
+                f.write_str(".")?;
+                write_unescaped(f, text)
+            });
         }
         Kind::Version => {
             f.write_str("<")?;
@@ -138,8 +150,11 @@ fn print_part<W: fmt::Write + ?Sized>(part: NodeRef<'_>, f: &mut W) -> fmt::Resu
         Kind::Payload | Kind::Nested | Kind::Internal => ".",
         _ => "",
     };
-    f.write_str(before)?;
-    write_text(f, text)
+    // What the compiler adds after a name is part of it.
+    f.with_role(Role::Name, |f| {
+        f.write_str(before)?;
+        write_text(f, text)
+    })
 }
 
 #[cfg(test)]

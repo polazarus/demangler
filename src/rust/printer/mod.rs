@@ -9,6 +9,7 @@
 //! charges the expanded visits and the rendered-byte estimate while it builds
 //! the graph and rejects a tree that exceeds the resolved expansion gates.
 
+use crate::role::{Role, Sink};
 use core::fmt;
 
 use crate::parse::{Escape, write_escaped};
@@ -23,18 +24,24 @@ use super::node::{
 ///
 /// The only failure is a `fmt::Error` from the sink: every parser-built tree
 /// prints completely.
-pub(super) fn print<W: fmt::Write + ?Sized>(
+pub(super) fn print<W: Sink + ?Sized>(
     ast: &Ast<'_>,
     out: &mut W,
     alternate: bool,
 ) -> Result<(), fmt::Error> {
     let mut printer = Printer::new(out, alternate);
+    if printer.out.has_roles() {
+        printer.name = super::names::own(ast.root());
+    }
     printer.path(ast.root(), true)?;
-    printer.write_text(ast.suffix().as_bytes(), Escape::Verbatim)
+    let _ = printer.out.set_role(Role::Suffix);
+    let result = printer.write_text(ast.suffix().as_bytes(), Escape::Verbatim);
+    let _ = printer.out.set_role(Role::Text);
+    result
 }
 
 /// Render one type in the compact form, outside any `for<...>` binder.
-pub(super) fn print_type<W: fmt::Write + ?Sized>(node: NodeRef<'_>, out: &mut W) -> fmt::Result {
+pub(super) fn print_type<W: Sink + ?Sized>(node: NodeRef<'_>, out: &mut W) -> fmt::Result {
     Printer::new(out, true).ty(node)
 }
 
@@ -43,7 +50,7 @@ pub(super) fn print_type<W: fmt::Write + ?Sized>(node: NodeRef<'_>, out: &mut W)
 /// Test-only: the corpus differential test compares the counts with the
 /// parse-time envelope to prove the envelope is an upper bound.
 #[cfg(test)]
-pub(super) fn stats<W: fmt::Write + ?Sized>(
+pub(super) fn stats<W: Sink + ?Sized>(
     ast: &Ast<'_>,
     out: &mut W,
 ) -> Result<(usize, u32, usize), fmt::Error> {
@@ -126,8 +133,10 @@ impl NumBuf {
 }
 
 /// One pass over an [`Ast`], writing text into the sink.
-struct Printer<'w, W: fmt::Write + ?Sized> {
+struct Printer<'a, 'w, W: Sink + ?Sized> {
     out: &'w mut W,
+    /// The part of the path that names the symbol, when the sink wants to know.
+    name: Option<NodeRef<'a>>,
     alternate: bool,
     /// Late-bound lifetimes introduced by the `for<...>` binders around the
     /// node being printed; lifetime indices resolve against it.
@@ -137,11 +146,12 @@ struct Printer<'w, W: fmt::Write + ?Sized> {
     counts: Counts,
 }
 
-impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
+impl<'a, 'w, W: Sink + ?Sized> Printer<'a, 'w, W> {
     /// A printer writing `alternate`-mode output into `out`.
     const fn new(out: &'w mut W, alternate: bool) -> Self {
         Self {
             out,
+            name: None,
             alternate,
             bound_lifetime_depth: 0,
             #[cfg(test)]
@@ -166,6 +176,26 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     /// non-UTF-8 bytes.
     fn write_text(&mut self, bytes: &[u8], policy: Escape) -> fmt::Result {
         write_escaped(self.out, bytes, policy)
+    }
+
+    /// Write `text` with `role`.
+    fn write_role(&mut self, role: Role, text: &str) -> fmt::Result {
+        self.out.write_role(role, text)
+    }
+
+    /// Write the bytes of a name.
+    fn write_name(&mut self, role: Role, bytes: &[u8]) -> fmt::Result {
+        self.out
+            .with_role(role, |out| write_escaped(out, bytes, Escape::Identifier))
+    }
+
+    /// The role of the name of `node`, which is the symbol's or a scope.
+    fn name_role(&self, node: NodeRef<'a>) -> Role {
+        if self.name == Some(node) {
+            Role::Name
+        } else {
+            Role::Scope
+        }
     }
 
     /// Enter a nesting level.
@@ -200,7 +230,7 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
 
     /// Print a `path`. `in_value` adds the extra `::` of an `I` path in value
     /// position, exactly as the reference does.
-    fn path(&mut self, node: NodeRef<'_>, in_value: bool) -> fmt::Result {
+    fn path(&mut self, node: NodeRef<'a>, in_value: bool) -> fmt::Result {
         self.enter();
         let result = self.path_body(node, in_value);
         self.exit();
@@ -208,11 +238,11 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     }
 
     /// The body of [`Printer::path`].
-    fn path_body(&mut self, node: NodeRef<'_>, in_value: bool) -> fmt::Result {
+    fn path_body(&mut self, node: NodeRef<'a>, in_value: bool) -> fmt::Result {
         match node.kind() {
             Kind::CrateRoot => {
                 if let Some(text) = node.text() {
-                    self.write_text(text, Escape::Identifier)?;
+                    self.write_name(self.name_role(node), text)?;
                 }
                 // The disambiguator is only printed in `Display` mode.
                 if let Some(disambiguator) = node.disambiguator()
@@ -234,11 +264,13 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
                 if namespace == Namespace::Internal {
                     if let Some(name) = name {
                         self.write("::")?;
-                        self.write_text(name, Escape::Identifier)?;
+                        self.write_name(self.name_role(node), name)?;
                     }
                     return Ok(());
                 }
-                self.write("::{")?;
+                self.write("::")?;
+                let before = self.out.set_role(self.name_role(node));
+                self.write("{")?;
                 match namespace {
                     Namespace::Closure => self.write("closure")?,
                     Namespace::Shim => self.write("shim")?,
@@ -255,7 +287,9 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
                 self.write("#")?;
                 let disambiguator = ident.disambiguator().unwrap_or(0);
                 self.write_num(&NumBuf::decimal(disambiguator))?;
-                self.write("}")
+                self.write("}")?;
+                let _ = self.out.set_role(before);
+                Ok(())
             }
             Kind::Impl => self.impl_(node),
             Kind::GenericArgs => {
@@ -284,7 +318,11 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
                     if index != 0 {
                         self.write("::")?;
                     }
-                    self.write_text(element.text().unwrap_or_default(), Escape::Identifier)?;
+                    let role = match element.data() {
+                        NodeData::Hash(true) => Role::Text,
+                        _ => self.name_role(element),
+                    };
+                    self.write_name(role, element.text().unwrap_or_default())?;
                 }
                 Ok(())
             }
@@ -293,7 +331,7 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     }
 
     /// Print an `M`/`X`/`Y` impl, dropping the impl's own path.
-    fn impl_(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn impl_(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let children = node.children();
         let NodeData::Impl(kind) = node.data() else {
             return Err(fmt::Error);
@@ -315,7 +353,7 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     }
 
     /// Print a `generic-arg`.
-    fn generic_arg(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn generic_arg(&mut self, node: NodeRef<'a>) -> fmt::Result {
         match node.kind() {
             Kind::Lifetime => self.lifetime(node),
             Kind::Const => self.const_(node, false),
@@ -324,7 +362,7 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     }
 
     /// Print a `type`.
-    fn ty(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn ty(&mut self, node: NodeRef<'a>) -> fmt::Result {
         self.enter();
         let result = self.ty_body(node);
         self.exit();
@@ -332,12 +370,12 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     }
 
     /// The body of [`Printer::ty`].
-    fn ty_body(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn ty_body(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let children = node.children();
         match node.kind() {
-            Kind::BasicType => self.write_text(node.text().unwrap_or_default(), Escape::Identifier),
+            Kind::BasicType => self.write_name(Role::Type, node.text().unwrap_or_default()),
             Kind::Ref => {
-                self.write("&")?;
+                self.write_role(Role::Qualifier, "&")?;
                 let pointee = match children.split_first() {
                     Some((first, rest)) if first.kind() == Kind::Lifetime => {
                         // Index 0 is `'_`, which the reference omits entirely.
@@ -350,18 +388,18 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
                     _ => children,
                 };
                 if matches!(node.data(), NodeData::Mutability(true)) {
-                    self.write("mut ")?;
+                    self.write_role(Role::Qualifier, "mut ")?;
                 }
                 let pointee = pointee.first().ok_or(fmt::Error)?;
                 self.ty(pointee)
             }
             Kind::RawPtr => {
                 let pointee = children.first().ok_or(fmt::Error)?;
-                self.write("*")?;
+                self.write_role(Role::Qualifier, "*")?;
                 if matches!(node.data(), NodeData::Mutability(true)) {
-                    self.write("mut ")?;
+                    self.write_role(Role::Qualifier, "mut ")?;
                 } else {
-                    self.write("const ")?;
+                    self.write_role(Role::Qualifier, "const ")?;
                 }
                 self.ty(pointee)
             }
@@ -413,7 +451,7 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     /// `in_value` marks a const nested inside another const expression, where
     /// compound values print without the braces they need in generic argument
     /// position.
-    fn const_(&mut self, node: NodeRef<'_>, in_value: bool) -> fmt::Result {
+    fn const_(&mut self, node: NodeRef<'a>, in_value: bool) -> fmt::Result {
         self.enter();
         let result = self.const_body(node, in_value);
         self.exit();
@@ -421,7 +459,7 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     }
 
     /// The body of [`Printer::const_`].
-    fn const_body(&mut self, node: NodeRef<'_>, in_value: bool) -> fmt::Result {
+    fn const_body(&mut self, node: NodeRef<'a>, in_value: bool) -> fmt::Result {
         let children = node.children();
         let value = children.last().ok_or(fmt::Error)?;
         let NodeData::Const(kind) = value.data() else {
@@ -472,14 +510,14 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
             ConstValueKind::Bool(flag) => self.write(if flag { "true" } else { "false" })?,
             ConstValueKind::Char => self.quoted('\'', value.text().unwrap_or_default())?,
             ConstValueKind::Str => {
-                self.write("*")?;
+                self.write_role(Role::Qualifier, "*")?;
                 self.quoted('"', value.text().unwrap_or_default())?;
             }
             ConstValueKind::StrRef => self.quoted('"', value.text().unwrap_or_default())?,
             ConstValueKind::Ref { mutability } => {
-                self.write("&")?;
+                self.write_role(Role::Qualifier, "&")?;
                 if mutability {
-                    self.write("mut ")?;
+                    self.write_role(Role::Qualifier, "mut ")?;
                 }
                 let inner = value.children().first().ok_or(fmt::Error)?;
                 self.const_(inner, true)?;
@@ -506,7 +544,7 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     }
 
     /// Print a `V` ADT const: its path, then the fields of a tuple or struct.
-    fn adt(&mut self, value: NodeRef<'_>, kind: AdtConstKind) -> fmt::Result {
+    fn adt(&mut self, value: NodeRef<'a>, kind: AdtConstKind) -> fmt::Result {
         let Some((path, fields)) = value.children().split_first() else {
             return Err(fmt::Error);
         };
@@ -528,7 +566,7 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     }
 
     /// Print one struct field of an ADT const, `name: value`.
-    fn adt_field(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn adt_field(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let children = node.children();
         let (name, value) = children.first().zip(children.get(1)).ok_or(fmt::Error)?;
         self.write_text(name.text().unwrap_or_default(), Escape::Identifier)?;
@@ -560,7 +598,7 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     }
 
     /// Print a `fn` pointer, eliding the ` -> ()` of a unit return type.
-    fn fn_(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn fn_(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let NodeData::Function {
             binder,
             is_unsafe,
@@ -575,7 +613,7 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
         };
         self.with_binder(binder, |this| {
             if is_unsafe {
-                this.write("unsafe ")?;
+                this.write_role(Role::Qualifier, "unsafe ")?;
             }
             if let Some(abi) = abi {
                 this.write("extern \"")?;
@@ -600,14 +638,14 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     }
 
     /// Print a `dyn` trait object, `dyn <trait> + ... + 'lt`.
-    fn dyn_(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn dyn_(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let NodeData::Binder(binder) = node.data() else {
             return Err(fmt::Error);
         };
         let Some((trailing, traits)) = node.children().split_last() else {
             return Err(fmt::Error);
         };
-        self.write("dyn ")?;
+        self.write_role(Role::Qualifier, "dyn ")?;
         self.with_binder(binder, |this| this.sep_list(traits, " + ", Self::dyn_trait))?;
         // The trailing lifetime is outside the binder, and `'_` is omitted.
         if trailing.lifetime_index().unwrap_or(0) != 0 {
@@ -619,7 +657,7 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
 
     /// Print one trait of a `dyn` trait object, with its associated bindings
     /// inside the trait's `<...>`.
-    fn dyn_trait(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn dyn_trait(&mut self, node: NodeRef<'a>) -> fmt::Result {
         self.enter();
         let result = self.dyn_trait_body(node);
         self.exit();
@@ -627,7 +665,7 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     }
 
     /// The body of [`Printer::dyn_trait`].
-    fn dyn_trait_body(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn dyn_trait_body(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let Some((path, bindings)) = node.children().split_first() else {
             return Err(fmt::Error);
         };
@@ -659,10 +697,10 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     }
 
     /// Print one `dyn` associated binding, `name = value`.
-    fn binding(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn binding(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let children = node.children();
         let (name, value) = children.first().zip(children.get(1)).ok_or(fmt::Error)?;
-        self.write_text(name.text().unwrap_or_default(), Escape::Identifier)?;
+        self.write_name(Role::Scope, name.text().unwrap_or_default())?;
         self.write(" = ")?;
         if value.kind() == Kind::Const {
             self.const_(value, false)
@@ -672,7 +710,7 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     }
 
     /// Print a `pattern`.
-    fn pattern(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn pattern(&mut self, node: NodeRef<'a>) -> fmt::Result {
         self.enter();
         let result = self.pattern_body(node);
         self.exit();
@@ -680,7 +718,7 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     }
 
     /// The body of [`Printer::pattern`].
-    fn pattern_body(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn pattern_body(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let NodeData::Pattern(kind) = node.data() else {
             return Err(fmt::Error);
         };
@@ -698,7 +736,7 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     }
 
     /// Print a `lifetime`, resolving its index against the binder depth.
-    fn lifetime(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn lifetime(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let index = node.lifetime_index().ok_or(fmt::Error)?;
         self.print_lifetime_from_index(index)
     }
@@ -750,9 +788,9 @@ impl<'w, W: fmt::Write + ?Sized> Printer<'w, W> {
     /// Print `nodes` separated by `sep`.
     fn sep_list(
         &mut self,
-        nodes: Children<'_>,
+        nodes: Children<'a>,
         sep: &str,
-        mut print: impl FnMut(&mut Self, NodeRef<'_>) -> fmt::Result,
+        mut print: impl FnMut(&mut Self, NodeRef<'a>) -> fmt::Result,
     ) -> fmt::Result {
         for (index, node) in nodes.iter().enumerate() {
             if index > 0 {

@@ -4,17 +4,18 @@
 //! `kfun:` names. This printer defines the crate's stable, Kotlin-like
 //! spelling. It writes straight into the formatter and allocates nothing.
 
+use crate::role::{Role, Sink};
 use core::fmt;
 
 use super::node::{Children, Kind, NodeData, NodeRef};
 use crate::parse::{Escape, write_escaped};
 
 /// Write the parsed symbol `root`.
-pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
+pub fn print<W: Sink + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
     match root.kind() {
         Kind::Function => print_function(root, out),
         Kind::TypeSymbol => print_list(root.children(), "", out),
-        _ => print_path(root, out),
+        _ => print_path(root, Role::Name, out),
     }
 }
 
@@ -23,35 +24,49 @@ fn print_text<W: fmt::Write + ?Sized>(node: NodeRef<'_>, out: &mut W) -> fmt::Re
     write_escaped(out, node.text().unwrap_or_default(), Escape::Identifier)
 }
 
-/// Write a qualified path, decoding the `#` member separator to `.`.
-fn print_path<W: fmt::Write + ?Sized>(node: NodeRef<'_>, out: &mut W) -> fmt::Result {
+/// Write a qualified path, decoding the `#` member separator to `.`. Its last name has
+/// the role `last`.
+fn print_path<W: Sink + ?Sized>(node: NodeRef<'_>, last: Role, out: &mut W) -> fmt::Result {
     let path = node.text().unwrap_or_default();
+    let count = path.split(|byte| *byte == b'#').count();
     for (index, part) in path.split(|byte| *byte == b'#').enumerate() {
         if index > 0 {
             out.write_char('.')?;
         }
-        write_escaped(out, part, Escape::Identifier)?;
+        let (scope, name) = match part.iter().rposition(|byte| *byte == b'.') {
+            Some(dot) if last != Role::Scope => part.split_at(dot + 1),
+            _ => (&[][..], part),
+        };
+        let role = if index + 1 == count {
+            last
+        } else {
+            Role::Scope
+        };
+        out.with_role(Role::Scope, |out| {
+            write_escaped(out, scope, Escape::Identifier)
+        })?;
+        out.with_role(role, |out| write_escaped(out, name, Escape::Identifier))?;
     }
     Ok(())
 }
 
 /// Write a parsed function.
-fn print_function<W: fmt::Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
+fn print_function<W: Sink + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
     if let NodeData::Function(modifiers) = root.data() {
         if modifiers.is_static {
-            out.write_str("static ")?;
+            out.write_role(Role::Qualifier, "static ")?;
         }
         if modifiers.is_suspend {
-            out.write_str("suspend ")?;
+            out.write_role(Role::Qualifier, "suspend ")?;
         }
     }
     for part in root.children() {
         let children = part.children();
         match part.kind() {
-            Kind::Path => print_path(part, out)?,
+            Kind::Path => print_path(part, Role::Scope, out)?,
             Kind::Name => {
                 out.write_char('.')?;
-                print_text(part, out)?;
+                out.with_role(Role::Name, |out| print_text(part, out))?;
             }
             Kind::Companion => {
                 out.write_str(" companion@")?;
@@ -91,11 +106,7 @@ fn print_function<W: fmt::Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt
 }
 
 /// Write `nodes` with `separator` between them.
-fn print_list<W: fmt::Write + ?Sized>(
-    nodes: Children<'_>,
-    separator: &str,
-    out: &mut W,
-) -> fmt::Result {
+fn print_list<W: Sink + ?Sized>(nodes: Children<'_>, separator: &str, out: &mut W) -> fmt::Result {
     for (index, node) in nodes.iter().enumerate() {
         if index > 0 {
             out.write_str(separator)?;
@@ -106,7 +117,7 @@ fn print_list<W: fmt::Write + ?Sized>(
 }
 
 /// Write one type, type argument or type parameter.
-fn print_node<W: fmt::Write + ?Sized>(node: NodeRef<'_>, out: &mut W) -> fmt::Result {
+fn print_node<W: Sink + ?Sized>(node: NodeRef<'_>, out: &mut W) -> fmt::Result {
     let children = node.children();
     match (node.kind(), node.data()) {
         (Kind::TypeParameter, NodeData::Index(index)) => {
@@ -137,11 +148,11 @@ fn print_node<W: fmt::Write + ?Sized>(node: NodeRef<'_>, out: &mut W) -> fmt::Re
         (Kind::Error, _) => out.write_str("<ERROR CLASS>"),
         (Kind::Flexible, _) => print_list(children, "..", out),
         (Kind::Vararg, _) => {
-            out.write_str("vararg ")?;
+            out.write_role(Role::Qualifier, "vararg ")?;
             print_list(children, "", out)
         }
         (_, data) => {
-            print_text(node, out)?;
+            out.with_role(Role::Scope, |out| print_text(node, out))?;
             if !children.is_empty() {
                 out.write_char('<')?;
                 print_list(children, ", ", out)?;

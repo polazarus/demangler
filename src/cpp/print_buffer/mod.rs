@@ -9,11 +9,13 @@
 //! check the envelope is an upper bound.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt;
 
 use crate::BudgetKind;
 #[cfg(feature = "cpp-itanium")]
 use crate::ParseErrorKind;
+use crate::role::{Role, Sink};
 
 /// Output text with the depth and visit accounting of one print run.
 pub struct PrintBuffer {
@@ -24,6 +26,10 @@ pub struct PrintBuffer {
     limits: PrintLimits,
     /// The limit a trial print ran into.
     exhausted: Option<BudgetKind>,
+    /// The role of what is written now.
+    role: Role,
+    /// Where each role starts in the text, when they are recorded.
+    roles: Option<Vec<(usize, Role)>>,
 }
 
 /// What a trial print may use before the tree is rejected.
@@ -53,7 +59,36 @@ impl PrintBuffer {
             visits: 0,
             limits: PrintLimits::NONE,
             exhausted: None,
+            role: Role::Text,
+            roles: None,
         }
+    }
+
+    /// Record the roles from here on.
+    pub(crate) fn record_roles(&mut self) {
+        self.roles = Some(Vec::new());
+    }
+
+    /// Give `role` to the text that follows, and return the role before.
+    pub(crate) fn set_role(&mut self, role: Role) -> Role {
+        if let Some(roles) = &mut self.roles {
+            roles.push((self.text.len(), role));
+        }
+        core::mem::replace(&mut self.role, role)
+    }
+
+    /// Write the text to `out`, with the roles if they were recorded.
+    pub(crate) fn write_to<W: Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
+        let roles = self.roles.as_deref().unwrap_or_default();
+        let first = roles.first().map_or(self.text.len(), |&(start, _)| start);
+        out.write_str(self.text.get(..first).ok_or(fmt::Error)?)?;
+        for (index, &(start, role)) in roles.iter().enumerate() {
+            let end = roles
+                .get(index + 1)
+                .map_or(self.text.len(), |&(next, _)| next);
+            out.write_role(role, self.text.get(start..end).ok_or(fmt::Error)?)?;
+        }
+        Ok(())
     }
 
     /// Fail once the print goes past `limits`.
@@ -78,6 +113,7 @@ impl PrintBuffer {
     }
 
     /// The text written so far.
+    #[cfg(test)]
     pub(crate) fn as_str(&self) -> &str {
         &self.text
     }
@@ -154,6 +190,12 @@ impl PrintBuffer {
     #[cfg(feature = "cpp-itanium")]
     pub(crate) fn truncate(&mut self, position: usize) {
         self.text.truncate(position);
+        if let Some(roles) = &mut self.roles {
+            while roles.last().is_some_and(|&(start, _)| start >= position) {
+                let _ = roles.pop();
+            }
+            roles.push((position, self.role));
+        }
     }
 
     /// The last character written.

@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The tables and functions that Microsoft's compiler makes for exceptions:
   `$unwind$?f@@YAXXZ` is `unwind info for void __cdecl f(void)`, and `_TI1?AUerror@@` is
   `throw info for struct error` (`cpp::Kind::ExceptionTable`, `cpp::Kind::ThrowInfo`).
+- `Demangled::write_parts` gives the demangled text in parts, each with its `Role`:
+  the symbol's name, a scope, a type, a qualifier or a suffix.
 - `demangle --help` and `demangle --version`.
 - `Demangled` and every `Ast` are `Send`, `Sync` and `UnwindSafe`, also for C++, Rust
   and Swift.

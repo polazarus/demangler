@@ -134,6 +134,8 @@
 //! by depth, visit and output-byte budgets. A symbol that exceeds a budget is
 //! rejected, never truncated.
 
+use super::names::role;
+use crate::role::{Role, Sink};
 use core::fmt::{self, Write};
 
 use super::graph::{ChildIds, Graph, List, Pool, Text};
@@ -1992,15 +1994,19 @@ const fn qualifier_spelling(code: u8) -> Option<&'static str> {
 // -- printer ---------------------------------------------------------------
 
 /// Render a parsed GNU v2 symbol into `out`.
-pub fn print<W: Write + ?Sized>(ast: &Ast<'_>, out: &mut W) -> fmt::Result {
+pub fn print<W: Sink + ?Sized>(ast: &Ast<'_>, out: &mut W) -> fmt::Result {
     let mut printer = Printer::new();
+    if out.has_roles() {
+        printer.buf.record_roles();
+        printer.own = super::names::own(ast);
+    }
     printer.symbol(ast.root())?;
-    out.write_str(printer.buf.as_str())
+    printer.buf.write_to(out)
 }
 
 /// Render `ast` and return the printer's visit/depth/byte counts.
 #[cfg(test)]
-pub fn stats<W: Write + ?Sized>(
+pub fn stats<W: Sink + ?Sized>(
     ast: &Ast<'_>,
     out: &mut W,
 ) -> Result<(usize, u32, usize), fmt::Error> {
@@ -2016,15 +2022,21 @@ pub fn stats<W: Write + ?Sized>(
 }
 
 /// One pass over a legacy [`Ast`], writing text into an owned buffer.
-struct Printer {
+struct Printer<'a> {
     /// Output text, recursion depth and node-visit accounting.
     buf: PrintBuffer,
+    /// The node that names the symbol, when the sink wants the roles.
+    own: Option<NodeRef<'a>>,
+    /// The role of the class name that a constructor or destructor repeats.
+    structor: Option<Role>,
 }
 
-impl Printer {
+impl<'a> Printer<'a> {
     const fn new() -> Self {
         Self {
             buf: PrintBuffer::new(),
+            own: None,
+            structor: None,
         }
     }
 
@@ -2038,6 +2050,22 @@ impl Printer {
 
     fn write(&mut self, text: &str) -> fmt::Result {
         self.buf.write(text)
+    }
+
+    /// Write `text` with `role`.
+    fn write_role(&mut self, role: Role, text: &str) -> fmt::Result {
+        let before = self.buf.set_role(role);
+        let result = self.write(text);
+        let _ = self.buf.set_role(before);
+        result
+    }
+
+    /// The role of what is written for `node` itself.
+    fn role(&self, node: NodeRef<'a>) -> Role {
+        match self.structor {
+            Some(role) if node.kind() == Kind::Identifier => role,
+            _ => role(node, self.own),
+        }
     }
 
     fn write_char(&mut self, ch: char) -> fmt::Result {
@@ -2054,21 +2082,24 @@ impl Printer {
 
     // -- shapes ------------------------------------------------------------
 
-    fn symbol(&mut self, root: NodeRef<'_>) -> fmt::Result {
+    fn symbol(&mut self, root: NodeRef<'a>) -> fmt::Result {
         if root.kind() != Kind::Encoding {
             return Err(fmt::Error);
         }
         self.shape(required(root, 0)?)
     }
 
-    fn shape(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn shape(&mut self, node: NodeRef<'a>) -> fmt::Result {
         self.enter()?;
+        let role = self.role(node);
+        let before = self.buf.set_role(role);
         let result = self.shape_inner(node);
+        let _ = self.buf.set_role(before);
         self.leave();
         result
     }
 
-    fn shape_inner(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn shape_inner(&mut self, node: NodeRef<'a>) -> fmt::Result {
         match node.kind() {
             Kind::Encoding => self.shape(required(node, 0)?),
             Kind::DotSuffix => {
@@ -2084,7 +2115,7 @@ impl Printer {
                 self.write_char(')')?;
                 if let Some(modifiers) = node.text() {
                     self.write_char(' ')?;
-                    self.write(modifiers)?;
+                    self.write_role(Role::Qualifier, modifiers)?;
                 }
                 Ok(())
             }
@@ -2092,7 +2123,7 @@ impl Printer {
                 self.name(required(node, 0)?)?;
                 if let Some(modifiers) = node.text() {
                     self.write_char(' ')?;
-                    self.write(modifiers)?;
+                    self.write_role(Role::Qualifier, modifiers)?;
                 }
                 Ok(())
             }
@@ -2125,7 +2156,7 @@ impl Printer {
         }
     }
 
-    fn parameters(&mut self, list: NodeRef<'_>) -> fmt::Result {
+    fn parameters(&mut self, list: NodeRef<'a>) -> fmt::Result {
         if list.child_count() == 0 {
             return self.write("void");
         }
@@ -2144,14 +2175,17 @@ impl Printer {
 
     // -- names -------------------------------------------------------------
 
-    fn name(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn name(&mut self, node: NodeRef<'a>) -> fmt::Result {
         self.enter()?;
+        let role = self.role(node);
+        let before = self.buf.set_role(role);
         let result = self.name_inner(node);
+        let _ = self.buf.set_role(before);
         self.leave();
         result
     }
 
-    fn name_inner(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn name_inner(&mut self, node: NodeRef<'a>) -> fmt::Result {
         match node.kind() {
             Kind::Identifier => self.write(Self::text(node)?),
             Kind::UnqualifiedName => self.name(required(node, 0)?),
@@ -2198,7 +2232,7 @@ impl Printer {
         }
     }
 
-    fn nested_name(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn nested_name(&mut self, node: NodeRef<'a>) -> fmt::Result {
         let prefix = required(node, 0)?;
         let leaf = required(node, 1)?;
         let ctor_dtor = match leaf.kind() {
@@ -2211,10 +2245,14 @@ impl Printer {
         self.name(prefix)?;
         self.write("::")?;
         if let Some(inner) = ctor_dtor {
+            let role = role(inner, self.own);
             if Self::text(inner)?.starts_with('D') {
-                self.write_char('~')?;
+                self.write_role(role, "~")?;
             }
-            self.name(leaf_name(prefix)?)
+            self.structor = Some(role);
+            let result = self.name(leaf_name(prefix)?);
+            self.structor = None;
+            result
         } else {
             self.name(leaf)
         }
@@ -2222,7 +2260,7 @@ impl Printer {
 
     // -- types -------------------------------------------------------------
 
-    fn print_type(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn print_type(&mut self, node: NodeRef<'a>) -> fmt::Result {
         self.type_left(node)?;
         if has_right(node) {
             self.type_right(node)?;
@@ -2230,14 +2268,17 @@ impl Printer {
         Ok(())
     }
 
-    fn type_left(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn type_left(&mut self, node: NodeRef<'a>) -> fmt::Result {
         self.enter()?;
+        let role = self.role(node);
+        let before = self.buf.set_role(role);
         let result = self.type_left_inner(node);
+        let _ = self.buf.set_role(before);
         self.leave();
         result
     }
 
-    fn type_left_inner(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn type_left_inner(&mut self, node: NodeRef<'a>) -> fmt::Result {
         match node.kind() {
             Kind::BuiltinType => self.write(Self::text(node)?),
             Kind::QualifiedType => {
@@ -2299,14 +2340,17 @@ impl Printer {
         }
     }
 
-    fn type_right(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn type_right(&mut self, node: NodeRef<'a>) -> fmt::Result {
         self.enter()?;
+        let role = self.role(node);
+        let before = self.buf.set_role(role);
         let result = self.type_right_inner(node);
+        let _ = self.buf.set_role(before);
         self.leave();
         result
     }
 
-    fn type_right_inner(&mut self, node: NodeRef<'_>) -> fmt::Result {
+    fn type_right_inner(&mut self, node: NodeRef<'a>) -> fmt::Result {
         match node.kind() {
             Kind::QualifiedType => self.type_right(required(node, 0)?),
             Kind::PointerType | Kind::ReferenceType | Kind::RvalueReferenceType => {
@@ -2337,7 +2381,7 @@ impl Printer {
                 }
                 if let Some(qualifiers) = node.text() {
                     self.write_char(' ')?;
-                    self.write(qualifiers)?;
+                    self.write_role(Role::Qualifier, qualifiers)?;
                 }
                 Ok(())
             }

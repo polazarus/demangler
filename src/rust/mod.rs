@@ -186,6 +186,13 @@ impl fmt::Display for Ast<'_> {
     }
 }
 
+impl Ast<'_> {
+    /// Write the text into any sink.
+    pub(crate) fn print<W: crate::role::Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
+        printer::print(self, out, false)
+    }
+}
+
 /// The budget both rustc schemes start from.
 ///
 /// The public [`parse`] entry points use it, so they keep exactly the

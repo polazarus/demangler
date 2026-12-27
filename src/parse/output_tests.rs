@@ -29,6 +29,8 @@ impl<'a, W: fmt::Write + ?Sized> LimitedWriter<'a, W> {
     }
 }
 
+impl<W: fmt::Write + ?Sized> crate::role::Sink for LimitedWriter<'_, W> {}
+
 impl<W: fmt::Write + ?Sized> fmt::Write for LimitedWriter<'_, W> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         let total = self.written.checked_add(text.len()).ok_or(fmt::Error)?;

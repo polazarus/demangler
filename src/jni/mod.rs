@@ -101,6 +101,7 @@ mod node;
 mod parser;
 mod printer;
 
+use crate::role::Sink;
 use alloc::string::String;
 use core::fmt;
 
@@ -124,7 +125,7 @@ impl fmt::Display for Ast<'_> {
 
 impl Ast<'_> {
     /// Render the parsed name into `out`, without a print cap.
-    pub(crate) fn print<W: fmt::Write + ?Sized>(&self, out: &mut W) -> fmt::Result {
+    pub(crate) fn print<W: Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
         printer::print(self.root(), out)?;
         crate::parse::write_clone_suffix(out, self.suffix)
     }

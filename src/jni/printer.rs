@@ -4,12 +4,13 @@
 //! method name and, for a long-form name, the argument list in parentheses.
 //! Parsing has already checked every escape, so printing decodes them all.
 
+use crate::role::{Role, Sink};
 use core::fmt::{self, Write};
 
 use super::node::{Kind, NodeData, NodeRef, decoded};
 
 /// Write the Java-like spelling of the method `root`.
-pub fn print<W: Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
+pub fn print<W: Sink + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
     for (index, part) in root.children().iter().enumerate() {
         match part.kind() {
             Kind::Name => out.write_char('.')?,
@@ -21,11 +22,18 @@ pub fn print<W: Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
                 element,
                 dimensions,
             } => {
-                out.write_str(element.java_name())?;
+                out.write_role(Role::Type, element.java_name())?;
                 dimensions
             }
             data => {
-                write_decoded(part.text().unwrap_or_default(), out)?;
+                let role = if part.kind() == Kind::Name {
+                    Role::Name
+                } else {
+                    Role::Scope
+                };
+                out.with_role(role, |out| {
+                    write_decoded(part.text().unwrap_or_default(), out)
+                })?;
                 match data {
                     NodeData::Object { dimensions } => dimensions,
                     _ => 0,

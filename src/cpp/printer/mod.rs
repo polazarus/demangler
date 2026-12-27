@@ -23,13 +23,15 @@
 //! - an argument pack (`J...E`) and a pack expansion type (`Dp <type>`) share
 //!   [`Kind::Pack`]; the parser records which one it built in the node text.
 
+use crate::role::{Role, Sink};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::fmt::{self, Write};
+use core::fmt;
 
 use super::Ast;
 use super::graph::Children;
+use super::names::role;
 use super::node::{Kind, NodeRef};
 use super::print_buffer::{PrintBuffer, PrintLimits};
 use crate::ParseErrorKind;
@@ -39,7 +41,7 @@ const NO_PACK: usize = usize::MAX;
 
 /// Render `ast` and return the printer's visit/depth/byte counts.
 #[cfg(test)]
-pub fn stats<W: Write + ?Sized>(
+pub fn stats<W: Sink + ?Sized>(
     ast: &Ast<'_>,
     out: &mut W,
 ) -> Result<(usize, u32, usize), fmt::Error> {
@@ -67,10 +69,14 @@ pub fn trial(ast: &Ast<'_>, limits: PrintLimits) -> Result<(), ParseErrorKind> {
 }
 
 /// Render `ast` into `out`.
-pub fn print<W: Write + ?Sized>(ast: &Ast<'_>, out: &mut W) -> fmt::Result {
+pub fn print<W: Sink + ?Sized>(ast: &Ast<'_>, out: &mut W) -> fmt::Result {
     let mut printer = Printer::new();
+    if out.has_roles() {
+        printer.buf.record_roles();
+        printer.own = super::names::own(ast);
+    }
     printer.print(ast.root())?;
-    out.write_str(printer.buf.as_str())
+    printer.buf.write_to(out)
 }
 
 /// Operator precedence, weakest last.
@@ -150,6 +156,8 @@ enum Parameter<'a> {
 struct Printer<'a> {
     /// Output text, recursion depth and node-visit accounting.
     buf: PrintBuffer,
+    /// The node that names the symbol, when the sink wants the roles.
+    own: Option<NodeRef<'a>>,
     /// Element of the pack being expanded, or [`NO_PACK`].
     pack_index: usize,
     /// Number of elements in the pack being expanded, or [`NO_PACK`].
@@ -185,6 +193,7 @@ impl<'a> Printer<'a> {
     const fn new() -> Self {
         Self {
             buf: PrintBuffer::new(),
+            own: None,
             pack_index: NO_PACK,
             pack_max: NO_PACK,
             scopes: Vec::new(),
@@ -210,6 +219,14 @@ impl<'a> Printer<'a> {
 
     fn write(&mut self, text: &str) -> fmt::Result {
         self.buf.write(text)
+    }
+
+    /// Write `text` with `role`.
+    fn write_role(&mut self, role: Role, text: &str) -> fmt::Result {
+        let before = self.buf.set_role(role);
+        let result = self.write(text);
+        let _ = self.buf.set_role(before);
+        result
     }
 
     fn write_char(&mut self, ch: char) -> fmt::Result {
@@ -411,11 +428,18 @@ impl<'a> Printer<'a> {
 
     // -- left parts --------------------------------------------------------
 
+    fn print_left(&mut self, node: NodeRef<'a>) -> fmt::Result {
+        let before = self.buf.set_role(role(node, self.own));
+        let result = self.print_left_part(node);
+        let _ = self.buf.set_role(before);
+        result
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one match arm per node kind the printer renders"
     )]
-    fn print_left(&mut self, node: NodeRef<'a>) -> fmt::Result {
+    fn print_left_part(&mut self, node: NodeRef<'a>) -> fmt::Result {
         match node.kind() {
             Kind::Data => {
                 let name = Self::required(node, 0)?;
@@ -701,6 +725,13 @@ impl<'a> Printer<'a> {
     // -- right parts -------------------------------------------------------
 
     fn print_right(&mut self, node: NodeRef<'a>) -> fmt::Result {
+        let before = self.buf.set_role(role(node, self.own));
+        let result = self.print_right_part(node);
+        let _ = self.buf.set_role(before);
+        result
+    }
+
+    fn print_right_part(&mut self, node: NodeRef<'a>) -> fmt::Result {
         match node.kind() {
             Kind::PointerType => {
                 let pointee = Self::required(node, 0)?;
@@ -789,13 +820,13 @@ impl<'a> Printer<'a> {
         self.print_right(Self::required(node, 0)?)?;
         if let Some(qualifiers) = cv_qualifiers {
             self.write(" ")?;
-            self.write(qualifiers)?;
+            self.write_role(Role::Qualifier, qualifiers)?;
         }
         if let Some(text) = node.text() {
             let ref_qualifier = text.strip_prefix("extern \"C\"").map_or(text, str::trim);
             if !ref_qualifier.is_empty() {
                 self.write(" ")?;
-                self.write(ref_qualifier)?;
+                self.write_role(Role::Qualifier, ref_qualifier)?;
             }
         }
         match node.child(2) {
@@ -1246,7 +1277,7 @@ impl<'a> Printer<'a> {
                 // A well-known substitution used as a constructor's prefix
                 // expands to the class template it abbreviates.
                 let text = node.text().ok_or(fmt::Error)?;
-                self.write(expanded_substitution(text))?;
+                self.write_role(Role::Type, expanded_substitution(text))?;
                 self.base = Some(BaseName::Text(substitution_leaf(text)));
             } else {
                 self.print(node)?;
@@ -1294,7 +1325,7 @@ impl<'a> Printer<'a> {
             }
             if let Some(qualifier) = name_qualifier_node(name) {
                 printer.write(" ")?;
-                printer.write(qualifier.text().ok_or(fmt::Error)?)?;
+                printer.write_role(Role::Qualifier, qualifier.text().ok_or(fmt::Error)?)?;
             }
             if let Some(attribute) = function_attribute(node) {
                 printer.write(" ")?;

@@ -6,13 +6,14 @@
 //! mangled. A compiler data symbol keeps its prefix (`U_$`, `VMT_$`, `RTTI_$`,
 //! `INIT_$`, `INIT$_$`, `FINALIZE$_$`) and its `$indirect` marker verbatim.
 
+use crate::role::{Role, Sink};
 use core::fmt;
 
 use super::node::{Kind, NodeData, NodeRef};
 use crate::parse::{Escape, write_escaped};
 
 /// Render the linker name `root`.
-pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
+pub fn print<W: Sink + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
     out.write_str(root.kind().prefix())?;
     let mut parameters = 0;
     for part in root.children() {
@@ -28,11 +29,19 @@ pub fn print<W: fmt::Write + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Res
             _ => out.write_str(".")?,
         }
         match part.data() {
-            NodeData::ArrayOf => out.write_str("array of ")?,
-            NodeData::ArrayOfConst => out.write_str("array of const")?,
+            NodeData::ArrayOf => out.write_role(Role::Qualifier, "array of ")?,
+            NodeData::ArrayOfConst => out.write_role(Role::Type, "array of const")?,
             _ => {}
         }
-        write_escaped(out, part.text().unwrap_or_default(), Escape::Identifier)?;
+        let role = match part.kind() {
+            Kind::Name => Role::Name,
+            Kind::Parameter | Kind::Result => Role::Type,
+            Kind::Checksum => Role::Text,
+            _ => Role::Scope,
+        };
+        out.with_role(role, |out| {
+            write_escaped(out, part.text().unwrap_or_default(), Escape::Identifier)
+        })?;
     }
     if root.kind() == Kind::Routine {
         // A result has closed the list.

@@ -268,6 +268,8 @@ mod encoding;
 
 mod result;
 
+mod role;
+
 /// Rust mangling parser and printer (pure Rust, `no_std` + `alloc`).
 #[cfg(feature = "rust")]
 pub mod rust;
@@ -378,6 +380,7 @@ pub use node::Node;
 ))]
 pub use result::AstRef;
 pub use result::Demangled;
+pub use role::Role;
 pub use scheme::{Language, Scheme};
 pub use selection::{Selection, Selector};
 #[cfg(any(
