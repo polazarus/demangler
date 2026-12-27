@@ -420,8 +420,12 @@ impl<'a, 's> Parser<'a, 's> {
         // Digits are ASCII.
         let number = core::str::from_utf8(number).unwrap_or_default();
         let space = if number.is_empty() { "" } else { " " };
-        let text = Some(Text::Format(format_args!("{words}{space}{number}")));
-        self.make(Kind::ExceptionTable, text, start, [shape])
+        self.make(
+            Kind::ExceptionTable,
+            Some(Text::Format(format_args!("{words}{space}{number}"))),
+            start,
+            [shape],
+        )
     }
 
     /// Consume the digits at the cursor.
