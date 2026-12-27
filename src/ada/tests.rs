@@ -136,6 +136,47 @@ fn strips_linker_decorations() {
 }
 
 #[test]
+fn reads_the_encodings_gnat_documents() {
+    for (symbol, expected) in [
+        ("_ada_main", "main"),
+        ("_ada_foo__bar", "foo.bar"),
+        ("pkg__over__2", "pkg.over"),
+        ("pkg__over__2_1", "pkg.over"),
+        ("pkg__bodyXb", "pkg.body"),
+        ("pkg__over__2Xnb", "pkg.over"),
+        ("pkg__nested__inner.2", "pkg.nested.inner"),
+        ("pkg__Oeq", "pkg.\"=\""),
+        ("pkg__Oconcat__3", "pkg.\"&\""),
+        ("pkg__Oxor.cold", "pkg.\"xor\" (.cold)"),
+        ("pkg__Oeq__is_equal__2.19", "pkg.\"=\".is_equal"),
+        ("pkg___assign__2", "pkg.\":=\""),
+        ("pkg___size__4", "pkg'Size"),
+        ("pkg___alignment", "pkg'Alignment"),
+        ("pkg___elabb__2", "pkg'Elab_Body"),
+        ("pkg__workerTK__step", "pkg.worker.step"),
+        ("pkg__tDA", "pkg.t.Adjust"),
+        ("pkg__tDF__2Xn", "pkg.t.Finalize"),
+        ("pkg__tSR__2", "pkg.t'Read"),
+        ("pkg__recIP", "pkg.rec'Init_Proc"),
+        ("pkg__recEQ.part.0", "pkg.rec'Composite_Equality (.part.0)"),
+        ("pkg__child_E", "pkg.child'Elaborated"),
+        ("pkg___master", "pkg._master"),
+        (
+            "pkg__run___finalizer__2.11.cold",
+            "pkg.run._finalizer (.11.cold)",
+        ),
+    ] {
+        assert_eq!(
+            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+                .map(|ast| ast.to_string())
+                .as_deref(),
+            Ok(expected),
+            "{symbol}"
+        );
+    }
+}
+
+#[test]
 fn rejects_unsupported_suffixes() {
     for symbol in [
         "pkg__workerTB",
@@ -145,9 +186,6 @@ fn rejects_unsupported_suffixes() {
         "pkg__workerTKVIP",
         "pkg__workerTKZ",
         "pkg__workerT1",
-        "pkg_E",
-        "pkg__child_E",
-        "pkg__recIP",
         "pkg__protVIP",
         "pkg__protA",
         "pkg__prot__wait_B4",
@@ -156,17 +194,20 @@ fn rejects_unsupported_suffixes() {
         "pkg__prot__wait_B4s__2",
         "pkg__prot__waitN_B4s",
         "pkg__prot__wait_B4s.2",
-        "pkg___master",
-        "pkg___chain",
         "pkg__objP2sIP",
         "pkg__enumS",
-        "pkg__setX",
+        "pkg__setN__2",
+        "pkg__workerTKB__2",
+        "pkg__recE12s",
+        "pkg__Oeqx",
+        "pkg___unknown",
+        "pkg__foo.cold2",
+        "pkg__foo.",
+        "pkg__foo__2_",
+        "pkg__foo__2__bar",
         "pkg__setNP",
-        "pkg__over__2",
-        "pkg__nested__inner.2",
         "pkg__setN___elabb",
         "pkg__workerTKB___elabb",
-        "_ada_main",
         "DW.ref.__gnat_personality_v0",
     ] {
         assert!(
@@ -186,7 +227,6 @@ fn rejects_malformed_names() {
         "ada__foo_",
         "ada__foo__",
         "ada__foo___elabx",
-        "ada__foo___elabb__2",
         "ada__foo-bar",
         "ada__foo bar",
     ] {

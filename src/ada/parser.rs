@@ -2,10 +2,9 @@
 //!
 //! GNAT encodes a library-unit or subprogram name by replacing every `.` with
 //! `__` and lowercasing the Ada identifier. The parser accepts exactly that
-//! user-level spelling plus the compiler suffixes this slice reads:
-//! protected-operation `N`/`P`, entry `_B<digits>s`/`_E<digits>s`, task-object
-//! `TKB`, and package elaboration `___elabb`/`___elabs`. Other
-//! compiler-generated suffixes are rejected rather than guessed.
+//! user-level spelling plus the compiler suffixes that GNAT's sources document:
+//! operators, homonyms, protected operations, entries, tasks, elaboration and the
+//! subprograms made for a type. Other suffixes are rejected rather than guessed.
 //!
 //! The grammar is matched on bytes through the shared [`Cursor`]: a symbol name
 //! is a byte string, so the parser never requires the whole input to be UTF-8.
@@ -14,7 +13,7 @@
 //! recognised safely: an uppercase byte can never be part of a user identifier.
 
 use super::Ast;
-use super::node::{Kind, MAX_INPUT_LEN, NodeData, ParseLimits, Stored, Suffix, Tree};
+use super::node::{Kind, MAX_INPUT_LEN, NodeData, ParseLimits, Stored, Suffix, Tree, TypeSupport};
 use crate::parse::{Cursor, State};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
@@ -29,24 +28,13 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     }
 
     let body = strip_platform_prefix(symbol);
-    let (qualified, elab) = split_elab_suffix(body);
-    if qualified.is_empty() {
-        return Err(ParseError::new(ParseErrorKind::Invalid));
-    }
 
     let mut state = State::new(limits.cursor());
-    let base = u32::try_from(symbol.len() - qualified.len()).unwrap_or(u32::MAX);
-    let mut cursor = Cursor::new(qualified, base, &mut state)?;
-    charge(&mut cursor, qualified.len())?;
+    let base = u32::try_from(symbol.len() - body.len()).unwrap_or(u32::MAX);
+    let mut cursor = Cursor::new(body, base, &mut state)?;
+    charge(&mut cursor, body.len())?;
     let mut tree = Tree::new(Stored::new(Kind::Name, NodeData::None, None));
-    let generated = parse_qualified(&mut cursor, &mut tree)?;
-    // A name carries one suffix. An elaboration suffix attaches to a package or
-    // subprogram name, not to a generated operation, entry or task subprogram;
-    // rejecting the combination avoids inventing a name.
-    if elab.is_some() && generated.is_some() {
-        return Err(cursor.invalid());
-    }
-    if let Some(suffix) = elab.or(generated) {
+    if let Some(suffix) = parse_qualified(&mut cursor, &mut tree)? {
         tree.root.data = NodeData::Suffix(suffix);
     }
     Ok(Ast { tree })
@@ -70,8 +58,14 @@ fn charge(cursor: &mut Cursor<'_, '_>, units: usize) -> Result<(), ParseError> {
 /// `_ada__foo` and, when the original name already starts with `_`,
 /// `__ada__foo`. Only the `ada__` family is accepted here; general GNAT names
 /// are not auto-detected.
+///
+/// `_ada_` before a name marks a subprogram that is a library unit.
 fn strip_platform_prefix(symbol: &[u8]) -> &[u8] {
-    if symbol.starts_with(b"__ada__") {
+    if let Some(name) = symbol.strip_prefix(b"_ada_")
+        && name.first().is_some_and(u8::is_ascii_lowercase)
+    {
+        name
+    } else if symbol.starts_with(b"__ada__") {
         symbol.get(2..).unwrap_or(symbol)
     } else if symbol.starts_with(b"_ada__") {
         symbol.get(1..).unwrap_or(symbol)
@@ -80,63 +74,214 @@ fn strip_platform_prefix(symbol: &[u8]) -> &[u8] {
     }
 }
 
-/// Split a trailing elaboration suffix from the qualified name.
-fn split_elab_suffix(symbol: &[u8]) -> (&[u8], Option<Suffix>) {
-    symbol.strip_suffix(b"___elabb").map_or_else(
-        || {
-            symbol
-                .strip_suffix(b"___elabs")
-                .map_or((symbol, None), |body| (body, Some(Suffix::ElabSpec)))
-        },
-        |body| (body, Some(Suffix::ElabBody)),
-    )
-}
-
-/// Parse the `__`-separated qualified name.
+/// Parse the `__`-separated qualified name and what the compiler added to it.
 ///
-/// Adds the identifiers to `tree` and returns the generated-subprogram suffix
-/// (`N`/`P`, `_B<digits>s`, `_E<digits>s` or `TKB`) stripped from the last
-/// segment, if any.
+/// Adds the identifiers to `tree` and returns the suffix, if any.
 fn parse_qualified<'a>(
     cursor: &mut Cursor<'a, '_>,
     tree: &mut Tree<'a>,
 ) -> Result<Option<Suffix>, ParseError> {
     loop {
-        let segment = parse_identifier(cursor)?;
-        tree.push(Stored::new(Kind::Identifier, NodeData::None, Some(segment)));
-        match cursor.peek() {
-            None => break,
-            Some(b'_') if cursor.peek_at(1) == Some(b'_') => {
+        if let Some((operator, len)) = operator(cursor.remaining()) {
+            tree.push(Stored::new(
+                Kind::Operator,
+                NodeData::None,
+                Some(operator.as_bytes()),
+            ));
+            advance(cursor, len)?;
+        } else {
+            let segment = parse_identifier(cursor)?;
+            tree.push(Stored::new(Kind::Identifier, NodeData::None, Some(segment)));
+            // The names inside a task have its name with `TK`.
+            if cursor.remaining().starts_with(b"TK__") {
                 advance(cursor, 2)?;
-                if cursor.peek().is_none() {
-                    return Err(cursor.invalid());
-                }
             }
-            Some(b'_') => {
-                let Some((suffix, len)) = entry_suffix(cursor.remaining()) else {
-                    return Err(cursor.invalid());
-                };
-                advance(cursor, len)?;
-                return Ok(Some(suffix));
-            }
-            Some(b'N' | b'P') => {
-                advance(cursor, 1)?;
-                if cursor.peek().is_some() {
-                    return Err(cursor.invalid());
-                }
-                return Ok(Some(Suffix::ProtectedOp));
-            }
-            Some(b'T') if cursor.remaining() == b"TKB" => {
-                advance(cursor, 3)?;
-                return Ok(Some(Suffix::TaskBody));
-            }
-            Some(_) => return Err(cursor.invalid()),
+        }
+        match cursor.remaining() {
+            [b'_', b'_', b'a'..=b'z' | b'O', ..] => advance(cursor, 2)?,
+            _ => break,
         }
     }
-    if !cursor.remaining().is_empty() {
+    let suffix = match suffix(cursor.remaining()) {
+        Some((suffix, len)) => {
+            advance(cursor, len)?;
+            suffix
+        }
+        None => internal_name(cursor, tree)?,
+    };
+    if !matches!(
+        suffix,
+        Some(
+            Suffix::ProtectedOp
+                | Suffix::EntryBarrier
+                | Suffix::EntryBody
+                | Suffix::TaskBody
+                | Suffix::Elaborated
+        )
+    ) {
+        parse_overload(cursor, tree)?;
+    }
+    parse_copy(cursor, tree)?;
+    if cursor.peek().is_some() {
         return Err(cursor.invalid());
     }
+    Ok(suffix)
+}
+
+/// The operator that `O<name>` at the start of `rest` encodes, quoted, and the length
+/// of the encoding.
+fn operator(rest: &[u8]) -> Option<(&'static str, usize)> {
+    const OPERATORS: [(&[u8], &str); 19] = [
+        (b"Oabs", "\"abs\""),
+        (b"Oand", "\"and\""),
+        (b"Omod", "\"mod\""),
+        (b"Onot", "\"not\""),
+        (b"Oor", "\"or\""),
+        (b"Orem", "\"rem\""),
+        (b"Oxor", "\"xor\""),
+        (b"Oeq", "\"=\""),
+        (b"One", "\"/=\""),
+        (b"Olt", "\"<\""),
+        (b"Ole", "\"<=\""),
+        (b"Ogt", "\">\""),
+        (b"Oge", "\">=\""),
+        (b"Oadd", "\"+\""),
+        (b"Osubtract", "\"-\""),
+        (b"Oconcat", "\"&\""),
+        (b"Omultiply", "\"*\""),
+        (b"Odivide", "\"/\""),
+        (b"Oexpon", "\"**\""),
+    ];
+    let len = rest
+        .iter()
+        .skip(1)
+        .take_while(|byte| byte.is_ascii_lowercase())
+        .count()
+        + 1;
+    let name = rest.get(..len)?;
+    let (_, operator) = OPERATORS.iter().find(|(code, _)| *code == name)?;
+    Some((operator, len))
+}
+
+/// The suffix at the start of `rest`, and its length.
+fn suffix(rest: &[u8]) -> Option<(Option<Suffix>, usize)> {
+    let suffix = match rest {
+        [b'N' | b'P'] => (Suffix::ProtectedOp, 1),
+        b"_E" => (Suffix::Elaborated, 2),
+        b"TKB" => (Suffix::TaskBody, 3),
+        [b'_', b'B' | b'E', ..] => entry_suffix(rest)?,
+        [b'_', b'_', b'_', ..] => {
+            let (name, suffix) = [
+                (&b"___elabb"[..], Suffix::ElabBody),
+                (b"___elabs", Suffix::ElabSpec),
+                (b"___size", Suffix::Size),
+                (b"___alignment", Suffix::Alignment),
+            ]
+            .into_iter()
+            .find(|(name, _)| rest.starts_with(name))?;
+            (suffix, name.len())
+        }
+        [first, second, ..] => (
+            Suffix::TypeSupport(TypeSupport::from_code([*first, *second])?),
+            2,
+        ),
+        _ => return None,
+    };
+    Some((Some(suffix.0), suffix.1))
+}
+
+/// Parse `___<name>`, a name the compiler declares, which starts with an underscore.
+fn internal_name<'a>(
+    cursor: &mut Cursor<'a, '_>,
+    tree: &mut Tree<'a>,
+) -> Result<Option<Suffix>, ParseError> {
+    // Those of `snames.ads` that a package or a subprogram may contain.
+    const NAMES: [&[u8]; 14] = [
+        b"_chain",
+        b"_controller",
+        b"_finalizer",
+        b"_finalizer_old",
+        b"_finalization_controller",
+        b"_init",
+        b"_invariant",
+        b"_master",
+        b"_object",
+        b"_post",
+        b"_postconditions",
+        b"_pre",
+        b"_spec",
+        b"_wrapped_statements",
+    ];
+    if !cursor.remaining().starts_with(b"___") {
+        return Ok(None);
+    }
+    advance(cursor, 2)?;
+    let rest = cursor.remaining();
+    let len = rest
+        .windows(2)
+        .position(|pair| !(pair[1].is_ascii_lowercase() || (pair[0] != b'_' && pair[1] == b'_')))
+        .map_or(rest.len(), |at| at + 1);
+    let name = &rest[..len];
+    let name = name.strip_suffix(b"_").unwrap_or(name);
+    if name == b"_assign" {
+        tree.push(Stored::new(Kind::Operator, NodeData::None, Some(b"\":=\"")));
+    } else if NAMES.contains(&name) {
+        tree.push(Stored::new(Kind::Identifier, NodeData::None, Some(name)));
+    } else {
+        return Err(cursor.invalid());
+    }
+    advance(cursor, name.len())?;
     Ok(None)
+}
+
+/// Parse `__2`, which tells homonyms apart, and `Xb`, which tells the packages that are
+/// inside a package body.
+fn parse_overload<'a>(cursor: &mut Cursor<'a, '_>, tree: &mut Tree<'a>) -> Result<(), ParseError> {
+    if let [b'_', b'_', b'0'..=b'9', ..] = cursor.remaining() {
+        advance(cursor, 2)?;
+        let rest = cursor.remaining();
+        let len = rest
+            .iter()
+            .enumerate()
+            .take_while(|(at, byte)| {
+                byte.is_ascii_digit()
+                    || (**byte == b'_' && rest.get(at + 1).is_some_and(u8::is_ascii_digit))
+            })
+            .count();
+        tree.push(Stored::new(
+            Kind::Overload,
+            NodeData::None,
+            Some(&rest[..len]),
+        ));
+        advance(cursor, len)?;
+    }
+    if cursor.peek() == Some(b'X') {
+        advance(cursor, 1)?;
+        while matches!(cursor.peek(), Some(b'b' | b'n')) {
+            advance(cursor, 1)?;
+        }
+    }
+    Ok(())
+}
+
+/// Parse what GCC adds to a name: `.2` for a local symbol, `.part.0`, `.cold`.
+fn parse_copy<'a>(cursor: &mut Cursor<'a, '_>, tree: &mut Tree<'a>) -> Result<(), ParseError> {
+    let rest = cursor.remaining();
+    let Some(suffixes) = rest.strip_prefix(b".") else {
+        return Ok(());
+    };
+    // Each word may have a number after it.
+    let known = |word: &[u8]| {
+        matches!(
+            word,
+            b"cold" | b"part" | b"isra" | b"constprop" | b"lto_priv"
+        ) || (!word.is_empty() && word.iter().all(u8::is_ascii_digit))
+    };
+    if !suffixes.split(|byte| *byte == b'.').all(known) {
+        return Err(cursor.invalid());
+    }
+    tree.push(Stored::new(Kind::Copy, NodeData::None, Some(rest)));
+    advance(cursor, rest.len())
 }
 
 /// Match an entry barrier or entry body suffix on the remaining bytes.

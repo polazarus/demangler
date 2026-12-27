@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Go names from GCC's compiler (`archive_1tar.Header..d`), from Go before 1.20
   (`type.*T`, `go.itab.*T,I`), and the types that the linker shortens to a hash
   (`type:.6C8muNxS`).
+- Ada operators, homonyms, library subprograms, elaboration flags, names inside
+  tasks and package bodies, and the subprograms GNAT makes for a type
+  (`pkg__tSR` is `pkg.t'Read`; `ada::TypeSupport`), also in parts and copies that GCC
+  makes of them (`.cold`). `ada::Suffix` is `non_exhaustive`.
 - `Demangled::symbol()` gives a symbol's name, enclosing scope and kind
   (`SymbolInfo`, `Name`, `Scope`, `SymbolKind`) in every language, without walking
   the scheme-specific tree. It adds nothing to the tree.

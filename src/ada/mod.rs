@@ -22,6 +22,18 @@
 //! - the task-body suffix `TKB` (`pkg__workerTKB` -> `pkg.worker`);
 //! - elaboration body/spec suffixes `___elabb`/`___elabs`
 //!   (`pkg___elabb` -> `pkg'Elab_Body`, `pkg___elabs` -> `pkg'Elab_Spec`);
+//! - homonym numbers `__2` and `__2_1`, and the `X`, `Xb` that tell the packages
+//!   inside a package body (`pkg__over__2` -> `pkg.over`), which are not printed;
+//! - operators (`pkg__Oeq` -> `pkg."="`, `pkg___assign` -> `pkg.":="`);
+//! - subprograms the compiler makes for a type (`pkg__tSR` -> `pkg.t'Read`,
+//!   `pkg__tDF` -> `pkg.t.Finalize`, `pkg__tIP` -> `pkg.t'Init_Proc`; see
+//!   [`crate::ada::TypeSupport`]), `___size` and `___alignment`;
+//! - the elaboration flag of a unit (`pkg_E` -> `pkg'Elaborated`);
+//! - names inside a task (`pkg__workerTK__step` -> `pkg.worker.step`), and those the
+//!   compiler declares (`pkg___finalizer` -> `pkg._finalizer`);
+//! - the `_ada_` before a library subprogram (`_ada_main` -> `main`);
+//! - what GCC adds: `.2` for a local symbol, not printed, and `.cold` or `.part.0`,
+//!   printed in parentheses;
 //! - a Mach-O leading platform underscore on the high-confidence `ada__`
 //!   family (`_ada__foo` and `__ada__foo` -> `ada.foo`);
 //! - a trailing linker decoration (`.llvm.<hex>` or `@version`) is stripped
@@ -41,6 +53,9 @@
 //! | `pkg__workerTKB` | `pkg.worker` |
 //! | `pkg___elabb` | `pkg'Elab_Body` |
 //! | `pkg___elabs` | `pkg'Elab_Spec` |
+//!
+//! `c++filt -s gnat` prints the same text for every name it can print. The names of the
+//! other generated subprograms are those of `exp_tss.ads`.
 //!
 //! The spelling is a debugger name, not re-parsable Ada source: `__` becomes
 //! `.`, and the elaboration suffix becomes an Ada attribute-style apostrophe.
@@ -78,36 +93,24 @@
 //! grammar has no depth or node dimension to configure.
 //!
 //! Printing is not a budget: the printer walks each segment once and the
-//! output is never longer than the input plus eight bytes, so `Display` is
+//! output is never longer than the input plus sixteen bytes, so `Display` is
 //! total except for a failing sink.
 //!
 //! # Gaps
 //!
 //! Unsupported forms are rejected, not guessed:
 //!
-//! - task-type bodies and their runtime helpers (`_TB`, `_VIP`, `_Z`, `_T1`,
-//!   `_TKE`, `_TKVIP`, `_TKZ`);
-//! - package/child elaboration flags (`_E`) and protected-type descriptors
-//!   (`_A`, `_F`, `_VDF`, `_VDI`, `_VFD`, `_VIP`);
-//! - record initialization helpers (`_IP`), enum spec helpers (`_S`) and the
-//!   protected-object elaboration helper (`_P<n>sIP`);
-//! - package-level runtime helpers (`___master`, `___chain`);
-//! - local-symbol `.N` suffixes and overload disambiguators (`__N`);
-//! - foreign-convention, operator, and C++/other-language external names;
-//! - names whose last identifier has an unknown uppercase compiler suffix
-//!   (for example `enumS` or `setX`).
+//! - objects with a serial number and no name in the source (`pkg__R195s`,
+//!   `pkg__tE37s`, `pkg__B_3__x`), such as temporaries, blocks and dispatch tables;
+//! - task-type bodies and their runtime helpers (`TB`, `VIP`, `Z`, `T1`, `TKE`, ...);
+//! - other single capitals (`A`, `S`, `T`, `Y`), whose meaning depends on the entity;
+//! - foreign-convention and other-language external names.
 //!
 //! An enum initialization helper such as `pkg__enumN` is accepted because it
 //! uses the same trailing `N` as a protected operation.
 //!
-//! Every rejected class above is one that `c++filt -s gnat` cannot render
-//! either: it echoes the symbol or prints a `<...>` placeholder. Classes the
-//! oracle *can* render (the `_ada_` escape, overload disambiguators, `.N`
-//! suffixes, the `X` suffix, operator and controlled-type helpers) stay
-//! rejected because they are outside this slice; they are recorded in
-//! `refs/ada.md` with their oracle output.
-//!
-//! These classes are counted in `refs/ada.md`.
+//! `c++filt -s gnat` cannot render any of these either. They are counted in
+//! `refs/ada.md`.
 
 pub(crate) mod names;
 mod node;
@@ -117,7 +120,7 @@ mod printer;
 use core::fmt;
 
 use crate::budget::{EffectiveBudget, Limit};
-pub use node::{ChildIter, Children, Kind, NodeData, NodeRef, Suffix};
+pub use node::{ChildIter, Children, Kind, NodeData, NodeRef, Suffix, TypeSupport};
 pub(crate) use node::{MAX_INPUT_LEN, MAX_WORK};
 use node::{ParseLimits, Tree};
 pub use parser::is_ada;

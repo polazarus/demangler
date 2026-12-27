@@ -86,15 +86,15 @@ symbol<TAB>source<TAB>class<TAB>expected<TAB>oracle
     input or prints a `<...>` placeholder.
 - `oracle`: recorded `c++filt -s gnat` output, for review only.
 
-SHA256: `b3edcba71408617ab63d9a7c2d8fd00175cc54f782d889de4f70d6283e5b1a58`.
+SHA256: `d2a45232a74db1cc20ce73b9c4513b1d6176d399d638c486deb8c1fd46dd3fb1`.
 
 ### Measured counts
 
 | Source | Exact | Unsupported | Oracle gap | Total |
 |--------|------:|------------:|-----------:|------:|
-| Generated (GNAT 14.2 fixture) | 26 | 27 | 0 | 53 |
-| Hand-authored | 17 | 37 | 2 | 56 |
-| **Total** | **43** | **64** | **2** | **109** |
+| Generated (GNAT 14.2 fixture) | 28 | 19 | 6 | 53 |
+| Hand-authored | 23 | 27 | 6 | 56 |
+| **Total** | **51** | **46** | **12** | **109** |
 
 The generated exact names cover:
 
@@ -120,21 +120,21 @@ The generated exact names cover:
 - elaboration body and spec (`ada_probe___elabb`,
   `ada_probe___elabs`);
 - an enum initialization helper whose `N` suffix is the same
-  protected-operation suffix (`ada_probe__enumN`).
+  protected-operation suffix (`ada_probe__enumN`);
+- the main subprogram (`_ada_main`) and a homonym (`ada_probe__over__2`).
+
+The generated oracle gaps are the elaboration flags (`ada_probe_E`), the record
+initialization procedure (`ada_probe__recIP`), `ada_probe___master` and
+`ada_probe___chain`.
 
 The generated unsupported names, by class:
 
 | Class | Count | Examples |
 |-------|------:|----------|
 | Runtime/personality helpers | 3 | `DW.ref.__gnat_personality_v0` |
-| Main subprogram rename | 1 | `_ada_main` |
-| Package/child elaboration flags (`_E`) | 3 | `ada_probe_E`, `ada_probe__child_E` |
-| Package runtime helpers (`___master`, `___chain`) | 2 | `ada_probe___master` |
 | Enum spec helper (`S`) | 1 | `ada_probe__enumS` |
-| Overload disambiguator (`__N`) | 1 | `ada_probe__over__2` |
 | Protected-type descriptors | 6 | `ada_probe__protA`, `ada_probe__protVIP` |
 | Protected-object elaboration helper (`_P<n>sIP`) | 1 | `ada_probe__P2sIP` |
-| Record initialization helper | 1 | `ada_probe__recIP` |
 | Task type body/type helpers (`E`, `TB`, `VIP`, `Z`) | 4 | `ada_probe__workerTB`, `ada_probe__workerZ` |
 | Task object helpers (`T1`, `TKE`, `TKVIP`, `TKZ`) | 4 | `ada_probe__singletonTKE`, `ada_probe__singletonT1` |
 
@@ -144,10 +144,9 @@ high-confidence name, entry barrier and body suffixes (with and without a
 family number), the task-body suffix, elaboration suffixes on those prefixes,
 and one general `pkg__subp` name (`foo__bar`) that is valid through
 `ada::parse` but is not auto-detected. The hand-authored unsupported cases
-cover task suffixes, `_E` markers, overload/local disambiguators, unknown
-uppercase suffixes, malformed `__` chains, a protected-operation-plus-
-elaboration combination, malformed entry suffixes, protected-type descriptors
-and package runtime helpers.
+cover task suffixes, unknown uppercase suffixes, malformed `__` chains, a
+protected-operation-plus-elaboration combination, malformed entry suffixes and
+protected-type descriptors.
 
 ### Oracle gaps and disagreements
 
@@ -160,23 +159,45 @@ high-confidence forms:
 The backend's documented contract prints `ada.foo` for both, so they are
 classified `oracle-gap`, never `exact`.
 
-`c++filt` is more permissive than this slice for several suffix classes. The
-backend rejects them deliberately and they are classified `unsupported` even
-when `c++filt` produces readable text:
+The other gaps are names whose encoding GNAT's own sources document and
+`c++filt` does not decode; see [Encodings](#encodings).
 
-- overload disambiguators (`ada__foo__2` -> `ada.foo`,
-  `ada_probe__over__2` -> `ada_probe.over`);
-- local-symbol suffixes (`ada__foo.2` -> `ada.foo`,
-  `ada__nested__inner.2` -> `ada.nested.inner`);
-- unknown trailing uppercase suffixes (`ada__setX` -> `ada.set`);
-- the main rename (`_ada_main` -> `main`) and the general `_ada_` escape
-  (`_ada_foo` -> `foo`, `_ada_pkg__subp` -> `pkg.subp`);
-- operator and controlled-type helpers: `pkg__Oeq` -> `pkg."="`,
-  `pkg___assign` -> `pkg.":="`, `pkg___size` -> `pkg'Size`,
-  `pkg__tDA`/`pkg__tDF` -> `pkg.t.Adjust`/`pkg.t.Finalize`, and
-  `pkg__tSI`/`SO`/`SR`/`SW` -> `pkg.t'Input`/`'Output`/`'Read`/`'Write`.
+### Encodings
 
-Echo and `<...>` output is never treated as exact coverage.
+GNAT documents its external names in the comments of `exp_dbug.ads` (qualified
+names, homonyms, operators, body nesting), `exp_tss.ads` (the subprograms made
+for a type) and `bindgen.adb` (`_ada_`, `_E`), at
+<https://github.com/gcc-mirror/gcc/tree/releases/gcc-14.2.0/gcc/ada> (GPL-3.0,
+read on 2026-12-27, not vendored).
+
+| Form | Meaning | Printed | `c++filt` |
+|---|---|---|---|
+| `_ada_<name>` | library subprogram | `<name>` | same |
+| `<name>__<n>[_<n>...]` | homonym | `<name>` | same |
+| `<name>X[bn]*` | inside a package body | `<name>` | same |
+| `<name>.<n>` | local symbol (GCC) | `<name>` | same |
+| `<scope>__O<op>` | operator | `<scope>."="` | same |
+| `<scope>___assign` | assignment of a tagged type | `<scope>.":="` | same |
+| `<task>TK__<name>` | declared in a task | `<task>.<name>` | same |
+| `<type>DA`, `DF` | controlled operations | `<type>.Adjust`, `.Finalize` | same |
+| `<type>SI`, `SO`, `SR`, `SW` | stream attributes | `<type>'Input`, `'Output`, `'Read`, `'Write` | same |
+| `<type>___size`, `___alignment` | attributes of a tagged type | `<type>'Size`, `'Alignment` | same |
+| `<type>DI` | controlled operation | `<type>.Initialize` | `<...>` |
+| `<type>PI` | attribute | `<type>'Put_Image` | `<...>` |
+| `<type>IP`, `IC`, `EQ`, `FD`, `RP`, `SA` | made by the compiler | `<type>'Init_Proc`, `'CPP_Init_Proc`, `'Composite_Equality`, `'Finalize_Address`, `'Rep_To_Pos`, `'Slice_Assign` | `<...>` |
+| `<unit>_E` | elaboration flag | `<unit>'Elaborated` | `<...>` |
+| `<scope>___<name>` | declared by the compiler | `<scope>._<name>` | `<...>` |
+| `<name>.cold`, `.part.<n>`, `.isra.<n>`, `.constprop.<n>` | part or copy made by GCC | `<name> (.cold)` | `<...>` |
+
+The text for a form that `c++filt` does not decode is this project's own. The
+attribute-like names are those of the constants in `exp_tss.ads`; an Ada
+program cannot use them. Only the `___<name>` that GNAT's `snames.ads` has are
+accepted.
+
+Checked against 109,000 names of GNAT-built Debian packages (GNAT, GNATcoll,
+GtkAda, XML/Ada, Templates Parser, Log4ada): every name that `c++filt -s gnat`
+decodes is decoded here with the same text, except that `c++filt` leaves out a
+`.cold` or `.constprop.0` that follows some suffixes.
 
 ### Accepted generated suffixes
 
@@ -197,18 +218,15 @@ body of one entry print the same name, exactly as `c++filt` does.
 
 ### Rejected classes the oracle cannot validate
 
-The classes the plan named as candidates — package/child elaboration flags
-(`_E`), task-type bodies and runtime helpers (`_TB`, `_VIP`, `_Z`, `_T1`,
-`_TKE`, `_TKVIP`, `_TKZ`, `_E`), protected-type descriptors (`_A`, `_F`,
-`_VDF`, `_VDI`, `_VFD`, `_VIP`), the protected-object elaboration helper
-(`_P<n>sIP`), record initialization (`_IP`), enum spec helpers (`_S`) and the
-package runtime helpers (`___master`, `___chain`) — stay rejected, because
-`c++filt -s gnat` prints a `<...>` placeholder for every one of them:
+Task-type bodies and runtime helpers (`TB`, `VIP`, `Z`, `T1`, `TKE`, `TKVIP`,
+`TKZ`, `E`), protected-type descriptors (`A`, `F`, `VDF`, `VDI`, `VFD`, `VIP`),
+the protected-object elaboration helper (`P<n>sIP`), enum spec helpers (`S`) and
+objects with a serial number (`R195s`, `E37b`) stay rejected, because
+`c++filt -s gnat` prints a `<...>` placeholder for every one of them and their
+meaning depends on the entity:
 
 | Symbol | `c++filt -s gnat` |
 |--------|-------------------|
-| `ada_probe_E` | `<ada_probe_E>` |
-| `ada_probe__child_E` | `<ada_probe__child_E>` |
 | `ada_probe__workerTB` | `<ada_probe__workerTB>` |
 | `ada_probe__workerE` | `<ada_probe__workerE>` |
 | `ada_probe__workerVIP` | `<ada_probe__workerVIP>` |
@@ -218,15 +236,10 @@ package runtime helpers (`___master`, `___chain`) — stay rejected, because
 | `ada_probe__protA` | `<ada_probe__protA>` |
 | `ada_probe__protVIP` | `<ada_probe__protVIP>` |
 | `ada_probe__P2sIP` | `<ada_probe__P2sIP>` |
-| `ada_probe__recIP` | `<ada_probe__recIP>` |
 | `ada_probe__enumS` | `<ada_probe__enumS>` |
-| `ada_probe___master` | `<ada_probe___master>` |
-| `ada_probe___chain` | `<ada_probe___chain>` |
 
 Without an oracle or a documented spelling for the generated entity, printing
-one would be a guess, so these rows stay `unsupported`. The same rule rejects
-the trailing `X` suffix: `c++filt` strips it (`pkg__fooX` -> `pkg.foo`), but no
-symbol in the fixture carries it and its meaning is undocumented here.
+one would be a guess, so these rows stay `unsupported`.
 
 ## Detection contract
 

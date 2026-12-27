@@ -74,7 +74,7 @@ The detailed grammar and counts are in [coverage](coverage.md). The main gates:
 | Kotlin/Native | 8,917 toolchain symbols plus a 33-name hand corpus for the remaining markers. |
 | D | 10,927 exact rows, zero oracle gaps, two documented unsupported productions. |
 | Java JNI | 42 JDK-generated rows, 16 hand rows, 35 rejections, 1,037 real native names. |
-| Ada/GNAT | 43 exact, 64 unsupported, 2 oracle gaps; GNAT 14.2 fixture. |
+| Ada/GNAT | 51 exact, 46 unsupported, 12 oracle gaps; GNAT 14.2 fixture. |
 | Fortran | 55 exact, 43 unsupported; gfortran 14.2 fixture. |
 | Delphi | 92 exact, 51 unsupported; FPC 3.2.2 fixture. |
 | OCaml | 4,781 accepted, 5 unsupported; OCaml 5.3.0 fixture. |

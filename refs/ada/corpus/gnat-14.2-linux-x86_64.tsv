@@ -7,20 +7,20 @@
 DW.ref.__gnat_all_others_value	generated	unsupported		<DW.ref.__gnat_all_others_value>
 DW.ref.__gnat_others_value	generated	unsupported		<DW.ref.__gnat_others_value>
 DW.ref.__gnat_personality_v0	generated	unsupported		<DW.ref.__gnat_personality_v0>
-_ada_main	generated	unsupported		main
-ada_probe_E	generated	unsupported		<ada_probe_E>
+_ada_main	generated	exact	main	main
+ada_probe_E	generated	oracle-gap	ada_probe'Elaborated	<ada_probe_E>
 ada_probe__P2sIP	generated	unsupported		<ada_probe__P2sIP>
-ada_probe___chain	generated	unsupported		<ada_probe___chain>
+ada_probe___chain	generated	oracle-gap	ada_probe._chain	<ada_probe___chain>
 ada_probe___elabb	generated	exact	ada_probe'Elab_Body	ada_probe'Elab_Body
 ada_probe___elabs	generated	exact	ada_probe'Elab_Spec	ada_probe'Elab_Spec
-ada_probe___master	generated	unsupported		<ada_probe___master>
+ada_probe___master	generated	oracle-gap	ada_probe._master	<ada_probe___master>
 ada_probe__add	generated	exact	ada_probe.add	ada_probe.add
 ada_probe__alpha	generated	exact	ada_probe.alpha	ada_probe.alpha
 ada_probe__beta	generated	exact	ada_probe.beta	ada_probe.beta
-ada_probe__child_E	generated	unsupported		<ada_probe__child_E>
+ada_probe__child_E	generated	oracle-gap	ada_probe.child'Elaborated	<ada_probe__child_E>
 ada_probe__child__child_value	generated	exact	ada_probe.child.child_value	ada_probe.child.child_value
 ada_probe__child__do_child	generated	exact	ada_probe.child.do_child	ada_probe.child.do_child
-ada_probe__child__grandchild_E	generated	unsupported		<ada_probe__child__grandchild_E>
+ada_probe__child__grandchild_E	generated	oracle-gap	ada_probe.child.grandchild'Elaborated	<ada_probe__child__grandchild_E>
 ada_probe__child__grandchild__deep	generated	exact	ada_probe.child.grandchild.deep	ada_probe.child.grandchild.deep
 ada_probe__child__grandchild__deep_value	generated	exact	ada_probe.child.grandchild.deep_value	ada_probe.child.grandchild.deep_value
 ada_probe__enumN	generated	exact	ada_probe.enum	ada_probe.enum
@@ -30,7 +30,7 @@ ada_probe__hello	generated	exact	ada_probe.hello	ada_probe.hello
 ada_probe__int_gen__do_it	generated	exact	ada_probe.int_gen.do_it	ada_probe.int_gen.do_it
 ada_probe__int_swap	generated	exact	ada_probe.int_swap	ada_probe.int_swap
 ada_probe__over	generated	exact	ada_probe.over	ada_probe.over
-ada_probe__over__2	generated	unsupported		ada_probe.over
+ada_probe__over__2	generated	exact	ada_probe.over	ada_probe.over
 ada_probe__protA	generated	unsupported		<ada_probe__protA>
 ada_probe__protF	generated	unsupported		<ada_probe__protF>
 ada_probe__protVDF	generated	unsupported		<ada_probe__protVDF>
@@ -45,7 +45,7 @@ ada_probe__prot__setN	generated	exact	ada_probe.prot.set	ada_probe.prot.set
 ada_probe__prot__setP	generated	exact	ada_probe.prot.set	ada_probe.prot.set
 ada_probe__prot__wait_B7s	generated	exact	ada_probe.prot.wait	ada_probe.prot.wait
 ada_probe__prot__wait_E6s	generated	exact	ada_probe.prot.wait	ada_probe.prot.wait
-ada_probe__recIP	generated	unsupported		<ada_probe__recIP>
+ada_probe__recIP	generated	oracle-gap	ada_probe.rec'Init_Proc	<ada_probe__recIP>
 ada_probe__singleton	generated	exact	ada_probe.singleton	ada_probe.singleton
 ada_probe__singletonT1	generated	unsupported		<ada_probe__singletonT1>
 ada_probe__singletonTKB	generated	exact	ada_probe.singleton	ada_probe.singleton
@@ -84,22 +84,22 @@ ada__taskTKVIP	hand	unsupported		<ada__taskTKVIP>
 ada__taskTKZ	hand	unsupported		<ada__taskTKZ>
 ada__taskT1	hand	unsupported		<ada__taskT1>
 ada__E	hand	unsupported		<ada__E>
-ada__foo_E	hand	unsupported		<ada__foo_E>
-ada__recIP	hand	unsupported		<ada__recIP>
+ada__foo_E	hand	oracle-gap	ada.foo'Elaborated	<ada__foo_E>
+ada__recIP	hand	oracle-gap	ada.rec'Init_Proc	<ada__recIP>
 ada__objP2sIP	hand	unsupported		<ada__objP2sIP>
-ada___master	hand	unsupported		<ada___master>
-ada___chain	hand	unsupported		<ada___chain>
-ada__foo__2	hand	unsupported		ada.foo
-ada__foo.2	hand	unsupported		ada.foo
-ada__setX	hand	unsupported		ada.set
+ada___master	hand	oracle-gap	ada._master	<ada___master>
+ada___chain	hand	oracle-gap	ada._chain	<ada___chain>
+ada__foo__2	hand	exact	ada.foo	ada.foo
+ada__foo.2	hand	exact	ada.foo	ada.foo
+ada__setX	hand	exact	ada.set	ada.set
 ada__setNP	hand	unsupported		<ada__setNP>
 ada__	hand	unsupported		<ada__>
-_ada_main	hand	unsupported		main
+_ada_main	hand	exact	main	main
 ada__Foo	hand	unsupported		<ada__Foo>
 ada__9foo	hand	unsupported		<ada__9foo>
 ada__foo_	hand	unsupported		<ada__foo_>
 ada__foo__	hand	unsupported		<ada__foo__>
-ada__foo___elabb__2	hand	unsupported		ada.foo'Elab_Body
+ada__foo___elabb__2	hand	exact	ada.foo'Elab_Body	ada.foo'Elab_Body
 ada__foo___elabx	hand	unsupported		<ada__foo___elabx>
 ada__setN___elabb	hand	unsupported		<ada__setN___elabb>
 ada__taskTKB___elabb	hand	unsupported		<ada__taskTKB___elabb>
@@ -112,4 +112,4 @@ ada__prot__waitN_B1s	hand	unsupported		<ada__prot__waitN_B1s>
 ada__prot__wait_B1s.2	hand	unsupported		<ada__prot__wait_B1s.2>
 ada__protVIP	hand	unsupported		<ada__protVIP>
 ada__protA	hand	unsupported		<ada__protA>
-ada__nested__inner.2	hand	unsupported		ada.nested.inner
+ada__nested__inner.2	hand	exact	ada.nested.inner	ada.nested.inner

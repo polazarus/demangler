@@ -29,12 +29,12 @@ const CORPUS: &str = "refs/ada/corpus/gnat-14.2-linux-x86_64.tsv";
 
 /// Exact measured counts. Raise them when coverage improves; never lower them.
 const COUNTS: Counts = Counts {
-    generated_exact: 26,
-    generated_unsupported: 27,
-    generated_oracle_gap: 0,
-    hand_exact: 17,
-    hand_unsupported: 37,
-    hand_oracle_gap: 2,
+    generated_exact: 28,
+    generated_unsupported: 19,
+    generated_oracle_gap: 6,
+    hand_exact: 23,
+    hand_unsupported: 27,
+    hand_oracle_gap: 6,
 };
 
 #[test]
@@ -249,9 +249,6 @@ fn ada_detection_is_precision_only() {
         "ada__workerTKE",
         "ada__prot__wait_B4",
         "ada__objP2sIP",
-        "ada___master",
-        "ada___chain",
-        "ada__foo__2",
         "system__workerTB",
         "gnat__workerTB",
     ] {

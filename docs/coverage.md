@@ -241,12 +241,13 @@ has no canonical demangler.
 ### Ada/GNAT coverage
 
 The in-tree Ada backend (`src/ada/`) decodes GNAT user-level external names
-(`pkg__child__subp`), protected-operation suffixes and the `___elabb`/
-`___elabs` elaboration forms, printing dotted Ada spelling. Task/runtime
-suffixes outside the supported subset are rejected rather than guessed.
+(`pkg__child__subp`), homonyms, operators, protected operations, elaboration
+and the subprograms made for a type (`pkg__tSR` is `pkg.t'Read`), printing dotted
+Ada spelling. Task/runtime suffixes outside the supported subset are rejected
+rather than guessed.
 
-`tests/ada_corpus.rs` gates 43 exact symbols from a GNAT 14.2 fixture and
-hand cases, with 64 explicitly unsupported forms and 2 recorded `c++filt`
+`tests/ada_corpus.rs` gates 51 exact symbols from a GNAT 14.2 fixture and
+hand cases, with 46 explicitly unsupported forms and 12 recorded `c++filt`
 oracle gaps. Entry barrier/body routines and task body helpers are decoded. Auto-detection is precision-only (`ada__`, `system__`, `gnat__`);
 general `pkg__subp` names are available through `ada::parse` because they are
 indistinguishable from ordinary C identifiers.
