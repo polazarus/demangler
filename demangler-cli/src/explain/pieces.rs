@@ -12,6 +12,7 @@ use std::ops::Range;
 
 use demangler::Node;
 
+use super::words;
 use crate::color::{Paint, escaped};
 
 /// The most parts of one name that are looked at.
@@ -169,6 +170,89 @@ pub fn parts<'t, N: Placed<'t>>(root: N, len: usize) -> Option<Vec<Part<N>>> {
     Some(parts)
 }
 
+/// The length, the meaning and the colour of some letters of a part.
+pub type Token = (usize, String, Paint);
+
+/// Letters that only hold the name together.
+#[expect(clippy::unnecessary_wraps, reason = "the arms of the callers' matches")]
+pub fn dim(len: usize, text: &str) -> Option<Token> {
+    Some((len, text.to_string(), Paint::Dim))
+}
+
+/// Letters that qualify what follows.
+#[expect(clippy::unnecessary_wraps, reason = "the arms of the callers' matches")]
+pub fn quals(len: usize, text: &str) -> Option<Token> {
+    Some((len, text.trim_end().to_string(), Paint::Qualifier))
+}
+
+/// What can be said of letters whose meaning is not known: `part of the impl`.
+pub fn part_of<'t>(node: impl Node<'t>) -> String {
+    format!("part of the {}", words(&format!("{:?}", node.kind())))
+}
+
+/// The pieces of a name, as they are found.
+pub struct Pieces<'p, N> {
+    name: &'p [u8],
+    parts: &'p [Part<N>],
+    pub list: Vec<Piece>,
+}
+
+impl<'p, N: Copy> Pieces<'p, N> {
+    pub const fn new(name: &'p [u8], parts: &'p [Part<N>]) -> Self {
+        Self {
+            name,
+            parts,
+            list: Vec::new(),
+        }
+    }
+
+    /// Where the last piece ends, or `start` if there is none.
+    pub fn end(&self, start: usize) -> usize {
+        self.list.last().map_or(start, |piece| piece.end)
+    }
+
+    /// Add a piece of the part `index`, with the notes of the parts that start here.
+    pub fn add(&mut self, index: usize, range: Range<usize>, meaning: &str, paint: Paint) {
+        if range.is_empty() {
+            return;
+        }
+        let mut note = String::new();
+        let mut at = index;
+        while let Some(part) = self.parts.get(at)
+            && part.range.start == range.start
+        {
+            note.insert_str(0, &part.note);
+            if part.parent == at {
+                break;
+            }
+            at = part.parent;
+        }
+        let mut piece = Piece::new(range.start, range.end, &format!("{note}{meaning}"), paint);
+        piece.level = self.parts.get(index).map_or(0, |part| part.level);
+        self.list.push(piece);
+    }
+
+    /// Add the letters of the part `index` in `range`, one token after the other.
+    ///
+    /// `token` tells the first one of the letters it is given, which are at an offset.
+    pub fn add_letters(
+        &mut self,
+        index: usize,
+        range: Range<usize>,
+        token: impl Fn(usize, &[u8]) -> Token,
+    ) -> Option<()> {
+        let mut at = range.start;
+        while at < range.end {
+            let rest = self.name.get(at..range.end)?;
+            let (len, meaning, paint) = token(at, rest);
+            let end = at + len.clamp(1, rest.len());
+            self.add(index, at..end, &meaning, paint);
+            at = end;
+        }
+        Some(())
+    }
+}
+
 /// The runs of bytes of a name of `len` bytes, each with its innermost part.
 pub fn runs<'t, N: Placed<'t>>(parts: &mut [Part<N>], len: usize) -> Vec<Run> {
     // The smallest part is the last to take its bytes, and of equal ones the innermost,
@@ -217,13 +301,6 @@ fn set_levels<N>(parts: &mut [Part<N>]) {
             part.level = level;
             part.has_letters = has_letters;
         }
-    }
-}
-
-impl<N> Part<N> {
-    /// How deep the part is nested.
-    pub const fn level(&self) -> usize {
-        self.level
     }
 }
 

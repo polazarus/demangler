@@ -83,17 +83,30 @@ pub fn write_symbol(
     color: bool,
     symbol: &[u8],
 ) -> io::Result<()> {
-    if let Some(name) = demangled(reader, symbol) {
-        return write_name(out, color, &name);
-    }
-    // Some systems have a dot before the name of a function.
-    if let Some(rest) = symbol.strip_prefix(b".")
-        && let Some(name) = demangled(reader, rest)
-    {
-        out.write_all(b".")?;
-        return write_name(out, color, &name);
+    if write_found(out, color, symbol, |symbol| demangled(reader, symbol))? {
+        return Ok(());
     }
     out.write_all(symbol)
+}
+
+/// Write `symbol` as `find` demangles it, and return false if it does not.
+fn write_found<'a>(
+    out: &mut (impl Write + ?Sized),
+    color: bool,
+    symbol: &'a [u8],
+    find: impl Fn(&'a [u8]) -> Option<Demangled<'a>>,
+) -> io::Result<bool> {
+    if let Some(name) = find(symbol) {
+        write_name(out, color, &name)?;
+        return Ok(true);
+    }
+    // Some systems have a dot before the name of a function.
+    if let Some(name) = symbol.strip_prefix(b".").and_then(find) {
+        out.write_all(b".")?;
+        write_name(out, color, &name)?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// The demangled form of `symbol`, unless it is a plain name.
@@ -209,16 +222,7 @@ fn write_word<'a>(
         .rposition(|byte| !matches!(byte, b'.' | b'?' | b')' | b',' | b';' | b':' | b'>' | b']'))
         .map_or(0, |last| last + 1);
     let (name, end) = word.split_at(kept);
-    if let Some(name) = mangled(reader, name) {
-        write_name(out, color, &name)?;
-        return Ok(Some(end));
-    }
-    // Some systems have a dot before the name of a function.
-    if let Some(name) = name.strip_prefix(b".")
-        && let Some(name) = mangled(reader, name)
-    {
-        out.write_all(b".")?;
-        write_name(out, color, &name)?;
+    if write_found(out, color, name, |name| mangled(reader, name))? {
         return Ok(Some(end));
     }
     if !end.is_empty()

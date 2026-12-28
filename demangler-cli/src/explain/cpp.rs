@@ -5,7 +5,7 @@ use std::ops::Range;
 use demangler::Scheme;
 use demangler::cpp::{Ast, Kind, NodeRef};
 
-use super::pieces::{Part, Piece, Placed, Run, parts, reference, runs};
+use super::pieces::{self, Part, Piece, Pieces, Placed, Token, dim, parts, quals, reference, runs};
 use super::{ordinal, words};
 use crate::color::{Paint, escaped};
 
@@ -120,207 +120,165 @@ pub fn pieces(name: &[u8], ast: &Ast<'_>, scheme: Scheme) -> Option<Vec<Piece>> 
         return None;
     }
     let runs = runs(&mut parts, name.len());
-    let mut writer = Writer {
-        name,
-        parts,
-        scheme,
-        own: own_name(ast.root()),
-        pieces: Vec::new(),
-    };
-    let start = writer.parts.first()?.range.start;
-    writer.add(0, 0..start, "C++ name", Paint::Dim);
-    for run in &runs {
-        writer.run(run)?;
-    }
-    let end = writer.pieces.last().map_or(start, |piece| piece.end);
-    writer.add(0, end..name.len(), "", Paint::Plain);
-    Some(writer.pieces)
-}
-
-struct Writer<'t, 'n> {
-    name: &'n [u8],
-    parts: Vec<Part<NodeRef<'t>>>,
-    scheme: Scheme,
-    /// The node that names the symbol.
-    own: Option<NodeRef<'t>>,
-    pieces: Vec<Piece>,
-}
-
-impl<'t> Writer<'t, '_> {
-    fn part(&self, index: usize) -> Option<&Part<NodeRef<'t>>> {
-        self.parts.get(index)
-    }
-
-    /// Add a piece of the part `index`, with the notes of the parts that start here.
-    fn add(&mut self, index: usize, range: Range<usize>, meaning: &str, paint: Paint) {
-        if range.is_empty() {
-            return;
-        }
-        let mut note = String::new();
-        let mut at = index;
-        while let Some(part) = self.parts.get(at)
-            && part.range.start == range.start
-        {
-            note.insert_str(0, &part.note);
-            if part.parent == at {
-                break;
-            }
-            at = part.parent;
-        }
-        let mut piece = Piece::new(range.start, range.end, &format!("{note}{meaning}"), paint);
-        piece.level = self.part(index).map_or(0, Part::level);
-        self.pieces.push(piece);
-    }
-
-    fn run(&mut self, run: &Run) -> Option<()> {
-        let part = self.part(run.part)?;
+    let mut pieces = Pieces::new(name, &parts);
+    let own = own_name(ast.root());
+    let start = parts.first()?.range.start;
+    pieces.add(0, 0..start, "C++ name", Paint::Dim);
+    for run in runs {
+        let part = parts.get(run.part)?;
         if part.is_leaf {
-            let (meaning, paint) = self.leaf(part);
-            self.add(run.part, run.range.clone(), &meaning, paint);
-            return Some(());
+            let (meaning, paint) = leaf(&parts, part, scheme, own);
+            pieces.add(run.part, run.range, &meaning, paint);
+            continue;
         }
-        let mut at = run.range.start;
-        while at < run.range.end {
-            let rest = self.name.get(at..run.range.end)?;
-            let (len, meaning, paint) = self.letters(run.part, at, rest)?;
-            let end = at + len.clamp(1, rest.len());
-            self.add(run.part, at..end, &meaning, paint);
-            at = end;
-        }
-        Some(())
+        pieces.add_letters(run.part, run.range, |at, rest| {
+            let is_last = at + 1 >= name.len();
+            let found = match scheme {
+                Scheme::CppItanium => itanium(part, at, rest),
+                Scheme::CppMsvc => msvc(&parts, run.part, at, rest, is_last),
+                _ => legacy(part, rest),
+            };
+            found.unwrap_or_else(|| (rest.len(), part_of(part.node), Paint::Plain))
+        })?;
     }
+    pieces.add(0, pieces.end(start)..name.len(), "", Paint::Plain);
+    Some(pieces.list)
+}
 
-    /// What a part without others inside means.
-    fn leaf(&self, part: &Part<NodeRef<'t>>) -> (String, Paint) {
-        let node = part.node;
-        let role = if self.own == Some(node) {
-            Paint::Name
-        } else {
-            Paint::Scope
-        };
-        let paint = match node.kind() {
-            Kind::Identifier
-            | Kind::CtorDtorName
-            | Kind::OperatorName
-            | Kind::Lambda
-            | Kind::UnnamedType => role,
-            Kind::Substitution if node.text() == Some("std") => Paint::Scope,
-            Kind::Substitution | Kind::BuiltinType | Kind::TemplateParam => Paint::Type,
-            Kind::ParameterList => Paint::Dim,
-            _ => Paint::Plain,
-        };
-        let mut meaning = node.own_text().unwrap_or_else(|| part_of(node));
-        // The old compilers' trees give a type and its qualifier the same letters.
-        let outer = self.part(part.parent);
-        if self.is_legacy()
-            && let Some(outer) = outer
-            && outer.node.kind() == Kind::QualifiedType
-            && outer.range == part.range
+/// What a part without others inside means.
+fn leaf(
+    parts: &[Part<NodeRef<'_>>],
+    part: &Part<NodeRef<'_>>,
+    scheme: Scheme,
+    own: Option<NodeRef<'_>>,
+) -> (String, Paint) {
+    let node = part.node;
+    let role = if own == Some(node) {
+        Paint::Name
+    } else {
+        Paint::Scope
+    };
+    let paint = match node.kind() {
+        Kind::Identifier
+        | Kind::CtorDtorName
+        | Kind::OperatorName
+        | Kind::Lambda
+        | Kind::UnnamedType => role,
+        Kind::Substitution if node.text() == Some("std") => Paint::Scope,
+        Kind::Substitution | Kind::BuiltinType | Kind::TemplateParam => Paint::Type,
+        Kind::ParameterList => Paint::Dim,
+        _ => Paint::Plain,
+    };
+    let mut meaning = node.own_text().unwrap_or_else(|| part_of(node));
+    // The old compilers' trees give a type and its qualifier the same letters.
+    let outer = parts.get(part.parent);
+    if !matches!(scheme, Scheme::CppItanium | Scheme::CppMsvc)
+        && let Some(outer) = outer
+        && outer.node.kind() == Kind::QualifiedType
+        && outer.range == part.range
+    {
+        meaning = format!("{} {meaning}", outer.node.text().unwrap_or_default());
+    }
+    (meaning, paint)
+}
+
+/// A token of a name of Microsoft's compiler, letters of the part `index`.
+fn msvc(
+    parts: &[Part<NodeRef<'_>>],
+    index: usize,
+    at: usize,
+    rest: &[u8],
+    is_last: bool,
+) -> Option<Token> {
+    let part = parts.get(index)?;
+    let node = part.node;
+    let text = node.text().unwrap_or_default();
+    let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+    if digits > 0 && !part.references.is_empty() {
+        let len = digits + usize::from(rest.get(digits) == Some(&b'@'));
+        return Some((len, reference(&part.references), Paint::Reference));
+    }
+    if at == 0 && rest.starts_with(b"?") {
+        return dim(1, "C++ name");
+    }
+    let is_start = at == part.range.start;
+    // The letters after a name belong to what has the name.
+    let mut entity = part;
+    let mut entity_index = index;
+    while matches!(entity.node.kind(), Kind::NestedName | Kind::LocalName)
+        && entity.parent != entity_index
+    {
+        entity_index = entity.parent;
+        entity = parts.get(entity_index)?;
+    }
+    let after_name = at > entity.range.start;
+    match node.kind() {
+        Kind::ExceptionTable | Kind::ThrowInfo if is_start => {
+            quals(rest.len(), &format!("{text} for"))
+        }
+        Kind::Rtti if after_name && at < 8 => quals(rest.len(), &format!("RTTI {text} for")),
+        Kind::Vftable | Kind::Vbtable if after_name && rest.ends_with(b"@") => quals(
+            rest.len(),
+            format!("{text} {}", words(&format!("{:?}", node.kind()))).trim_start(),
+        ),
+        Kind::TemplateArgs if rest.starts_with(b"$$V") => dim(3, "no arguments"),
+        Kind::Variable if rest == b"A" => quals(rest.len(), "neither const nor volatile"),
+        Kind::NestedName if rest.iter().all(|byte| *byte == b'?') => {
+            dim(rest.len(), "start of a name")
+        }
+        Kind::Name if rest.starts_with(b"?$") => dim(2, "template"),
+        Kind::TemplateArgs if rest.starts_with(b"@") => dim(1, "end of the template arguments"),
+        Kind::ParameterList if rest.starts_with(b"@") => dim(1, "end of the parameters"),
+        Kind::FunctionType if is_start => {
+            let outer = parts.get(part.parent)?;
+            let pointer = pointer(outer.node).filter(|_| outer.range.start == at);
+            quals(
+                rest.len(),
+                &format!("{}function, {text}", pointer.unwrap_or_default()),
+            )
+        }
+        Kind::PointerType | Kind::ReferenceType | Kind::RvalueReferenceType if is_start => {
+            let inner = node.children().first();
+            let qualifier = inner
+                .filter(|inner| inner.kind() == Kind::QualifiedType)
+                .and_then(NodeRef::text)
+                .unwrap_or_default();
+            quals(
+                rest.len(),
+                format!("{}{qualifier}", pointer(node)?).trim_end(),
+            )
+        }
+        Kind::TaggedType if is_start => {
+            // `W4` is an enumeration, `V` a class.
+            let len = if rest.starts_with(b"W") { 2 } else { 1 };
+            quals(len, text)
+        }
+        Kind::QualifiedType => quals(rest.len(), text),
+        Kind::TaggedType | Kind::NestedName if rest == b"@" => dim(1, "end of the qualified name"),
+        _ if rest.starts_with(b"@") && after_name && !is_last => {
+            dim(1, "end of the qualified name")
+        }
+        _ if rest == b"Z" || rest == b"@Z" => dim(rest.len(), "end"),
+        _ if after_name
+            && matches!(entity.node.kind(), Kind::Function | Kind::MemberFunction)
+            && !rest.contains(&b'?') =>
         {
-            meaning = format!("{} {meaning}", outer.node.text().unwrap_or_default());
+            quals(rest.len(), entity.node.text().unwrap_or_default())
         }
-        (meaning, paint)
-    }
-
-    const fn is_legacy(&self) -> bool {
-        !matches!(self.scheme, Scheme::CppItanium | Scheme::CppMsvc)
-    }
-
-    /// The first token of `rest`, letters of the part `index` at `at`: its length and
-    /// meaning.
-    fn letters(&self, index: usize, at: usize, rest: &[u8]) -> Option<(usize, String, Paint)> {
-        let part = self.part(index)?;
-        let found = match self.scheme {
-            Scheme::CppItanium => itanium(part, at, rest),
-            Scheme::CppMsvc => self.msvc(index, at, rest),
-            _ => legacy(part, rest),
-        };
-        Some(found.unwrap_or_else(|| (rest.len(), part_of(part.node), Paint::Plain)))
-    }
-
-    fn msvc(&self, index: usize, at: usize, rest: &[u8]) -> Option<(usize, String, Paint)> {
-        let part = self.part(index)?;
-        let node = part.node;
-        let text = node.text().unwrap_or_default();
-        let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
-        if digits > 0 && !part.references.is_empty() {
-            let len = digits + usize::from(rest.get(digits) == Some(&b'@'));
-            return Some((len, reference(&part.references), Paint::Reference));
-        }
-        if at == 0 && rest.starts_with(b"?") {
-            return Some((1, "C++ name".to_string(), Paint::Dim));
-        }
-        let dim = |len: usize, text: &str| Some((len, text.to_string(), Paint::Dim));
-        let quals = |text: &str| Some((rest.len(), text.to_string(), Paint::Qualifier));
-        let is_start = at == part.range.start;
-        // The letters after a name belong to what has the name.
-        let mut entity = part;
-        let mut entity_index = index;
-        while matches!(entity.node.kind(), Kind::NestedName | Kind::LocalName)
-            && entity.parent != entity_index
+        _ if after_name
+            && entity.node.kind() == Kind::Variable
+            && rest.len() == 1
+            && rest[0].is_ascii_digit() =>
         {
-            entity_index = entity.parent;
-            entity = self.part(entity_index)?;
-        }
-        let after_name = at > entity.range.start;
-        match node.kind() {
-            Kind::ExceptionTable | Kind::ThrowInfo if is_start => quals(&format!("{text} for")),
-            Kind::Rtti if after_name && at < 8 => quals(&format!("RTTI {text} for")),
-            Kind::Vftable | Kind::Vbtable if after_name && rest.ends_with(b"@") => {
-                quals(format!("{text} {}", words(&format!("{:?}", node.kind()))).trim_start())
-            }
-            Kind::TemplateArgs if rest.starts_with(b"$$V") => dim(3, "no arguments"),
-            Kind::Variable if rest == b"A" => quals("neither const nor volatile"),
-            Kind::NestedName if rest.iter().all(|byte| *byte == b'?') => {
-                dim(rest.len(), "start of a name")
-            }
-            Kind::Name if rest.starts_with(b"?$") => dim(2, "template"),
-            Kind::TemplateArgs if rest.starts_with(b"@") => dim(1, "end of the template arguments"),
-            Kind::ParameterList if rest.starts_with(b"@") => dim(1, "end of the parameters"),
-            Kind::FunctionType if is_start => {
-                let outer = self.part(part.parent)?;
-                let pointer = pointer(outer.node).filter(|_| outer.range.start == at);
-                quals(&format!("{}function, {text}", pointer.unwrap_or_default()))
-            }
-            Kind::PointerType | Kind::ReferenceType | Kind::RvalueReferenceType if is_start => {
-                let inner = node.children().first();
-                let qualifier = inner
-                    .filter(|inner| inner.kind() == Kind::QualifiedType)
-                    .and_then(NodeRef::text)
-                    .unwrap_or_default();
-                quals(format!("{}{qualifier}", pointer(node)?).trim_end())
-            }
-            Kind::TaggedType if is_start => {
-                // `W4` is an enumeration, `V` a class.
-                let len = if rest.starts_with(b"W") { 2 } else { 1 };
-                Some((len, text.to_string(), Paint::Qualifier))
-            }
-            Kind::QualifiedType => quals(text),
-            Kind::TaggedType | Kind::NestedName if rest == b"@" => {
-                dim(1, "end of the qualified name")
-            }
-            _ if rest.starts_with(b"@") && after_name && at + 1 < self.name.len() => {
-                dim(1, "end of the qualified name")
-            }
-            _ if rest == b"Z" || rest == b"@Z" => dim(rest.len(), "end"),
-            _ if after_name
-                && matches!(entity.node.kind(), Kind::Function | Kind::MemberFunction)
-                && !rest.contains(&b'?') =>
-            {
-                quals(entity.node.text().unwrap_or_default())
-            }
-            _ if after_name
-                && entity.node.kind() == Kind::Variable
-                && rest.len() == 1
-                && rest[0].is_ascii_digit() =>
-            {
-                quals(&format!(
+            quals(
+                rest.len(),
+                &format!(
                     "{} variable",
                     entity.node.text().unwrap_or_default().replace('-', " ")
-                ))
-            }
-            _ => None,
+                ),
+            )
         }
+        _ => None,
     }
 }
 
@@ -335,33 +293,30 @@ fn pointer(node: NodeRef<'_>) -> Option<&'static str> {
 }
 
 /// A token of an old compiler's name.
-fn legacy(part: &Part<NodeRef<'_>>, rest: &[u8]) -> Option<(usize, String, Paint)> {
-    let qualifier = |text: &str| Some((1, text.trim_end().to_string(), Paint::Qualifier));
+fn legacy(part: &Part<NodeRef<'_>>, rest: &[u8]) -> Option<Token> {
     let text = part.node.text().unwrap_or_default();
     if rest.starts_with(b"__") {
-        return Some((2, "end of the name".to_string(), Paint::Dim));
+        return dim(2, "end of the name");
     }
     match (part.node.kind(), rest) {
         (Kind::UnqualifiedName, _) if rest.iter().all(u8::is_ascii_digit) => {
-            Some((rest.len(), "length of the name".to_string(), Paint::Dim))
+            dim(rest.len(), "length of the name")
         }
         (Kind::PointerType, [b'P', ..]) | (Kind::ReferenceType, [b'R', ..]) => {
-            qualifier(pointer(part.node)?)
+            quals(1, pointer(part.node)?)
         }
-        (Kind::QualifiedType, _) => qualifier(text),
-        (Kind::Function, b"F") => Some((1, "function".to_string(), Paint::Dim)),
+        (Kind::QualifiedType, _) => quals(1, text),
+        (Kind::Function, b"F") => dim(1, "function"),
         _ => None,
     }
 }
 
 /// A token of a name of the Itanium ABI.
-fn itanium(part: &Part<NodeRef<'_>>, at: usize, rest: &[u8]) -> Option<(usize, String, Paint)> {
+fn itanium(part: &Part<NodeRef<'_>>, at: usize, rest: &[u8]) -> Option<Token> {
     let node = part.node;
     let kind = node.kind();
     let text = node.text().unwrap_or_default();
     let is_start = at == part.range.start;
-    let dim = |len: usize, text: &str| Some((len, text.to_string(), Paint::Dim));
-    let quals = |len: usize, text: &str| Some((len, text.trim_end().to_string(), Paint::Qualifier));
     let first = *rest.first()?;
 
     // `S0_` or `T_`, for a part that was written before.
@@ -420,7 +375,7 @@ fn itanium(part: &Part<NodeRef<'_>>, at: usize, rest: &[u8]) -> Option<(usize, S
         ));
     }
     if kind == Kind::AbiTag {
-        return Some((rest.len(), format!("ABI tag {text}"), Paint::Qualifier));
+        return quals(rest.len(), &format!("ABI tag {text}"));
     }
     if kind == Kind::Literal && !is_start {
         return Some((
@@ -433,10 +388,8 @@ fn itanium(part: &Part<NodeRef<'_>>, at: usize, rest: &[u8]) -> Option<(usize, S
 }
 
 /// The first token of a part of a name of the Itanium ABI, which tells its kind.
-fn opening(node: NodeRef<'_>, rest: &[u8]) -> Option<(usize, String, Paint)> {
+fn opening(node: NodeRef<'_>, rest: &[u8]) -> Option<Token> {
     let text = node.text().unwrap_or_default();
-    let dim = |len: usize, text: &str| Some((len, text.to_string(), Paint::Dim));
-    let quals = |len: usize, text: &str| Some((len, text.trim_end().to_string(), Paint::Qualifier));
     match (node.kind(), *rest.first()?) {
         (Kind::PointerType, b'P')
         | (Kind::ReferenceType, b'R')
@@ -482,9 +435,9 @@ fn opening(node: NodeRef<'_>, rest: &[u8]) -> Option<(usize, String, Paint)> {
 
 /// What can be said of letters whose meaning is not known: `part of a requirement`.
 fn part_of(node: NodeRef<'_>) -> String {
-    let kind = words(&format!("{:?}", node.kind()));
+    let kind = pieces::part_of(node);
     node.text().map_or_else(
-        || format!("part of the {kind}"),
-        |text| format!("part of the {kind} {}", escaped(text.as_bytes())),
+        || kind.clone(),
+        |text| format!("{kind} {}", escaped(text.as_bytes())),
     )
 }

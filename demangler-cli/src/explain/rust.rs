@@ -4,8 +4,9 @@ use std::ops::Range;
 
 use demangler::rust::{Ast, ConstValueKind, ImplKind, Kind, Namespace, NodeData, NodeRef};
 
-use super::pieces::{Part, Piece, Placed, parts, reference, runs};
-use super::words;
+use super::pieces::{
+    Part, Piece, Pieces, Placed, Token, dim, part_of, parts, quals, reference, runs,
+};
 use crate::color::{Paint, escaped};
 
 impl<'t> Placed<'t> for NodeRef<'t> {
@@ -69,74 +70,50 @@ pub fn pieces(name: &[u8], ast: &Ast<'_>) -> Option<Vec<Piece>> {
     let runs = runs(&mut parts, name.len());
     let own = own_name(root);
     let start = parts.first()?.range.start;
-    let mut pieces = vec![Piece::new(0, start, "Rust name", Paint::Dim)];
+    let mut pieces = Pieces::new(name, &parts);
+    pieces.add(0, 0..start, "Rust name", Paint::Dim);
 
-    for (at, run) in runs.iter().enumerate() {
+    let last = runs.len().saturating_sub(1);
+    for (at, run) in runs.into_iter().enumerate() {
         let part = parts.get(run.part)?;
-        let outer = parts.get(part.parent)?;
-        let mut add = |start: usize, end: usize, meaning: &str, paint: Paint| {
-            let mut index = run.part;
-            let mut note = String::new();
-            while let Some(part) = parts.get(index)
-                && part.range.start == start
-            {
-                note.insert_str(0, &part.note);
-                if part.parent == index {
-                    break;
-                }
-                index = part.parent;
-            }
-            let mut piece = Piece::new(start, end, &format!("{note}{meaning}"), paint);
-            piece.level = part.level();
-            pieces.push(piece);
+        let mut range = run.range;
+        // The length of an old name's element is not in its range.
+        let digits = |end: usize| {
+            let before = name.get(..end).unwrap_or_default().iter().rev();
+            before.take_while(|byte| byte.is_ascii_digit()).count()
         };
         if part.is_leaf {
-            let (meaning, paint) = leaf(part.node, outer.node, own);
-            // The length of an old name's element is not in its range.
-            let mut start = run.range.start;
             if part.node.kind() == Kind::LegacyElement {
-                while start > 0 && name.get(start - 1).is_some_and(u8::is_ascii_digit) {
-                    start -= 1;
-                }
+                range.start -= digits(range.start);
             }
-            add(start, run.range.end, &meaning, paint);
+            let outer = parts.get(part.parent)?;
+            let (meaning, paint) = leaf(part.node, outer.node, own);
+            pieces.add(run.part, range, &meaning, paint);
             continue;
         }
-        let mut start = run.range.start;
-        while start < run.range.end {
-            let rest = name.get(start..run.range.end)?;
-            let is_length = part.node.kind() == Kind::LegacyPath
-                && rest.iter().all(u8::is_ascii_digit)
-                && runs.get(at + 1).is_some();
-            if is_length {
-                break;
-            }
-            let (len, meaning, paint) = letters(part, start, rest)
-                .unwrap_or_else(|| (rest.len(), part_of(part.node), Paint::Plain));
-            let end = start + len.clamp(1, rest.len());
-            add(start, end, &meaning, paint);
-            start = end;
+        if part.node.kind() == Kind::LegacyPath && at < last {
+            range.end -= digits(range.end).min(range.len());
         }
+        pieces.add_letters(run.part, range, |at, rest| {
+            letters(part, at, rest)
+                .unwrap_or_else(|| (rest.len(), part_of(part.node), Paint::Plain))
+        })?;
     }
 
-    let end = pieces.last().map_or(start, |piece| piece.end);
+    let end = pieces.end(start);
     let suffix = name.len().checked_sub(ast.suffix().len())?.max(end);
     if ast.instantiating_crate().is_some() {
-        pieces.push(Piece::new(
-            end,
-            suffix,
-            "crate that made this copy",
-            Paint::Dim,
-        ));
-    } else if end < suffix {
-        pieces.push(Piece::new(end, suffix, "", Paint::Plain));
+        pieces.add(0, end..suffix, "crate that made this copy", Paint::Dim);
+    } else {
+        pieces.add(0, end..suffix, "", Paint::Plain);
     }
-    if suffix < name.len() {
-        let text = "added by the compiler";
-        pieces.push(Piece::new(suffix, name.len(), text, Paint::Suffix));
-    }
-    pieces.retain(|piece| piece.start < piece.end);
-    Some(pieces)
+    pieces.add(
+        0,
+        suffix..name.len(),
+        "added by the compiler",
+        Paint::Suffix,
+    );
+    Some(pieces.list)
 }
 
 /// What a part without others inside means.
@@ -171,11 +148,9 @@ fn leaf(node: NodeRef<'_>, outer: NodeRef<'_>, own: Option<NodeRef<'_>>) -> (Str
 }
 
 /// The first token of `rest`, letters of `part` at `at`.
-fn letters(part: &Part<NodeRef<'_>>, at: usize, rest: &[u8]) -> Option<(usize, String, Paint)> {
+fn letters(part: &Part<NodeRef<'_>>, at: usize, rest: &[u8]) -> Option<Token> {
     let node = part.node;
     let first = *rest.first()?;
-    let dim = |len: usize, text: &str| Some((len, text.to_string(), Paint::Dim));
-    let quals = |len: usize, text: &str| Some((len, text.to_string(), Paint::Qualifier));
     let number = |from: usize| {
         let digits = rest
             .iter()
@@ -245,9 +220,4 @@ fn letters(part: &Part<NodeRef<'_>>, at: usize, rest: &[u8]) -> Option<(usize, S
         (Kind::Const, _) if rest == b"_" => dim(1, "end of the constant"),
         _ => None,
     }
-}
-
-/// What can be said of letters whose meaning is not known.
-fn part_of(node: NodeRef<'_>) -> String {
-    format!("part of the {}", words(&format!("{:?}", node.kind())))
 }
