@@ -55,7 +55,8 @@ behaviour lives in `docs/`; grammar provenance and corpora in `refs/`.
 - **Corpus floors only rise.** Each backend has a corpus test in `tests/`
   against `refs/`; raise a floor when coverage improves, never lower it.
 - **Printers tell the role of what they write** through `role::Sink`: a new printer
-  sets `Role::Name` on the symbol's own name, and the parts joined are always the text
+  sets `Role::Name` on the symbol's own name, omits a function's signature when
+  `omits_signature()`, and the parts joined are always the text
   of `Display` (`tests/roles.rs`).
 - **The command explains, never guesses.** `demangler-cli` uses the public API only and
   has no other dependency. Letters whose meaning it does not know are `part of the ...`.

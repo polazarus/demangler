@@ -108,6 +108,9 @@ fn print_component<W: Sink + ?Sized>(
         return print_name(component, role, out);
     }
     print_name(required(component.child(0))?, role, out)?;
+    if role == Role::Name && out.omits_signature() {
+        return Ok(());
+    }
     print_signature(component, out)?;
     if is_own {
         print_modifiers(component.children(), out)?;

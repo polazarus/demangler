@@ -52,7 +52,10 @@ fn print_path<W: Sink + ?Sized>(node: NodeRef<'_>, last: Role, out: &mut W) -> f
 
 /// Write a parsed function.
 fn print_function<W: Sink + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
-    if let NodeData::Function(modifiers) = root.data() {
+    let name_only = out.omits_signature();
+    if let NodeData::Function(modifiers) = root.data()
+        && !name_only
+    {
         if modifiers.is_static {
             out.write_role(Role::Qualifier, "static ")?;
         }
@@ -61,6 +64,9 @@ fn print_function<W: Sink + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Resu
         }
     }
     for part in root.children() {
+        if name_only && !matches!(part.kind(), Kind::Path | Kind::Name | Kind::Companion) {
+            continue;
+        }
         let children = part.children();
         match part.kind() {
             Kind::Path => print_path(part, Role::Scope, out)?,

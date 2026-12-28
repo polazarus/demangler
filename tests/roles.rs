@@ -82,6 +82,10 @@ fn pieces_have_the_text_of_display() {
             let parts = parts(&result);
             let joined: String = parts.iter().map(|(_, text)| text.as_str()).collect();
             assert_eq!(joined, result.to_string(), "{symbol}");
+            // The name alone can be printed too.
+            let mut name = String::new();
+            write!(name, "{}", result.without_parameters()).unwrap();
+            assert!(!name.is_empty(), "{symbol}");
             checked += 1;
         }
     }
@@ -181,5 +185,47 @@ fn pieces_have_their_role() {
         ("-[Foo bar:]", "-[s[Foo] n[bar:]]"),
     ] {
         assert_eq!(marked(symbol), expected, "{symbol}");
+    }
+}
+
+/// The text without the signature of the function that the symbol is.
+#[test]
+fn a_function_can_be_its_name_alone() {
+    for (symbol, expected) in [
+        ("_ZNK3foo3barEi", "foo::bar"),
+        ("_ZNK1A1fIiEEvT_", "A::f<int>"),
+        ("_ZNK1AcvT_IiEEv", "A::operator int<int>"),
+        ("_ZN3foo3barB5cxx11Ev.cold", "foo::bar[abi:cxx11]"),
+        (
+            "_ZZN3foo3barEvENKUliE_clEi",
+            "foo::bar()::'lambda'(int)::operator()",
+        ),
+        // These are not functions.
+        ("_ZThn8_N3Foo3barEv", "non-virtual thunk to Foo::bar()"),
+        ("_ZZ1fvE1x", "f()::x"),
+        ("_ZTV3Foo", "vtable for Foo"),
+        (
+            "?find@Cache@app@@QEBAPEAV12@AEBVKey@2@@Z",
+            "app::Cache::find",
+        ),
+        ("??0Foo@ns@@QEAA@XZ", "ns::Foo::Foo"),
+        ("??BFoo@@QEAAHXZ", "Foo::operator int"),
+        ("?x@S@@2HB", "public: static int const S::x"),
+        ("foo__3BarPCci", "Bar::foo"),
+        ("_D3std5stdio7writelnFAyaZv", "std.stdio.writeln"),
+        ("Java_com_example_Foo_bar__I", "com.example.Foo.bar"),
+        ("kfun:a.B#get(kotlin.Int){}kotlin.Int", "a.B.get"),
+        ("$s4main3FooV3bar1xySi_tF", "main.Foo.bar"),
+        ("$sSS7cStringSSSPys4Int8VG_tcfC", "Swift.String.init"),
+        ("$s4main3fooyyFyycfU_", "closure #1 in main.foo() -> ()"),
+        ("_RNvC1a1b.cold", "a::b"),
+        ("main", "main"),
+    ] {
+        let result = Demangler::new().demangle(symbol).unwrap();
+        let result = result.without_parameters();
+
+        assert_eq!(result.to_string(), expected, "{symbol}");
+        let joined: String = parts(&result).into_iter().map(|(_, text)| text).collect();
+        assert_eq!(joined, expected, "{symbol}");
     }
 }

@@ -2000,7 +2000,10 @@ pub fn print<W: Sink + ?Sized>(ast: &Ast<'_>, out: &mut W) -> fmt::Result {
         printer.buf.record_roles();
         printer.own = super::names::own(ast);
     }
-    printer.symbol(ast.root())?;
+    match super::names::function(ast.root()) {
+        Some(function) if out.omits_signature() => printer.name(required(function, 0)?)?,
+        _ => printer.symbol(ast.root())?,
+    }
     printer.buf.write_to(out)
 }
 

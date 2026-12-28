@@ -322,6 +322,15 @@ pub fn own<'d>(ast: &'d Ast<'_>) -> Option<NodeRef<'d>> {
     }
 }
 
+/// The function that the symbol is, under its suffix.
+pub fn function(root: NodeRef<'_>) -> Option<NodeRef<'_>> {
+    let mut node = root;
+    while matches!(node.kind(), Kind::Encoding | Kind::DotSuffix) {
+        node = node.children().first()?;
+    }
+    matches!(node.kind(), Kind::Function | Kind::MemberFunction).then_some(node)
+}
+
 /// The role of what the printers write for `node` itself. `own` names the symbol.
 pub fn role(node: NodeRef<'_>, own: Option<NodeRef<'_>>) -> Role {
     if own == Some(node) {

@@ -445,6 +445,15 @@ demangled.write_parts(&mut |role, text| {
 
 The parts together are exactly the text of `Display`.
 
+`without_parameters` prints a function as its name alone, with its template arguments but
+no parameters, result, qualifiers or compiler suffix, like `c++filt -p`:
+
+```rust
+let demangled = Demangler::new().demangle("_ZNK3Foo3barEi")?;
+assert_eq!(demangled.to_string(), "Foo::bar(int) const");
+assert_eq!(demangled.without_parameters().to_string(), "Foo::bar");
+```
+
 ## CLI
 
 The `demangle` command is in its own crate,

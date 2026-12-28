@@ -107,7 +107,10 @@ pub fn print_msvc<W: Sink + ?Sized>(ast: &Ast<'_>, out: &mut W) -> Result<(), Pr
         written: 0,
         last: None,
     };
-    printer.symbol(ast.root())
+    match super::names::function(ast.root()) {
+        Some(function) if printer.out.omits_signature() => printer.function_name(function),
+        _ => printer.symbol(ast.root()),
+    }
 }
 
 /// Render `ast` and return the printer's visit/depth/byte counts.
@@ -478,6 +481,21 @@ impl<'a, W: Sink + ?Sized> Printer<'a, '_, W> {
         let result = self.function_inner(node, opts);
         self.depth -= 1;
         result
+    }
+
+    /// Write a function without its signature.
+    fn function_name(&mut self, node: NodeRef<'a>) -> Result<(), PrintError> {
+        let name = child(node, 0)?;
+        self.write_name(name)?;
+        // A conversion operator has its type in the signature.
+        if let Some(ret) = function_return(node)?
+            && is_conversion_operator(name)
+        {
+            self.put(" ")?;
+            self.pre(ret)?;
+            self.post(ret)?;
+        }
+        Ok(())
     }
 
     fn function_inner(

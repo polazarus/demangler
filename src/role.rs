@@ -41,6 +41,17 @@ pub trait Sink: fmt::Write {
         false
     }
 
+    /// True when a function is written without its parameters, result and qualifiers.
+    ///
+    /// It is about the function that the symbol is, and not about others in its text.
+    #[allow(
+        dead_code,
+        reason = "some feature sets have no language with signatures"
+    )]
+    fn omits_signature(&self) -> bool {
+        false
+    }
+
     /// Give `role` to what `write` writes.
     fn with_role(
         &mut self,
@@ -97,6 +108,46 @@ impl Sink for Parts<'_> {
     }
 
     fn has_roles(&self) -> bool {
+        true
+    }
+}
+
+/// A sink that wants a function without its signature, and drops the suffixes.
+pub struct NameOnly<'w, W: ?Sized> {
+    role: Role,
+    out: &'w mut W,
+}
+
+impl<'w, W: Sink + ?Sized> NameOnly<'w, W> {
+    pub(crate) const fn new(out: &'w mut W) -> Self {
+        Self {
+            role: Role::Text,
+            out,
+        }
+    }
+}
+
+impl<W: Sink + ?Sized> fmt::Write for NameOnly<'_, W> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if self.role == Role::Suffix {
+            return Ok(());
+        }
+        self.out.write_str(text)
+    }
+}
+
+impl<W: Sink + ?Sized> Sink for NameOnly<'_, W> {
+    fn set_role(&mut self, role: Role) -> Role {
+        let _ = self.out.set_role(role);
+        core::mem::replace(&mut self.role, role)
+    }
+
+    // To know the suffixes.
+    fn has_roles(&self) -> bool {
+        true
+    }
+
+    fn omits_signature(&self) -> bool {
         true
     }
 }

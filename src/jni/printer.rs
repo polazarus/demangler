@@ -11,7 +11,11 @@ use super::node::{Kind, NodeData, NodeRef, decoded};
 
 /// Write the Java-like spelling of the method `root`.
 pub fn print<W: Sink + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
+    let name_only = out.omits_signature();
     for (index, part) in root.children().iter().enumerate() {
+        if name_only && matches!(part.kind(), Kind::Primitive | Kind::Object) {
+            break;
+        }
         match part.kind() {
             Kind::Name => out.write_char('.')?,
             Kind::Primitive | Kind::Object => out.write_str(if index == 2 { "(" } else { ", " })?,
@@ -45,6 +49,7 @@ pub fn print<W: Sink + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
         }
     }
     match root.data() {
+        _ if name_only => Ok(()),
         NodeData::Signature if root.child_count() == 2 => out.write_str("()"),
         NodeData::Signature => out.write_char(')'),
         _ => Ok(()),

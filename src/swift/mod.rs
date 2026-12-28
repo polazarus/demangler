@@ -386,6 +386,9 @@ impl Ast<'_> {
         if printer.has_roles() {
             printer.name(names::own(self));
         }
+        if printer.omits_signature() {
+            printer.without_signature(names::function(self));
+        }
         printer.print(self.root())
     }
 }

@@ -75,7 +75,13 @@ pub fn print<W: Sink + ?Sized>(ast: &Ast<'_>, out: &mut W) -> fmt::Result {
         printer.buf.record_roles();
         printer.own = super::names::own(ast);
     }
-    printer.print(ast.root())?;
+    match super::names::function(ast.root()) {
+        Some(function) if out.omits_signature() => {
+            let name = Printer::required(function, 0)?;
+            printer.with_arguments_of(name, |printer| printer.print(name))?;
+        }
+        _ => printer.print(ast.root())?,
+    }
     printer.buf.write_to(out)
 }
 

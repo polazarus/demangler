@@ -40,6 +40,8 @@ pub struct Printer<'a, 'o, W: Sink + ?Sized> {
     visits: usize,
     /// The node that names the symbol, when the sink wants the roles.
     name: Option<NodeRef<'a>>,
+    /// The function to write without its signature.
+    bare: Option<NodeRef<'a>>,
 }
 
 /// A sink that counts the bytes written through it.
@@ -85,6 +87,7 @@ impl<'a, 'o, W: Sink + ?Sized> Printer<'a, 'o, W> {
             max_depth: 0,
             visits: 0,
             name: None,
+            bare: None,
         }
     }
 
@@ -109,6 +112,16 @@ impl<'a, 'o, W: Sink + ?Sized> Printer<'a, 'o, W> {
     /// True when the sink uses the roles.
     pub(crate) fn has_roles(&self) -> bool {
         self.out.has_roles()
+    }
+
+    /// True when the sink wants a function without its signature.
+    pub(crate) fn omits_signature(&self) -> bool {
+        self.out.omits_signature()
+    }
+
+    /// Write `function` without its signature.
+    pub(crate) const fn without_signature(&mut self, function: Option<NodeRef<'a>>) {
+        self.bare = function;
     }
 
     /// Give the role of the symbol's name to `name`.
@@ -1379,6 +1392,9 @@ impl<'a, 'o, W: Sink + ?Sized> Printer<'a, 'o, W> {
     /// a space when `spaced` (a local name) is set; a C or thin function
     /// pointer prints after a space; any other type prints as ` : <type>`.
     fn print_entity_signature(&mut self, id: NodeRef<'a>, spaced: bool) -> fmt::Result {
+        if self.bare == Some(id) {
+            return Ok(());
+        }
         let labels = Self::find_child(id, Kind::LabelList);
         if let Some(func) = Self::function_node(id) {
             if spaced {
@@ -1455,6 +1471,9 @@ impl<'a, 'o, W: Sink + ?Sized> Printer<'a, 'o, W> {
         let code = id.accessor_code();
         if let Some(code) = code {
             self.write(accessor_name(code))?;
+        }
+        if self.bare == Some(id) {
+            return Ok(());
         }
         let labels = Self::find_child(id, Kind::LabelList);
         let Some(ty) = id
@@ -1550,6 +1569,9 @@ impl<'a, 'o, W: Sink + ?Sized> Printer<'a, 'o, W> {
         self.print(context)?;
         self.write(".")?;
         self.print(name)?;
+        if self.bare == Some(id) {
+            return Ok(());
+        }
         if let Some(func) = Self::function_node(id) {
             return self.print_signature(func, labels);
         }
@@ -1577,7 +1599,7 @@ impl<'a, 'o, W: Sink + ?Sized> Printer<'a, 'o, W> {
         }
         write_number(&mut self.out, index.saturating_add(1))?;
         let _ = self.out.set_role(before);
-        if ty.is_some() {
+        if ty.is_some() && self.bare != Some(id) {
             // A closure's type prints in function style only when it is a
             // function type; other types use the entity colon form.
             if Self::is_function_style(ty) {
@@ -1675,6 +1697,7 @@ impl<'a, 'o, W: Sink + ?Sized> Printer<'a, 'o, W> {
                 self.children(args, ", ")?;
                 self.write(">")?;
                 match Self::function_node(nominal) {
+                    _ if self.bare == Some(id) => Ok(()),
                     Some(func) => self.print_signature(func, labels),
                     None => self.write("() -> ()"),
                 }
@@ -1692,6 +1715,7 @@ impl<'a, 'o, W: Sink + ?Sized> Printer<'a, 'o, W> {
                 self.write(">")?;
                 let labels = Self::find_child(nominal, Kind::LabelList);
                 Self::function_node(nominal)
+                    .filter(|_| self.bare != Some(id))
                     .map_or(Ok(()), |func| self.print_signature(func, labels))
             }
         }

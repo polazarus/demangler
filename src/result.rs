@@ -6,7 +6,7 @@ use core::fmt;
 use crate::encoding::{Encoding, EncodingError};
 #[cfg(feature = "encoding")]
 use crate::error::Error;
-use crate::role::{Parts, Role, Sink};
+use crate::role::{NameOnly, Parts, Role, Sink};
 use crate::scheme::{Language, Scheme};
 
 /// The demangled text of a symbol.
@@ -39,6 +39,8 @@ pub struct Demangled<'a> {
     coff_decoration: Option<crate::coff::Decoration<'a>>,
     thin_lto_suffix: Option<&'a str>,
     version_suffix: Option<&'a [u8]>,
+    /// True to print a function without its signature.
+    name_only: bool,
 }
 
 /// Backing text representation, chosen per backend.
@@ -105,6 +107,7 @@ impl<'a> Demangled<'a> {
             coff_decoration: None,
             thin_lto_suffix: None,
             version_suffix: None,
+            name_only: false,
         }
     }
 
@@ -220,6 +223,28 @@ impl<'a> Demangled<'a> {
         encoding.decode_identifier_escapes(&rendered)
     }
 
+    /// Print a function by its name alone: `foo::bar` for `foo::bar(int) const`.
+    ///
+    /// The text then has no parameters, result, qualifiers of the function, or
+    /// compiler suffix. Template arguments stay. Only a symbol that is itself a
+    /// function changes: a thunk or a static variable keeps the function in its text
+    /// whole, as with `c++filt --no-params`.
+    ///
+    /// ```
+    /// # #[cfg(feature = "cpp-itanium")] {
+    /// use demangler::Demangler;
+    ///
+    /// let demangled = Demangler::new().demangle("_ZNK3foo3barIiEEvi").unwrap();
+    /// assert_eq!(demangled.to_string(), "void foo::bar<int>(int) const");
+    /// assert_eq!(demangled.without_parameters().to_string(), "foo::bar<int>");
+    /// # }
+    /// ```
+    #[must_use]
+    pub const fn without_parameters(mut self) -> Self {
+        self.name_only = true;
+        self
+    }
+
     /// Give each piece of the demangled text to `write`, with what it is.
     ///
     /// The pieces together are the text of [`Display`](fmt::Display). One name or
@@ -252,6 +277,14 @@ impl<'a> Demangled<'a> {
 
     /// Write the text into any sink.
     fn print<W: Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
+        if self.name_only {
+            self.print_text(&mut NameOnly::new(out))
+        } else {
+            self.print_text(out)
+        }
+    }
+
+    fn print_text<W: Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
         match &self.text {
             Text::Plain(text) => out.write_role(Role::Name, text),
             Text::Bytes(bytes) => out.with_role(Role::Name, |out| {
@@ -648,7 +681,7 @@ impl fmt::Display for Demangled<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.text {
             #[cfg(feature = "rust")]
-            Text::Rust(ast) => fmt::Display::fmt(ast, f),
+            Text::Rust(ast) if !self.name_only => fmt::Display::fmt(ast, f),
             _ => self.print(f),
         }
     }

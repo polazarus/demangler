@@ -16,7 +16,11 @@ use crate::parse::{Escape, write_escaped};
 pub fn print<W: Sink + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
     out.write_str(root.kind().prefix())?;
     let mut parameters = 0;
+    let name_only = out.omits_signature();
     for part in root.children() {
+        if name_only && matches!(part.kind(), Kind::Parameter | Kind::Result | Kind::Checksum) {
+            break;
+        }
         match part.kind() {
             Kind::Unit => {}
             Kind::Program => out.write_str("P$")?,
@@ -43,7 +47,7 @@ pub fn print<W: Sink + ?Sized>(root: NodeRef<'_>, out: &mut W) -> fmt::Result {
             write_escaped(out, part.text().unwrap_or_default(), Escape::Identifier)
         })?;
     }
-    if root.kind() == Kind::Routine {
+    if root.kind() == Kind::Routine && !name_only {
         // A result has closed the list.
         match root.children().last().map(NodeRef::kind) {
             Some(Kind::Result) => {}

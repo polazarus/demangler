@@ -394,6 +394,15 @@ const fn is_type_kind(kind: Kind) -> bool {
         )
 }
 
+/// The function that the symbol is, and not one that it is about.
+pub fn function<'d>(ast: &'d Ast<'_>) -> Option<NodeRef<'d>> {
+    let mut node = subject(ast.root())?;
+    while node.kind() == Kind::Static {
+        node = node.children().first()?;
+    }
+    Some(node)
+}
+
 /// The node whose text is the symbol's own name: an identifier, or a declaration
 /// such as `init` that has none.
 pub fn own<'d>(ast: &'d Ast<'_>) -> Option<NodeRef<'d>> {

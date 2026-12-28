@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `throw info for struct error` (`cpp::Kind::ExceptionTable`, `cpp::Kind::ThrowInfo`).
 - `Demangled::write_parts` gives the demangled text in parts, each with its `Role`:
   the symbol's name, a scope, a type, a qualifier or a suffix.
+- `Demangled::without_parameters` prints a function as its name alone.
 - `demangle --stream` replaces the names in any text, like `c++filt`.
 - `demangle --explain` shows what each piece of a name means, or where a name goes wrong.
 - `demangle` prints colors in a terminal (`--color`, `NO_COLOR`).
