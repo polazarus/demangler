@@ -51,6 +51,7 @@ Both commands have these:
 |---|---|
 | `-s`, `--scheme`, `--format` | Demangle only these languages or schemes |
 | `-p`, `--no-params` | Print functions without parameters, result and qualifiers |
+| `--no-hash` | Omit the hash of Rust names: `a::b`, not `a[3c1c0]::b` |
 | `-_`, `--strip-underscore` | Ignore one leading underscore |
 | `-n`, `--no-strip-underscore` | Do not (the default) |
 | `--color[=WHEN]` | Use colors: `auto`, `always` or `never` |

@@ -48,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Demangled::write_parts` gives the demangled text in parts, each with its `Role`:
   the symbol's name, a scope, a type, a qualifier or a suffix.
 - `Demangled::without_parameters` prints a function as its name alone.
+- `Demangled::without_hash`, and `--no-hash` of the commands, omit the hash of Rust names.
 - `dfilt`, a second command of `demangler-cli`, replaces the names in any text. It takes
   the options of `c++filt`, except `-t`.
 - `demangle` and `dfilt` have `--scheme` (or `--format`) to choose languages and schemes

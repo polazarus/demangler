@@ -41,6 +41,8 @@ pub struct Demangled<'a> {
     version_suffix: Option<&'a [u8]>,
     /// True to print a function without its signature.
     name_only: bool,
+    #[allow(dead_code, reason = "only Rust names have a hash to omit")]
+    no_hash: bool,
 }
 
 /// Backing text representation, chosen per backend.
@@ -108,6 +110,7 @@ impl<'a> Demangled<'a> {
             thin_lto_suffix: None,
             version_suffix: None,
             name_only: false,
+            no_hash: false,
         }
     }
 
@@ -245,6 +248,27 @@ impl<'a> Demangled<'a> {
         self
     }
 
+    /// Print a Rust name without its hash: `krate::foo` for `krate[3c1c0]::foo` or
+    /// `krate::foo::h0123456789abcdef`.
+    ///
+    /// Names of other languages have no hash that can be omitted, and do not change.
+    /// The alternate form, `{:#}`, also omits the types of constants.
+    ///
+    /// ```
+    /// # #[cfg(feature = "rust")] {
+    /// use demangler::Demangler;
+    ///
+    /// let demangled = Demangler::new().demangle("_RNvCs1234_5krate3foo").unwrap();
+    /// assert_eq!(demangled.to_string(), "krate[3c1c0]::foo");
+    /// assert_eq!(demangled.without_hash().to_string(), "krate::foo");
+    /// # }
+    /// ```
+    #[must_use]
+    pub const fn without_hash(mut self) -> Self {
+        self.no_hash = true;
+        self
+    }
+
     /// Give each piece of the demangled text to `write`, with what it is.
     ///
     /// The pieces together are the text of [`Display`](fmt::Display). One name or
@@ -272,26 +296,38 @@ impl<'a> Demangled<'a> {
     /// Returns the error of `write`.
     pub fn write_parts(&self, write: &mut dyn FnMut(Role, &str) -> fmt::Result) -> fmt::Result {
         let mut parts = Parts::new(write);
-        self.print(&mut parts)
+        self.print(&mut parts, false)
     }
 
-    /// Write the text into any sink.
-    fn print<W: Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
+    /// Write the text into any sink, in the compact form if `alternate`.
+    fn print<W: Sink + ?Sized>(&self, out: &mut W, alternate: bool) -> fmt::Result {
         if self.name_only {
-            self.print_text(&mut NameOnly::new(out))
+            self.print_text(&mut NameOnly::new(out), alternate)
         } else {
-            self.print_text(out)
+            self.print_text(out, alternate)
         }
     }
 
-    fn print_text<W: Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
+    #[cfg_attr(
+        not(feature = "rust"),
+        expect(unused_variables, reason = "only Rust has a compact form")
+    )]
+    fn print_text<W: Sink + ?Sized>(&self, out: &mut W, alternate: bool) -> fmt::Result {
         match &self.text {
             Text::Plain(text) => out.write_role(Role::Name, text),
             Text::Bytes(bytes) => out.with_role(Role::Name, |out| {
                 crate::parse::write_escaped(out, bytes, crate::parse::Escape::Identifier)
             }),
             #[cfg(feature = "rust")]
-            Text::Rust(ast) => ast.print(out),
+            Text::Rust(ast) => {
+                use crate::rust::Form;
+                let form = match (alternate, self.no_hash) {
+                    (true, _) => Form::Compact,
+                    (false, true) => Form::NoHash,
+                    (false, false) => Form::Full,
+                };
+                ast.print(out, form)
+            }
             #[cfg(feature = "d")]
             Text::D(parsed) => parsed.print(out),
             #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
@@ -679,10 +715,7 @@ pub enum AstRef<'d, 'a> {
 
 impl fmt::Display for Demangled<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.text {
-            #[cfg(feature = "rust")]
-            Text::Rust(ast) if !self.name_only => fmt::Display::fmt(ast, f),
-            _ => self.print(f),
-        }
+        let alternate = f.alternate();
+        self.print(f, alternate)
     }
 }

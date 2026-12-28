@@ -332,7 +332,8 @@ backend `Ast` reports its `scheme()` and prints through `Display`.
 
 `{:#}` asks for a backend's compact form where it has one. Only Rust has one:
 it omits the crate hash (`main::main::h0123456789abcdef` prints as
-`main::main`); every other backend prints the same text for `{}` and `{:#}`.
+`main::main`) and the types of constants (`3usize` prints as `3`). `without_hash` omits
+the hash only. Every other backend prints the same text for `{}` and `{:#}`.
 
 ## Budgets
 

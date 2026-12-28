@@ -86,6 +86,7 @@ pub use node::{
     AdtConstKind, ConstValueKind, ImplKind, Kind, Namespace, NodeData, NodeRef, PatternKind, Span,
 };
 pub(crate) use node::{MAX_DEPTH, MAX_INPUT_LEN, MAX_NODES, MAX_WORK};
+pub(crate) use printer::Form;
 
 /// Which rustc mangling encoding a symbol uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -182,14 +183,23 @@ impl fmt::Debug for Ast<'_> {
 /// `rustc-demangle` does.
 impl fmt::Display for Ast<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        printer::print(self, f, f.alternate())
+        let form = if f.alternate() {
+            Form::Compact
+        } else {
+            Form::Full
+        };
+        printer::print(self, f, form)
     }
 }
 
 impl Ast<'_> {
     /// Write the text into any sink.
-    pub(crate) fn print<W: crate::role::Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
-        printer::print(self, out, false)
+    pub(crate) fn print<W: crate::role::Sink + ?Sized>(
+        &self,
+        out: &mut W,
+        form: Form,
+    ) -> fmt::Result {
+        printer::print(self, out, form)
     }
 }
 

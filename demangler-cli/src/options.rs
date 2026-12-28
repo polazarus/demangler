@@ -9,6 +9,10 @@ use demangler::{Demangled, Demangler, Language, Scheme, Selector};
 
 /// The options of both commands.
 #[derive(Debug, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a switch of the command line"
+)]
 pub struct Options {
     /// Demangle only names of these languages or schemes
     #[arg(
@@ -28,6 +32,10 @@ pub struct Options {
     /// Print functions without parameters, result and qualifiers
     #[arg(short = 'p', long = "no-params")]
     pub no_params: bool,
+
+    /// Omit the hash of Rust names
+    #[arg(long)]
+    pub no_hash: bool,
 
     /// Ignore one leading underscore
     #[arg(
@@ -164,6 +172,7 @@ enum Names {
 pub struct Reader {
     names: Names,
     no_params: bool,
+    no_hash: bool,
     strip_underscore: bool,
 }
 
@@ -184,6 +193,7 @@ impl Reader {
         Some(Self {
             names,
             no_params: options.no_params,
+            no_hash: options.no_hash,
             strip_underscore: options.strip_underscore,
         })
     }
@@ -212,12 +222,14 @@ impl Reader {
             Names::Auto(demangler) => demangler.demangle_bytes(symbol),
             Names::Chosen(selection) => selection.demangle_bytes(symbol),
         };
-        Some(result.map(|name| {
+        Some(result.map(|mut name| {
             if self.no_params {
-                name.without_parameters()
-            } else {
-                name
+                name = name.without_parameters();
             }
+            if self.no_hash {
+                name = name.without_hash();
+            }
+            name
         }))
     }
 }

@@ -20,6 +20,8 @@ fn the_command_line_is_consistent() {
 fn a_text_is_filtered() {
     assert_eq!(invoke(&[], "a <_Z1fi+0x1> b"), "a <f(int)+0x1> b");
     assert_eq!(invoke(&["-p"], "a _Z1fi b\n"), "a f b\n");
+    let backtrace = "at _ZN1a1b17h0123456789abcdefE+0x1 _Z1fi";
+    assert_eq!(invoke(&["--no-hash"], backtrace), "at a::b+0x1 f(int)");
     assert_eq!(invoke(&["-_"], "__Z1fi _Z1fi"), "f(int) _Z1fi");
     assert_eq!(invoke(&["-s", "rust"], "_Z1fi _RNvC1a1b"), "_Z1fi a::b");
 }

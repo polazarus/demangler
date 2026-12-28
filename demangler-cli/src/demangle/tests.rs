@@ -44,6 +44,12 @@ fn options_are_applied() {
     for (args, expected) in [
         (&["-p", "_Z1fi"][..], "f\n"),
         (&["--no-params", "_Z1fi"], "f\n"),
+        (&["_RNvCs1234_1a1b"], "a[3c1c0]::b\n"),
+        (&["--no-hash", "_RNvCs1234_1a1b"], "a::b\n"),
+        (
+            &["--no-hash", "--color", "_RNvCs1234_1a1b"],
+            "\x1b[36ma\x1b[0m::\x1b[1;33mb\x1b[0m\n",
+        ),
         (&["-_", "__Z1fi", "_Z1fi"], "f(int)\n_Z1fi\n"),
         (&["-_", "-n", "_Z1fi"], "f(int)\n"),
         (&["-n", "-_", "_Z1fi"], "_Z1fi\n"),

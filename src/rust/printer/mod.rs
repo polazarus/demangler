@@ -20,6 +20,17 @@ use super::node::{
     AdtConstKind, ConstValueKind, ImplKind, Kind, Namespace, NodeData, NodeRef, PatternKind,
 };
 
+/// How much of a name to print.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// Everything, as `{}`.
+    Full,
+    /// Without the hash of a crate or legacy path.
+    NoHash,
+    /// Without hashes and the types of constants, as `{:#}`.
+    Compact,
+}
+
 /// Render `ast` into `out`.
 ///
 /// The only failure is a `fmt::Error` from the sink: every parser-built tree
@@ -27,9 +38,9 @@ use super::node::{
 pub(super) fn print<W: Sink + ?Sized>(
     ast: &Ast<'_>,
     out: &mut W,
-    alternate: bool,
+    form: Form,
 ) -> Result<(), fmt::Error> {
-    let mut printer = Printer::new(out, alternate);
+    let mut printer = Printer::new(out, form);
     if printer.out.has_roles() {
         printer.name = super::names::own(ast.root());
     }
@@ -42,7 +53,7 @@ pub(super) fn print<W: Sink + ?Sized>(
 
 /// Render one type in the compact form, outside any `for<...>` binder.
 pub(super) fn print_type<W: Sink + ?Sized>(node: NodeRef<'_>, out: &mut W) -> fmt::Result {
-    Printer::new(out, true).ty(node)
+    Printer::new(out, Form::Compact).ty(node)
 }
 
 /// Render `ast` and return the printer's visit, depth and byte counts.
@@ -56,7 +67,7 @@ pub(super) fn stats<W: Sink + ?Sized>(
 ) -> Result<(usize, u32, usize), fmt::Error> {
     let mut counted = crate::parse::LimitedWriter::new(out, usize::MAX);
     let counts = {
-        let mut printer = Printer::new(&mut counted, false);
+        let mut printer = Printer::new(&mut counted, Form::Full);
         printer.path(ast.root(), true)?;
         printer.write_text(ast.suffix().as_bytes(), Escape::Verbatim)?;
         printer.counts
@@ -137,7 +148,7 @@ struct Printer<'a, 'w, W: Sink + ?Sized> {
     out: &'w mut W,
     /// The part of the path that names the symbol, when the sink wants to know.
     name: Option<NodeRef<'a>>,
-    alternate: bool,
+    form: Form,
     /// Late-bound lifetimes introduced by the `for<...>` binders around the
     /// node being printed; lifetime indices resolve against it.
     bound_lifetime_depth: u32,
@@ -147,12 +158,12 @@ struct Printer<'a, 'w, W: Sink + ?Sized> {
 }
 
 impl<'a, 'w, W: Sink + ?Sized> Printer<'a, 'w, W> {
-    /// A printer writing `alternate`-mode output into `out`.
-    const fn new(out: &'w mut W, alternate: bool) -> Self {
+    /// A printer writing `form` into `out`.
+    const fn new(out: &'w mut W, form: Form) -> Self {
         Self {
             out,
             name: None,
-            alternate,
+            form,
             bound_lifetime_depth: 0,
             #[cfg(test)]
             counts: Counts::ZERO,
@@ -244,10 +255,9 @@ impl<'a, 'w, W: Sink + ?Sized> Printer<'a, 'w, W> {
                 if let Some(text) = node.text() {
                     self.write_name(self.name_role(node), text)?;
                 }
-                // The disambiguator is only printed in `Display` mode.
                 if let Some(disambiguator) = node.disambiguator()
                     && disambiguator != 0
-                    && !self.alternate
+                    && self.form == Form::Full
                 {
                     self.write("[")?;
                     self.write_num(&NumBuf::hex(disambiguator))?;
@@ -308,8 +318,7 @@ impl<'a, 'w, W: Sink + ?Sized> Printer<'a, 'w, W> {
                 let children = node.children();
                 let count = children.len();
                 for (index, element) in children.iter().enumerate() {
-                    // `{:#}` omits a trailing rustc hash.
-                    if self.alternate
+                    if self.form != Form::Full
                         && index + 1 == count
                         && matches!(element.data(), NodeData::Hash(true))
                     {
@@ -503,7 +512,7 @@ impl<'a, 'w, W: Sink + ?Sized> Printer<'a, 'w, W> {
                     });
                     self.write_num(&NumBuf::decimal(number))?;
                 }
-                if !self.alternate {
+                if self.form != Form::Compact {
                     self.write_text(ty.text().unwrap_or_default(), Escape::Identifier)?;
                 }
             }

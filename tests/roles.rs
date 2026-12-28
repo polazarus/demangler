@@ -229,3 +229,32 @@ fn a_function_can_be_its_name_alone() {
         assert_eq!(joined, expected, "{symbol}");
     }
 }
+
+/// Only Rust names have a hash to omit.
+#[test]
+fn a_hash_can_be_omitted() {
+    for (symbol, expected, compact) in [
+        ("_RNvCs1234_5krate3foo", "krate::foo", "krate::foo"),
+        (
+            "_RINvCs1234_5krate3fooNtCs5678_5other1TKj3_E",
+            "krate::foo::<other::T, 3usize>",
+            "krate::foo::<other::T, 3>",
+        ),
+        (
+            "_ZN5krate3foo17h0123456789abcdefE",
+            "krate::foo",
+            "krate::foo",
+        ),
+        ("_ZN3foo3barEv", "foo::bar()", "foo::bar()"),
+    ] {
+        let result = Demangler::new().demangle(symbol).unwrap().without_hash();
+
+        assert_eq!(result.to_string(), expected, "{symbol}");
+        assert_eq!(format!("{result:#}"), compact, "{symbol}");
+        let joined: String = parts(&result).into_iter().map(|(_, text)| text).collect();
+        assert_eq!(joined, expected, "{symbol}");
+    }
+    // The compact form of a function's name alone has no hash either.
+    let result = Demangler::new().demangle("_RNvCs1234_5krate3foo").unwrap();
+    assert_eq!(format!("{:#}", result.without_parameters()), "krate::foo");
+}
