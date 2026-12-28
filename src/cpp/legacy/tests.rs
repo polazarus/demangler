@@ -1,9 +1,8 @@
 use alloc::string::String;
 
-use super::super::MAX_INPUT_LEN;
 use super::*;
-use crate::cpp::DEFAULT_BUDGET;
-use crate::cpp::{self, Dialect};
+use crate::budget::DEFAULT_INPUT;
+use crate::cpp::{self, DEFAULT_BUDGET, Dialect};
 
 fn parse(symbol: &str) -> Result<Ast<'_>, ParseError> {
     parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, None)
@@ -16,7 +15,7 @@ fn parse_with(symbol: &[u8], dialect: Dialect, limits: ParseLimits) -> Result<As
 
 /// The compiled-in legacy limits, for tests that pick a dialect directly.
 fn default_limits() -> ParseLimits {
-    ParseLimits::legacy(DEFAULT_BUDGET)
+    ParseLimits::new(DEFAULT_BUDGET, crate::Scheme::CppGnuV2)
 }
 
 fn rendered(symbol: &str) -> String {
@@ -486,13 +485,13 @@ fn cfront_truncations_never_panic() {
 #[test]
 fn cfront_budgets_are_enforced() {
     let mut symbol = String::from("__ct__3fooF");
-    symbol.push_str(&"P".repeat(2 * MAX_DEPTH as usize));
+    symbol.push_str(&"P".repeat(2 * default_limits().depth));
     symbol.push('i');
     let error = parse(&symbol).unwrap_err();
     assert_eq!(error.kind(), ParseErrorKind::Budget(BudgetKind::ParseDepth));
 
     let mut symbol = String::from("foo__pt__");
-    let arguments = "i".repeat(2 * MAX_NODES as usize);
+    let arguments = "i".repeat(2 * default_limits().nodes);
     let _ = write!(symbol, "{}", arguments.len() + 1);
     symbol.push('_');
     symbol.push_str(&arguments);
@@ -587,7 +586,7 @@ fn truncations_never_panic() {
 #[test]
 fn input_budget_is_enforced() {
     let mut symbol = String::from("foo__F");
-    symbol.push_str(&"i".repeat(MAX_INPUT_LEN));
+    symbol.push_str(&"i".repeat(DEFAULT_INPUT));
     let error = parse(&symbol).unwrap_err();
     assert_eq!(error.kind(), ParseErrorKind::Budget(BudgetKind::Input));
 }
@@ -595,7 +594,7 @@ fn input_budget_is_enforced() {
 #[test]
 fn depth_budget_is_enforced() {
     let mut symbol = String::from("foo__F");
-    symbol.push_str(&"P".repeat(2 * MAX_DEPTH as usize));
+    symbol.push_str(&"P".repeat(2 * default_limits().depth));
     symbol.push('i');
     let error = parse(&symbol).unwrap_err();
     assert_eq!(error.kind(), ParseErrorKind::Budget(BudgetKind::ParseDepth));

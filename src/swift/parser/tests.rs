@@ -1,6 +1,6 @@
 use super::*;
+use crate::budget::ParseLimits;
 use crate::parse::{Limits, State};
-use crate::swift::DEFAULT_BUDGET;
 
 fn state() -> State {
     State::new(Limits {
@@ -12,13 +12,20 @@ fn state() -> State {
 
 fn parser<'a>(state: &mut State) -> Parser<'a, '_> {
     let cursor = Cursor::new(b"", 0, state).expect("empty input fits the budget");
-    let limits = ParseLimits::from_effective(DEFAULT_BUDGET);
+    let limits = ParseLimits::new(
+        crate::Scheme::SwiftStable.default_budget(),
+        crate::Scheme::SwiftStable,
+    );
     Parser::new(cursor, b"", false, limits, None)
 }
 
 /// Render a stable Swift symbol, or `None` when it is rejected.
 fn render(symbol: &str) -> Option<std::string::String> {
-    let ast = crate::swift::parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).ok()?;
+    let ast = crate::swift::parse_bytes_with_budget(
+        symbol.as_bytes(),
+        crate::Scheme::SwiftStable.default_budget(),
+    )
+    .ok()?;
     Some(std::format!("{ast}"))
 }
 
@@ -45,16 +52,22 @@ fn macro_expansion_roles_include_preamble() {
 
 #[test]
 fn layout_constraint_codes_are_validated() {
-    let ast = crate::swift::parse_bytes_with_budget(b"$s1a1bRlzE3_5_1c", DEFAULT_BUDGET)
-        .expect("layout requirement parses");
+    let ast = crate::swift::parse_bytes_with_budget(
+        b"$s1a1bRlzE3_5_1c",
+        crate::Scheme::SwiftStable.default_budget(),
+    )
+    .expect("layout requirement parses");
     let node = find(&ast, Kind::DependentGenericLayoutRequirement).expect("layout node");
     assert_eq!(node.layout_code(), LayoutCode::TrivialExactSizeAndAlignment);
     assert_eq!(node.child_count(), 3, "subject, size and alignment");
     assert_eq!(node.child(1).map(NodeRef::number_value), Some(4));
     assert_eq!(node.child(2).map(NodeRef::number_value), Some(6));
 
-    let ast = crate::swift::parse_bytes_with_budget(b"$s1a1bRlzS3_1c", DEFAULT_BUDGET)
-        .expect("stride layout parses");
+    let ast = crate::swift::parse_bytes_with_budget(
+        b"$s1a1bRlzS3_1c",
+        crate::Scheme::SwiftStable.default_budget(),
+    )
+    .expect("stride layout parses");
     let node = find(&ast, Kind::DependentGenericLayoutRequirement).expect("layout node");
     assert_eq!(node.layout_code(), LayoutCode::TrivialStride);
     assert_eq!(node.child_count(), 2, "subject and size");
@@ -70,8 +83,11 @@ fn differentiable_function_type_codes_are_validated() {
         ("$sSiyYjdc", AutoDiffCode::Differential),
         ("$sSiyYjlc", AutoDiffCode::Linear),
     ] {
-        let ast = crate::swift::parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
-            .expect("annotation parses");
+        let ast = crate::swift::parse_bytes_with_budget(
+            symbol.as_bytes(),
+            crate::Scheme::SwiftStable.default_budget(),
+        )
+        .expect("annotation parses");
         let node = find(&ast, Kind::DifferentiableFunctionType).expect("annotation node");
         assert_eq!(node.autodiff_code(), code);
     }
@@ -109,16 +125,22 @@ fn specialization_kinds_are_closed() {
 
 #[test]
 fn representation_changed_flag_is_recorded() {
-    let ast = crate::swift::parse_bytes_with_budget(b"$s1a1b1cSiyTgr5", DEFAULT_BUDGET)
-        .expect("specialization parses");
+    let ast = crate::swift::parse_bytes_with_budget(
+        b"$s1a1b1cSiyTgr5",
+        crate::Scheme::SwiftStable.default_budget(),
+    )
+    .expect("specialization parses");
     let node = find(&ast, Kind::GenericSpecialization).expect("specialization node");
     assert_eq!(
         node.generic_specialization(),
         Some((GenericSpecializationKind::Generic, true))
     );
 
-    let ast = crate::swift::parse_bytes_with_budget(b"$s1a1b1cSiyTfr5", DEFAULT_BUDGET)
-        .expect("specialization parses");
+    let ast = crate::swift::parse_bytes_with_budget(
+        b"$s1a1b1cSiyTfr5",
+        crate::Scheme::SwiftStable.default_budget(),
+    )
+    .expect("specialization parses");
     let node = find(&ast, Kind::FunctionSignatureSpecialization).expect("spec node");
     assert!(node.function_signature_representation_changed());
 

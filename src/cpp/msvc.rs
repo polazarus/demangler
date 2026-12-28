@@ -17,28 +17,14 @@ use crate::scheme::msvc_table::{self, MsvcSubject, MsvcTable};
 use alloc::string::String;
 use core::fmt;
 
-use crate::parse::{Cursor, State};
+use crate::budget::ParseLimits;
+use crate::parse::{Cursor, Limits, State};
 
 use super::graph::{ChildIds, Graph, List, Pool, Text};
 use super::node::{Kind, NodeRef};
-use super::{
-    Ast, BudgetKind, Dialect, MIN_WORK, ParseError, ParseErrorKind, ParseLimits, WORK_PER_BYTE,
-    decode, decode_payload,
-};
+use super::{Ast, BudgetKind, Dialect, ParseError, ParseErrorKind, decode, decode_payload};
 use crate::arena::NodeId;
 use crate::budget::EffectiveBudget;
-
-/// Maximum nesting depth for recursive productions.
-///
-/// This is the compiled-in depth budget; a [`crate::Budget`] may lower it but
-/// not raise it, because the fixed print envelope bounds the nesting a
-/// retained tree may have.
-pub const MAX_DEPTH: u32 = 256;
-/// Maximum nodes one parse may allocate.
-///
-/// This is the compiled-in node budget; a [`crate::Budget`] may lower or raise
-/// it up to the scheme's hard ceiling.
-pub const MAX_NODES: u32 = 1 << 14;
 
 /// Maximum number of names or function parameter types that can be
 /// back-referenced. Microsoft encodes references as a single decimal digit.
@@ -61,21 +47,9 @@ pub fn parse_msvc_bytes_with_budget<'a>(
     if !super::is_msvc(symbol) {
         return Err(ParseError::at(ParseErrorKind::Invalid, 0));
     }
-    let limits = ParseLimits::msvc(budget);
-    let mut state = msvc_state(limits.input());
+    let limits = ParseLimits::new(budget, crate::Scheme::CppMsvc);
+    let mut state = State::new(Limits::input_only(limits.input));
     Parser::new(symbol, &mut state, limits, pool)?.parse()
-}
-
-/// Parser budget for the Microsoft parser.
-///
-/// The parser keeps its own depth, node and work accounting, so the cursor's
-/// counters are only used to bound the input length.
-fn msvc_state(input: usize) -> State {
-    State::new(crate::parse::Limits {
-        input: u32::try_from(input).unwrap_or(u32::MAX),
-        depth: u16::MAX,
-        work: u32::MAX,
-    })
 }
 
 /// CV, extension and calling-convention qualifiers attached to a type.
@@ -306,8 +280,8 @@ struct Parser<'a, 's> {
     /// True until the function that a funclet is part of has been parsed.
     in_funclet: bool,
     limits: ParseLimits,
-    depth: u32,
-    nodes: u32,
+    depth: usize,
+    nodes: usize,
     work: usize,
     work_limit: usize,
 }
@@ -319,7 +293,7 @@ impl<'a, 's> Parser<'a, 's> {
         limits: ParseLimits,
         pool: Option<&Pool>,
     ) -> Result<Self, ParseError> {
-        if bytes.len() > limits.input() {
+        if bytes.len() > limits.input {
             return Err(ParseError::budget(BudgetKind::Input));
         }
         // The allowance is derived from the symbol length and capped by the
@@ -327,9 +301,9 @@ impl<'a, 's> Parser<'a, 's> {
         // raise the work allowance.
         let work_limit = bytes
             .len()
-            .saturating_mul(WORK_PER_BYTE)
-            .saturating_add(MIN_WORK)
-            .min(limits.work());
+            .saturating_mul(crate::budget::CPP_WORK_PER_BYTE)
+            .saturating_add(crate::budget::CPP_MIN_WORK)
+            .min(limits.work);
         Ok(Self {
             input: Cursor::new(bytes, 0, state)?,
             bytes,
@@ -525,7 +499,7 @@ impl<'a, 's> Parser<'a, 's> {
 
     fn enter(&mut self) -> Result<(), ParseError> {
         self.tick()?;
-        if self.depth >= self.limits.depth() {
+        if self.depth >= self.limits.depth {
             return Err(self.error(ParseErrorKind::Budget(BudgetKind::ParseDepth)));
         }
         self.depth += 1;
@@ -547,7 +521,7 @@ impl<'a, 's> Parser<'a, 's> {
             .nodes
             .checked_add(1)
             .ok_or_else(|| self.error(ParseErrorKind::Budget(BudgetKind::Nodes)))?;
-        if self.nodes > self.limits.nodes() {
+        if self.nodes > self.limits.nodes {
             return Err(self.error(ParseErrorKind::Budget(BudgetKind::Nodes)));
         }
         let end = self.input.pos();

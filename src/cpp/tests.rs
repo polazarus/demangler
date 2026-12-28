@@ -265,56 +265,6 @@ fn ceiling(dimension: Option<Limit>) -> usize {
     }
 }
 
-/// A dimension left unset keeps the parser's compiled-in limit, so the
-/// public entry points are exactly the pre-budget behaviour.
-#[test]
-fn the_default_budget_keeps_the_compiled_in_limits() {
-    #[cfg(feature = "cpp-itanium")]
-    {
-        let limits = ParseLimits::itanium(DEFAULT_BUDGET);
-        assert_eq!(limits.input(), MAX_INPUT_LEN);
-        assert_eq!(limits.depth(), parser::MAX_DEPTH);
-        assert_eq!(limits.work(), DEFAULT_WORK);
-        assert_eq!(limits.nodes(), parser::MAX_NODES);
-        assert_eq!(
-            limits,
-            ParseLimits::itanium(Budget::default().effective(Scheme::CppItanium))
-        );
-    }
-    #[cfg(feature = "cpp-msvc")]
-    {
-        let limits = ParseLimits::msvc(DEFAULT_BUDGET);
-        assert_eq!(limits.input(), MAX_INPUT_LEN);
-        assert_eq!(limits.depth(), msvc::MAX_DEPTH);
-        assert_eq!(limits.work(), DEFAULT_WORK);
-        assert_eq!(limits.nodes(), msvc::MAX_NODES);
-        assert_eq!(
-            limits,
-            ParseLimits::msvc(Budget::default().effective(Scheme::CppMsvc))
-        );
-    }
-    #[cfg(feature = "cpp-gnu-v2")]
-    {
-        let limits = ParseLimits::legacy(DEFAULT_BUDGET);
-        assert_eq!(limits.input(), MAX_INPUT_LEN);
-        assert_eq!(limits.depth(), legacy::MAX_DEPTH);
-        assert_eq!(limits.work(), DEFAULT_WORK);
-        assert_eq!(limits.nodes(), legacy::MAX_NODES);
-        for scheme in [
-            Scheme::CppGnuV2,
-            Scheme::CppArm,
-            Scheme::CppEdg,
-            Scheme::CppHp,
-        ] {
-            assert_eq!(
-                limits,
-                ParseLimits::legacy(Budget::default().effective(scheme)),
-                "{scheme}"
-            );
-        }
-    }
-}
-
 /// The public entry point parses exactly what the default budget parses.
 #[test]
 fn public_parse_matches_the_default_budget() {
@@ -414,7 +364,7 @@ fn raising_the_input_budget_accepts_longer_symbols() {
         ParseErrorKind::Budget(BudgetKind::Input)
     );
 
-    let budget = Budget::new().with_input_bytes(2 * MAX_INPUT_LEN);
+    let budget = Budget::new().with_input_bytes(2 * crate::budget::DEFAULT_INPUT);
     let ast = parse_bytes_with_budget(symbol.as_bytes(), budget.effective(Scheme::CppItanium))
         .expect("raised input budget");
     assert_eq!(ast.dialect(), Dialect::Itanium);
@@ -423,7 +373,7 @@ fn raising_the_input_budget_accepts_longer_symbols() {
 /// An Itanium symbol whose only large dimension is one source name.
 #[cfg(feature = "cpp-itanium")]
 fn long_identifier_symbol() -> alloc::string::String {
-    let length = MAX_INPUT_LEN + 4 * 1024;
+    let length = crate::budget::DEFAULT_INPUT + 4 * 1024;
     let mut symbol = alloc::string::String::from("_ZN");
     symbol.push_str(&alloc::string::ToString::to_string(&length));
     symbol.push_str(&"a".repeat(length));
@@ -477,19 +427,18 @@ fn over_hard_budgets_are_clamped_to_the_hard_caps() {
 
     #[cfg(feature = "cpp-itanium")]
     {
-        let limits = ParseLimits::itanium(itanium);
-        assert_eq!(limits.input(), 16 * 1024 * 1024);
-        // The depth ceiling is the compiled-in depth budget; the demangler
-        // applies the separate structural printability gate.
-        assert_eq!(limits.depth(), parser::MAX_DEPTH);
-        assert_eq!(limits.work(), 64 * 1024 * 1024);
-        assert_eq!(limits.nodes(), 1024 * 1024);
+        let limits = ParseLimits::new(itanium, Scheme::CppItanium);
+        assert_eq!(limits.input, 16 * 1024 * 1024);
+        // The demangler applies the separate structural printability gate.
+        assert_eq!(limits.depth, 256);
+        assert_eq!(limits.work, 64 * 1024 * 1024);
+        assert_eq!(limits.nodes, 1024 * 1024);
     }
     #[cfg(feature = "cpp-gnu-v2")]
     {
-        let limits = ParseLimits::legacy(legacy);
-        assert_eq!(limits.depth(), legacy::MAX_DEPTH);
-        assert_eq!(limits.nodes(), 1024 * 1024);
+        let limits = ParseLimits::new(legacy, Scheme::CppGnuV2);
+        assert_eq!(limits.depth, 64);
+        assert_eq!(limits.nodes, 1024 * 1024);
     }
 }
 
@@ -553,6 +502,7 @@ fn a_configured_budget_reaches_the_detected_path() {
 fn demangler_raising_the_input_budget_accepts_longer_symbols() {
     let symbol = long_identifier_symbol();
     assert!(Demangler::new().demangle(&symbol).is_err());
-    let raised = Demangler::with_budget(Budget::new().with_input_bytes(2 * MAX_INPUT_LEN));
+    let raised =
+        Demangler::with_budget(Budget::new().with_input_bytes(2 * crate::budget::DEFAULT_INPUT));
     assert!(raised.demangle(&symbol).is_ok());
 }

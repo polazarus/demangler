@@ -22,7 +22,8 @@
 //! structurally or rejected.
 
 use super::Ast;
-use super::node::{Kind, NodeData, ParseLimits, Stored, Tree};
+use super::node::{Kind, NodeData, Stored, Tree};
+use crate::budget::ParseLimits;
 use crate::parse::{Cursor, State, split_clone_suffix};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
@@ -450,5 +451,5 @@ pub fn is_local_data(symbol: &[u8]) -> bool {
 /// the dispatch parse.
 #[must_use]
 pub fn is_delphi(symbol: &[u8]) -> bool {
-    super::parse_bytes_with_budget(symbol, super::DEFAULT_BUDGET).is_ok()
+    super::parse_bytes_with_budget(symbol, crate::Scheme::Delphi.default_budget()).is_ok()
 }

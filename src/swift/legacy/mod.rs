@@ -31,8 +31,8 @@ use core::fmt;
 
 use crate::BudgetKind;
 use crate::arena::NodeId;
+use crate::budget::ParseLimits;
 use crate::parse::{Cursor, Escape, State};
-use crate::swift::ParseLimits;
 use crate::swift::graph::{Builder, Context, Envelope, List, Pool, Tree};
 use crate::swift::node::{
     Accessor, AttributeKind, DeinitializerKind, GenericSpecializationKind, Global, GlobalOperand,
@@ -71,7 +71,7 @@ pub fn parse<'a>(
     let input = Cursor::new(text, 0, state).map_err(|_| 0_usize)?;
     let mut parser = LegacyParser {
         input,
-        context: Context::new(text, limits.nodes(), pool),
+        context: Context::new(text, limits.nodes, pool),
         pool,
         limits,
         payload_visits: 0,
@@ -345,8 +345,8 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// True when `depth` exceeds the depth budget; records the exhaustion.
-    const fn over_depth(&mut self, depth: u16) -> bool {
-        if depth > self.limits.depth() {
+    const fn over_depth(&mut self, depth: usize) -> bool {
+        if depth > self.limits.depth {
             self.input.exhaust(BudgetKind::ParseDepth);
             return true;
         }
@@ -412,7 +412,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// `specialized-attribute ::= generic-specialization | function-specialization`
-    fn specialized_attribute(&mut self, depth: u16) -> Option<NodeId> {
+    fn specialized_attribute(&mut self, depth: usize) -> Option<NodeId> {
         if self.over_depth(depth) {
             return None;
         }
@@ -449,7 +449,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     /// Payload-carrying parameters (`cp*`, `cl*`) demangle a nested symbol in
     /// the reference printer; they are rejected here rather than printed
     /// without their payload.
-    fn function_signature_specialization(&mut self, depth: u16) -> Option<NodeId> {
+    fn function_signature_specialization(&mut self, depth: usize) -> Option<NodeId> {
         if self.over_depth(depth) {
             return None;
         }
@@ -504,7 +504,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     /// `constant-propagation ::= 'fr' identifier '_' | 'g' identifier '_' |
     /// 'i' <digits> '_' | 'fl' <digits> '_' |
     /// 'se' ('0'|'1') 'v' identifier '_'`
-    fn constant_propagation(&mut self, param: &mut Builder, depth: u16) -> Option<()> {
+    fn constant_propagation(&mut self, param: &mut Builder, depth: usize) -> Option<()> {
         if self.over_depth(depth) {
             return None;
         }
@@ -566,7 +566,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// `closure-propagation ::= identifier type* '_'`
-    fn closure_propagation(&mut self, param: &mut Builder, depth: u16) -> Option<()> {
+    fn closure_propagation(&mut self, param: &mut Builder, depth: usize) -> Option<()> {
         if self.over_depth(depth) {
             return None;
         }
@@ -613,7 +613,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     /// it uses is charged back here. A payload that runs out of budget rejects
     /// the whole name, so the result is never printed with undemangled payload
     /// text; a payload that is not a symbol prints verbatim.
-    fn payload_node(&mut self, name: NodeId, depth: u16) -> Option<NodeId> {
+    fn payload_node(&mut self, name: NodeId, depth: usize) -> Option<NodeId> {
         // The payload is often the symbol's own text, but not always; it is
         // copied because the graph grows while it is read.
         let payload = &String::from(self.context.node(name).text()?);
@@ -625,16 +625,19 @@ impl<'a> LegacyParser<'a, '_, '_> {
             return None;
         }
         let allowance = crate::swift::PayloadAllowance {
-            depth: self.limits.depth() - depth,
-            work: self.limits.work().saturating_sub(self.input.work_used()),
+            depth: self.limits.depth - depth,
+            work: self
+                .limits
+                .work
+                .saturating_sub(self.input.work_used() as usize),
             nodes: self.context.remaining(),
             expansion_visits: self
                 .limits
-                .expansion_visits()
+                .expansion_visits
                 .saturating_sub(self.payload_visits),
             expansion_bytes: self
                 .limits
-                .expansion_bytes()
+                .expansion_bytes
                 .saturating_sub(self.payload_bytes),
         };
         let outcome =
@@ -662,7 +665,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// `generic-specialization ::= (type protocol-conformance* '_')+`
-    fn generic_specialization(&mut self, specialization: &mut Builder, depth: u16) -> Option<()> {
+    fn generic_specialization(&mut self, specialization: &mut Builder, depth: usize) -> Option<()> {
         if self.over_depth(depth) {
             return None;
         }
@@ -682,7 +685,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
 
     // ---- globals -------------------------------------------------------
 
-    fn global(&mut self, depth: u16) -> Option<NodeId> {
+    fn global(&mut self, depth: usize) -> Option<NodeId> {
         if self.over_depth(depth) || self.at_end() {
             return None;
         }
@@ -734,7 +737,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
 
     /// `metadata ::= 'M' ('P' type | 'a' type | 'L' type | 'm' type |
     /// 'n' type | 'f' type | 'p' protocol-name | type)`
-    fn metadata(&mut self, depth: u16) -> Option<NodeId> {
+    fn metadata(&mut self, depth: usize) -> Option<NodeId> {
         if self.eat(b'P') {
             let mut node = self.builder_global(Global::TypeMetadataPattern, GlobalOperand::None)?;
             let ty = self.ty(depth + 1)?;
@@ -789,7 +792,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     /// 'G' conformance | 'I' conformance | 'l' type conformance |
     /// 'L' type conformance | 'a' conformance | 't' conformance decl-name |
     /// 'T' conformance decl-name protocol-name)`
-    fn witness(&mut self, depth: u16) -> Option<NodeId> {
+    fn witness(&mut self, depth: usize) -> Option<NodeId> {
         if self.eat(b'V') {
             let mut node = self.builder_global(Global::ValueWitnessTable, GlobalOperand::None)?;
             let ty = self.ty(depth + 1)?;
@@ -891,7 +894,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
 
     /// `thunk ::= 'T' ('R' reabstract-signature | 'r' reabstract-signature |
     /// 'W' protocol-conformance entity)`
-    fn thunk(&mut self, depth: u16) -> Option<NodeId> {
+    fn thunk(&mut self, depth: usize) -> Option<NodeId> {
         if self.eat(b'R') {
             let mut thunk =
                 self.builder_global(Global::ReabstractionThunkHelper, GlobalOperand::None)?;
@@ -920,7 +923,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     ///
     /// The printer renders the second type as the source and the first as the
     /// destination, matching the reference node order.
-    fn reabstract_signature(&mut self, signature: &mut Builder, depth: u16) -> Option<()> {
+    fn reabstract_signature(&mut self, signature: &mut Builder, depth: usize) -> Option<()> {
         if self.eat(b'G') {
             let generics = self.generic_signature(depth + 1)?;
             self.context.push(signature, generics);
@@ -935,7 +938,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     // ---- entities ------------------------------------------------------
 
     /// `entity ::= 'Z'? (entity-kind context entity-name | nominal-type)`
-    fn entity(&mut self, depth: u16) -> Option<NodeId> {
+    fn entity(&mut self, depth: usize) -> Option<NodeId> {
         if self.over_depth(depth) {
             return None;
         }
@@ -1114,7 +1117,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
         accessor: Accessor,
         context: NodeId,
         name: NodeId,
-        depth: u16,
+        depth: usize,
     ) -> Option<NodeId> {
         // Old subscripts are named `subscript`; the printer emits that word
         // itself and expects no name child.
@@ -1142,7 +1145,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     /// `context ::= module | entity | 'E' module context |
     /// 'e' module generic-signature context | 'S' substitution | 'G'
     /// bound-generic-type`
-    fn context(&mut self, depth: u16) -> Option<NodeId> {
+    fn context(&mut self, depth: usize) -> Option<NodeId> {
         if self.over_depth(depth) || self.at_end() {
             return None;
         }
@@ -1180,7 +1183,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// `module ::= 's' | 'S' substitution | identifier`
-    fn module(&mut self, depth: u16) -> Option<NodeId> {
+    fn module(&mut self, depth: usize) -> Option<NodeId> {
         if self.eat(b's') {
             return self.text_node(Kind::Module, STDLIB);
         }
@@ -1197,7 +1200,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// `decl-name ::= local-decl-name | private-decl-name | identifier`
-    fn decl_name(&mut self, depth: u16) -> Option<NodeId> {
+    fn decl_name(&mut self, depth: usize) -> Option<NodeId> {
         if self.eat(b'L') {
             let discriminator = self.index_node(Kind::Number)?;
             let name = self.identifier(depth + 1, Some(Kind::Identifier))?;
@@ -1212,7 +1215,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// `identifier ::= 'X'? 'o' operator-mode? <length> <text>`
-    fn identifier(&mut self, depth: u16, kind: Option<Kind>) -> Option<NodeId> {
+    fn identifier(&mut self, depth: usize, kind: Option<Kind>) -> Option<NodeId> {
         if self.over_depth(depth) || self.at_end() {
             return None;
         }
@@ -1274,7 +1277,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// `substitution ::= 'S' ('o' | 'C' | <stdlib-code> | index)`
-    fn substitution_index(&mut self, depth: u16) -> Option<NodeId> {
+    fn substitution_index(&mut self, depth: usize) -> Option<NodeId> {
         if self.over_depth(depth) || self.at_end() {
             return None;
         }
@@ -1315,12 +1318,12 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// `protocol-name ::= 'S' substitution | 's' decl-name | decl-name`
-    fn protocol_name(&mut self, depth: u16) -> Option<NodeId> {
+    fn protocol_name(&mut self, depth: usize) -> Option<NodeId> {
         let proto = self.protocol_name_impl(depth)?;
         self.wrap_type(proto)
     }
 
-    fn protocol_name_impl(&mut self, depth: u16) -> Option<NodeId> {
+    fn protocol_name_impl(&mut self, depth: usize) -> Option<NodeId> {
         if self.over_depth(depth) {
             return None;
         }
@@ -1341,7 +1344,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
         self.declaration_name(Kind::Protocol, depth + 1)
     }
 
-    fn protocol_name_given_context(&mut self, context: NodeId, depth: u16) -> Option<NodeId> {
+    fn protocol_name_given_context(&mut self, context: NodeId, depth: usize) -> Option<NodeId> {
         let name = self.decl_name(depth + 1)?;
         let proto = self.with_children(Kind::Protocol, &[context, name])?;
         self.context.add_sub(proto);
@@ -1349,7 +1352,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// `nominal-type ::= 'S' substitution | ('V'|'O'|'C'|'P') decl-name`
-    fn nominal_type(&mut self, depth: u16) -> Option<NodeId> {
+    fn nominal_type(&mut self, depth: usize) -> Option<NodeId> {
         if self.eat(b'S') {
             return self.substitution_index(depth + 1);
         }
@@ -1364,7 +1367,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
         self.declaration_name(kind, depth + 1)
     }
 
-    fn declaration_name(&mut self, kind: Kind, depth: u16) -> Option<NodeId> {
+    fn declaration_name(&mut self, kind: Kind, depth: usize) -> Option<NodeId> {
         let context = self.context(depth + 1)?;
         let name = self.decl_name(depth + 1)?;
         let decl = self.with_children(kind, &[context, name])?;
@@ -1373,12 +1376,12 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// `bound-generic-type ::= 'G' nominal-type (args '_')+`
-    fn bound_generic_type(&mut self, depth: u16) -> Option<NodeId> {
+    fn bound_generic_type(&mut self, depth: usize) -> Option<NodeId> {
         let nominal = self.nominal_type(depth + 1)?;
         self.bound_generic_args(nominal, depth + 1)
     }
 
-    fn bound_generic_args(&mut self, mut nominal: NodeId, depth: u16) -> Option<NodeId> {
+    fn bound_generic_args(&mut self, mut nominal: NodeId, depth: usize) -> Option<NodeId> {
         if self.over_depth(depth) || self.context.child_count(nominal) == 0 {
             return None;
         }
@@ -1421,7 +1424,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// `protocol-conformance ::= type protocol-name context`
-    fn protocol_conformance(&mut self, depth: u16) -> Option<NodeId> {
+    fn protocol_conformance(&mut self, depth: usize) -> Option<NodeId> {
         let ty = self.ty(depth + 1)?;
         let proto = self.protocol_name(depth + 1)?;
         let context = self.context(depth + 1)?;
@@ -1431,13 +1434,13 @@ impl<'a> LegacyParser<'a, '_, '_> {
     // ---- types ---------------------------------------------------------
 
     /// `type ::= type-impl` (wrapped in [`Kind::Type`])
-    fn ty(&mut self, depth: u16) -> Option<NodeId> {
+    fn ty(&mut self, depth: usize) -> Option<NodeId> {
         let inner = self.type_impl(depth)?;
         self.wrap_type(inner)
     }
 
     #[expect(clippy::match_same_arms, reason = "one arm per legacy type code")]
-    fn type_impl(&mut self, depth: u16) -> Option<NodeId> {
+    fn type_impl(&mut self, depth: usize) -> Option<NodeId> {
         if self.over_depth(depth) || self.at_end() {
             return None;
         }
@@ -1524,7 +1527,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     /// `Xb`/`XB` (SIL box types), `XM`/`XP` metatype representations and `Xu`
     /// (unmanaged) are not implemented; returning `None` rejects the symbol
     /// rather than printing it without the modifier.
-    fn special_type(&mut self, depth: u16) -> Option<NodeId> {
+    fn special_type(&mut self, depth: usize) -> Option<NodeId> {
         if self.eat(b'f') {
             return self.function_type(Kind::ThinFunctionType, depth + 1);
         }
@@ -1600,7 +1603,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// `function-type ::= effects type type`
-    fn function_type(&mut self, kind: Kind, depth: u16) -> Option<NodeId> {
+    fn function_type(&mut self, kind: Kind, depth: usize) -> Option<NodeId> {
         let mut throws = false;
         let mut concurrent = false;
         let mut is_async = false;
@@ -1641,7 +1644,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
 
     /// `impl-function-type ::= impl-callee-convention impl-function-attribute*
     /// generic-signature? '_' impl-parameter* '_' impl-result* '_'`
-    fn impl_function_type(&mut self, depth: u16) -> Option<NodeId> {
+    fn impl_function_type(&mut self, depth: usize) -> Option<NodeId> {
         if self.over_depth(depth) {
             return None;
         }
@@ -1697,7 +1700,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
         Some(self.context.build(node))
     }
 
-    fn impl_parameter(&mut self, mut kind: Kind, depth: u16) -> Option<NodeId> {
+    fn impl_parameter(&mut self, mut kind: Kind, depth: usize) -> Option<NodeId> {
         if self.eat(b'z') {
             if kind != Kind::ImplResult {
                 return None;
@@ -1736,7 +1739,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// `generic-signature ::= (count)* ('r' | 'R' requirement* 'r')`
-    fn generic_signature(&mut self, depth: u16) -> Option<NodeId> {
+    fn generic_signature(&mut self, depth: usize) -> Option<NodeId> {
         if self.over_depth(depth) {
             return None;
         }
@@ -1769,7 +1772,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
         Some(self.context.build(signature))
     }
 
-    fn generic_requirement(&mut self, depth: u16) -> Option<NodeId> {
+    fn generic_requirement(&mut self, depth: usize) -> Option<NodeId> {
         let constrained = self.constrained_type(depth + 1)?;
         if self.eat(b'z') {
             let other = self.ty(depth + 1)?;
@@ -1801,7 +1804,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
         )
     }
 
-    fn layout_requirement(&mut self, constrained: NodeId, depth: u16) -> Option<NodeId> {
+    fn layout_requirement(&mut self, constrained: NodeId, depth: usize) -> Option<NodeId> {
         if self.over_depth(depth) {
             return None;
         }
@@ -1834,7 +1837,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
 
     /// `constrained-type ::= generic-param | 'w' associated-type |
     /// 'W' associated-type-chain`
-    fn constrained_type(&mut self, depth: u16) -> Option<NodeId> {
+    fn constrained_type(&mut self, depth: usize) -> Option<NodeId> {
         let inner = if self.eat(b'w') {
             self.associated_type_simple(depth + 1)?
         } else if self.eat(b'W') {
@@ -1846,7 +1849,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// `generic-param ::= 'd' index index | 'x' | index`
-    fn generic_param_index(&mut self, depth: u16) -> Option<NodeId> {
+    fn generic_param_index(&mut self, depth: usize) -> Option<NodeId> {
         if self.over_depth(depth) {
             return None;
         }
@@ -1868,7 +1871,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
         Some(self.context.build(node))
     }
 
-    fn dependent_type(&mut self, depth: u16) -> Option<NodeId> {
+    fn dependent_type(&mut self, depth: usize) -> Option<NodeId> {
         if self.over_depth(depth) || self.at_end() {
             return None;
         }
@@ -1880,7 +1883,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
         self.generic_param_index(depth + 1)
     }
 
-    fn dependent_member_type_name(&mut self, base: NodeId, depth: u16) -> Option<NodeId> {
+    fn dependent_member_type_name(&mut self, base: NodeId, depth: usize) -> Option<NodeId> {
         let assoc = if self.eat(b'S') {
             let assoc = self.substitution_index(depth + 1)?;
             if self.context.kind(assoc) != Kind::DependentAssociatedTypeRef {
@@ -1902,13 +1905,13 @@ impl<'a> LegacyParser<'a, '_, '_> {
         self.with_children(Kind::DependentMemberType, &[base, assoc])
     }
 
-    fn associated_type_simple(&mut self, depth: u16) -> Option<NodeId> {
+    fn associated_type_simple(&mut self, depth: usize) -> Option<NodeId> {
         let base = self.generic_param_index(depth + 1)?;
         let base = self.wrap_type(base)?;
         self.dependent_member_type_name(base, depth + 1)
     }
 
-    fn associated_type_compound(&mut self, depth: u16) -> Option<NodeId> {
+    fn associated_type_compound(&mut self, depth: usize) -> Option<NodeId> {
         let mut base = self.generic_param_index(depth + 1)?;
         while !self.eat(b'_') {
             let node_type = self.wrap_type(base)?;
@@ -1921,7 +1924,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     ///
     /// Built as [`Kind::ProtocolListType`] so the shared printer renders
     /// `Any` for the empty list and `A & B` otherwise.
-    fn protocol_list(&mut self, depth: u16) -> Option<NodeId> {
+    fn protocol_list(&mut self, depth: usize) -> Option<NodeId> {
         let mut list = self.builder(Kind::TypeList)?;
         while !self.eat(b'_') {
             let proto = self.protocol_name(depth + 1)?;
@@ -1932,7 +1935,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// `tuple ::= 'T' tuple-element* '_'` (variadic with `'t'`)
-    fn tuple_type(&mut self, variadic: bool, depth: u16) -> Option<NodeId> {
+    fn tuple_type(&mut self, variadic: bool, depth: usize) -> Option<NodeId> {
         let mut elements = List::new();
         // Only the last element of a variadic tuple has the marker.
         let mut last = None;

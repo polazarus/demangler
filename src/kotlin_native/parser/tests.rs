@@ -1,12 +1,23 @@
+use crate::budget::{DEFAULT_INPUT, ParseLimits};
 use alloc::string::ToString;
 
 use super::*;
+use crate::kotlin_native::parse;
 use crate::kotlin_native::parse_bytes_with_budget;
-use crate::kotlin_native::{DEFAULT_BUDGET, MAX_DEPTH, parse};
+
+/// The default nesting depth.
+const MAX_DEPTH: usize = 32;
 
 /// Parse with the compiled-in budget, the way the public entry point does.
 fn parse_with(symbol: &[u8]) -> Result<Ast<'_>, ParseError> {
-    parse_bytes(symbol, ParseLimits::from_effective(DEFAULT_BUDGET), None)
+    parse_bytes(
+        symbol,
+        ParseLimits::new(
+            crate::Scheme::KotlinNative.default_budget(),
+            crate::Scheme::KotlinNative,
+        ),
+        None,
+    )
 }
 
 #[test]
@@ -24,9 +35,12 @@ fn parses_function_examples() {
         ("kfun:com.example#topLevel(){}", "com.example.topLevel()"),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
-                .unwrap()
-                .to_string(),
+            parse_bytes_with_budget(
+                symbol.as_bytes(),
+                crate::Scheme::KotlinNative.default_budget()
+            )
+            .unwrap()
+            .to_string(),
             expected,
             "{symbol}"
         );
@@ -36,15 +50,18 @@ fn parses_function_examples() {
 #[test]
 fn parses_private_dot_separator() {
     assert_eq!(
-        parse_bytes_with_budget(b"kfun:com.example#outer$local#internal", DEFAULT_BUDGET)
-            .unwrap()
-            .to_string(),
+        parse_bytes_with_budget(
+            b"kfun:com.example#outer$local#internal",
+            crate::Scheme::KotlinNative.default_budget()
+        )
+        .unwrap()
+        .to_string(),
         "com.example.outer$local"
     );
     assert_eq!(
         parse_bytes_with_budget(
             b"kfun:com.example.useAll$lambda$1.invoke#internal",
-            DEFAULT_BUDGET
+            crate::Scheme::KotlinNative.default_budget()
         )
         .unwrap()
         .to_string(),
@@ -65,7 +82,7 @@ fn parses_private_dot_separator() {
 fn parses_extension_receiver() {
     let ast = parse_bytes_with_budget(
         b"kfun:com.example.kdemo#shout__at__kotlin.String(){}kotlin.String",
-        DEFAULT_BUDGET,
+        crate::Scheme::KotlinNative.default_budget(),
     )
     .unwrap();
     assert_eq!(
@@ -78,7 +95,7 @@ fn parses_extension_receiver() {
 fn parses_static_and_suspend_markers() {
     let ast = parse_bytes_with_budget(
         b"kfun:com.example.Singleton#<get-$instance>#static(){}com.example.Singleton",
-        DEFAULT_BUDGET,
+        crate::Scheme::KotlinNative.default_budget(),
     )
     .unwrap();
     assert_eq!(
@@ -100,7 +117,7 @@ fn parses_static_and_suspend_markers() {
 fn parses_type_parameters_and_bounds() {
     let ast = parse_bytes_with_budget(
         "kfun:com.example#maxOf(0:0;0:0){0§<kotlin.Comparable<0:0>>}0:0".as_bytes(),
-        DEFAULT_BUDGET,
+        crate::Scheme::KotlinNative.default_budget(),
     )
     .unwrap();
     assert_eq!(
@@ -123,7 +140,7 @@ fn parses_variance_nullable_star_vararg() {
     assert_eq!(
         parse_bytes_with_budget(
             b"kfun:com.example#stars(kotlin.collections.List<*>){}kotlin.Int",
-            DEFAULT_BUDGET
+            crate::Scheme::KotlinNative.default_budget()
         )
         .unwrap()
         .to_string(),
@@ -132,7 +149,7 @@ fn parses_variance_nullable_star_vararg() {
     assert_eq!(
         parse_bytes_with_budget(
             b"kfun:com.example#varargs(kotlin.IntArray...){}kotlin.Int",
-            DEFAULT_BUDGET
+            crate::Scheme::KotlinNative.default_budget()
         )
         .unwrap()
         .to_string(),
@@ -141,7 +158,7 @@ fn parses_variance_nullable_star_vararg() {
     assert_eq!(
         parse_bytes_with_budget(
             b"kfun:com.example#nullable(kotlin.String?){}kotlin.String?",
-            DEFAULT_BUDGET
+            crate::Scheme::KotlinNative.default_budget()
         )
         .unwrap()
         .to_string(),
@@ -149,9 +166,12 @@ fn parses_variance_nullable_star_vararg() {
     );
     // A class name starting with `in` is not a bare `in` variance marker.
     assert_eq!(
-        parse_bytes_with_budget(b"ktype:kotlin.Array<input>", DEFAULT_BUDGET)
-            .unwrap()
-            .to_string(),
+        parse_bytes_with_budget(
+            b"ktype:kotlin.Array<input>",
+            crate::Scheme::KotlinNative.default_budget()
+        )
+        .unwrap()
+        .to_string(),
         "kotlin.Array<input>"
     );
 }
@@ -177,9 +197,12 @@ fn parses_named_prefixes() {
         ),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
-                .unwrap()
-                .to_string(),
+            parse_bytes_with_budget(
+                symbol.as_bytes(),
+                crate::Scheme::KotlinNative.default_budget()
+            )
+            .unwrap()
+            .to_string(),
             expected,
             "{symbol}"
         );
@@ -195,7 +218,11 @@ fn accepts_platform_underscores() {
     ] {
         assert!(is_kotlin_native(symbol.as_bytes()), "{symbol}");
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_ok(),
+            parse_bytes_with_budget(
+                symbol.as_bytes(),
+                crate::Scheme::KotlinNative.default_budget()
+            )
+            .is_ok(),
             "{symbol}"
         );
     }
@@ -203,7 +230,11 @@ fn accepts_platform_underscores() {
 
 #[test]
 fn accepts_platform_suffix() {
-    let ast = parse_bytes_with_budget(b"kfun:com.example#foo(){}%objc", DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget(
+        b"kfun:com.example#foo(){}%objc",
+        crate::Scheme::KotlinNative.default_budget(),
+    )
+    .unwrap();
     assert_eq!(ast.to_string(), "com.example.foo() %objc");
 }
 
@@ -218,7 +249,11 @@ fn rejects_unknown_markers() {
         "kfun:com.example.foo#static(){}",
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_err(),
+            parse_bytes_with_budget(
+                symbol.as_bytes(),
+                crate::Scheme::KotlinNative.default_budget()
+            )
+            .is_err(),
             "{symbol}"
         );
     }
@@ -250,7 +285,11 @@ fn rejects_malformed_bodies() {
         "kpackage:.com",
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_err(),
+            parse_bytes_with_budget(
+                symbol.as_bytes(),
+                crate::Scheme::KotlinNative.default_budget()
+            )
+            .is_err(),
             "{symbol}"
         );
     }
@@ -266,9 +305,9 @@ fn rejects_unknown_prefixes() {
 #[test]
 fn input_is_bounded() {
     let mut symbol = alloc::string::String::from("kfun:");
-    symbol.push_str(&"a".repeat(crate::kotlin_native::MAX_INPUT_LEN));
+    symbol.push_str(&"a".repeat(DEFAULT_INPUT));
     assert!(
-        matches!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET), Err(e) if e.budget_kind().is_some())
+        matches!(parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::KotlinNative.default_budget()), Err(e) if e.budget_kind().is_some())
     );
 }
 
@@ -279,7 +318,7 @@ fn depth_is_bounded() {
     symbol.push('*');
     symbol.push_str(&">".repeat(MAX_DEPTH + 1));
     assert!(matches!(
-        parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET),
+        parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::KotlinNative.default_budget()),
         Err(e) if e.budget_kind() == Some(crate::BudgetKind::ParseDepth)
     ));
 }
@@ -297,9 +336,12 @@ fn byte_path_matches_the_text_path() {
     ] {
         assert_eq!(
             parse_with(symbol.as_bytes()).unwrap().to_string(),
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
-                .unwrap()
-                .to_string(),
+            parse_bytes_with_budget(
+                symbol.as_bytes(),
+                crate::Scheme::KotlinNative.default_budget()
+            )
+            .unwrap()
+            .to_string(),
             "{symbol}"
         );
     }
@@ -320,7 +362,10 @@ fn byte_path_replays_the_corpus() {
             if symbol.is_empty() {
                 continue;
             }
-            let Ok(text) = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET) else {
+            let Ok(text) = parse_bytes_with_budget(
+                symbol.as_bytes(),
+                crate::Scheme::KotlinNative.default_budget(),
+            ) else {
                 continue;
             };
             let bytes = parse_with(symbol.as_bytes()).unwrap_or_else(|error| {
@@ -368,7 +413,10 @@ fn truncated_names_never_panic() {
     ] {
         for end in 0..=symbol.len() {
             if let Some(prefix) = symbol.get(..end) {
-                let _ = parse_bytes_with_budget(prefix.as_bytes(), DEFAULT_BUDGET);
+                let _ = parse_bytes_with_budget(
+                    prefix.as_bytes(),
+                    crate::Scheme::KotlinNative.default_budget(),
+                );
                 let _ = is_kotlin_native(prefix.as_bytes());
             }
         }

@@ -1,10 +1,11 @@
+use crate::budget::DEFAULT_INPUT;
 use std::string::{String, ToString};
 use std::vec::Vec;
 
 use super::*;
 
 fn text(symbol: &str) -> String {
-    parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+    parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::ObjC.default_budget())
         .unwrap_or_else(|error| panic!("{symbol}: {error}"))
         .to_string()
 }
@@ -254,14 +255,15 @@ fn accepts_gnustep_abi2_decorations() {
         "$_OBJC_NOPE_$_Foo",
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_err(),
+            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::ObjC.default_budget())
+                .is_err(),
             "{symbol}"
         );
         assert!(!is_objc(symbol.as_bytes()), "{symbol}");
     }
     // A decorated known prefix with a malformed body stays claimed, like
     // the undecorated spelling, so `parse` reports the failure.
-    assert!(parse_bytes_with_budget(b"._OBJC_", DEFAULT_BUDGET).is_err());
+    assert!(parse_bytes_with_budget(b"._OBJC_", crate::Scheme::ObjC.default_budget()).is_err());
     assert!(is_objc(b"._OBJC_"));
 }
 
@@ -301,7 +303,8 @@ fn exposes_structure() {
             ],
         ),
     ] {
-        let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+        let ast = parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::ObjC.default_budget())
+            .unwrap();
         assert_eq!((ast.root().kind(), ast.root().data()), root, "{symbol}");
         let found = ast.root().children().iter();
         let found = found.map(|part| (part.kind(), part.text().unwrap()));
@@ -309,8 +312,11 @@ fn exposes_structure() {
         assert!(found.eq(parts), "{symbol}");
     }
 
-    let ast =
-        parse_bytes_with_budget(b"__block_descriptor_40_8_32r_e5_v8?0l", DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget(
+        b"__block_descriptor_40_8_32r_e5_v8?0l",
+        crate::Scheme::ObjC.default_budget(),
+    )
+    .unwrap();
     assert_eq!(ast.root().kind(), Kind::BlockDescriptor);
     assert_eq!(ast.root().text(), Some(&b"40_8_32r_e5_v8?0l"[..]));
 }
@@ -356,7 +362,8 @@ fn rejects_malformed_names() {
         "___block_descriptor_",
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_err(),
+            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::ObjC.default_budget())
+                .is_err(),
             "{symbol}"
         );
     }
@@ -376,11 +383,15 @@ fn is_objc_recognizes_namespaces() {
     // The Apple namespace is claimed only for known kinds; a malformed
     // record under a known prefix is claimed so `parse` can reject it.
     assert!(!is_objc(b"_OBJC_NOPE_$_Foo"));
-    assert!(parse_bytes_with_budget(b"_OBJC_NOPE_$_Foo", DEFAULT_BUDGET).is_err());
+    assert!(
+        parse_bytes_with_budget(b"_OBJC_NOPE_$_Foo", crate::Scheme::ObjC.default_budget()).is_err()
+    );
     assert!(is_objc(b"_OBJC_"));
-    assert!(parse_bytes_with_budget(b"_OBJC_", DEFAULT_BUDGET).is_err());
+    assert!(parse_bytes_with_budget(b"_OBJC_", crate::Scheme::ObjC.default_budget()).is_err());
     assert!(is_objc(b"_OBJC_CLASS_$_"));
-    assert!(parse_bytes_with_budget(b"_OBJC_CLASS_$_", DEFAULT_BUDGET).is_err());
+    assert!(
+        parse_bytes_with_budget(b"_OBJC_CLASS_$_", crate::Scheme::ObjC.default_budget()).is_err()
+    );
     for symbol in [
         "main",
         "_Z3foov",
@@ -396,7 +407,8 @@ fn is_objc_recognizes_namespaces() {
 fn decorated_names_are_matched_on_bytes() {
     // The decoration is matched on raw bytes, so a subject that is not
     // UTF-8 still demangles and prints escaped.
-    let ast = parse_bytes_with_budget(b"._OBJC_CLASS_F\xffo", DEFAULT_BUDGET).expect("demangles");
+    let ast = parse_bytes_with_budget(b"._OBJC_CLASS_F\xffo", crate::Scheme::ObjC.default_budget())
+        .expect("demangles");
     assert_eq!(ast.to_string(), "Objective-C class F\\xffo");
     assert!(is_objc(b"$_OBJC_REF_CLASS_F\xffo"));
     assert!(is_objc(b"_$_OBJC_PROTOCOL_F\xffo"));
@@ -406,9 +418,9 @@ fn decorated_names_are_matched_on_bytes() {
 #[test]
 fn input_budget_is_enforced() {
     let mut symbol = String::from("_OBJC_CLASS_$_");
-    symbol.push_str(&"a".repeat(MAX_INPUT_LEN));
+    symbol.push_str(&"a".repeat(DEFAULT_INPUT));
     assert!(
-        matches!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_some())
+        matches!(parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::ObjC.default_budget()).unwrap_err(), e if e.budget_kind().is_some())
     );
 }
 
@@ -416,7 +428,7 @@ fn input_budget_is_enforced() {
 fn depth_budget_is_enforced() {
     let symbol = "-[Foo bar[[]]]";
     assert!(
-        matches!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind() == Some(crate::BudgetKind::ParseDepth))
+        matches!(parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::ObjC.default_budget()).unwrap_err(), e if e.budget_kind() == Some(crate::BudgetKind::ParseDepth))
     );
 }
 
@@ -443,11 +455,13 @@ fn output_budget_is_respected() {
 #[test]
 fn parse_errors_carry_the_offset() {
     // The offending byte inside the selector.
-    let error = parse_bytes_with_budget(b"-[Foo ba!r]", DEFAULT_BUDGET).unwrap_err();
+    let error =
+        parse_bytes_with_budget(b"-[Foo ba!r]", crate::Scheme::ObjC.default_budget()).unwrap_err();
     assert_eq!(error.kind(), crate::ParseErrorKind::Invalid);
     assert_eq!(error.offset(), Some(8), "{error}");
     // The stray closing bracket.
-    let error = parse_bytes_with_budget(b"-[Foo bar]]", DEFAULT_BUDGET).unwrap_err();
+    let error =
+        parse_bytes_with_budget(b"-[Foo bar]]", crate::Scheme::ObjC.default_budget()).unwrap_err();
     assert_eq!(error.offset(), Some(10), "{error}");
 }
 
@@ -462,10 +476,13 @@ fn never_panics_on_truncated_names() {
         "___block_descriptor_40_e8_32r_e5_v8?0l",
     ] {
         for (end, _) in symbol.char_indices() {
-            let _ = parse_bytes_with_budget(&symbol.as_bytes()[..end], DEFAULT_BUDGET);
+            let _ = parse_bytes_with_budget(
+                &symbol.as_bytes()[..end],
+                crate::Scheme::ObjC.default_budget(),
+            );
             let _ = is_objc(&symbol.as_bytes()[..end]);
         }
-        let _ = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET);
+        let _ = parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::ObjC.default_budget());
     }
 }
 
@@ -486,7 +503,7 @@ fn never_panics_on_arbitrary_input() {
             bytes.push(CHARSET[next() % CHARSET.len()]);
         }
         if let Ok(text) = core::str::from_utf8(&bytes) {
-            let _ = parse_bytes_with_budget(text.as_bytes(), DEFAULT_BUDGET);
+            let _ = parse_bytes_with_budget(text.as_bytes(), crate::Scheme::ObjC.default_budget());
             let _ = is_objc(text.as_bytes());
         }
     }

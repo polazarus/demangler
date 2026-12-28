@@ -22,7 +22,8 @@
 //! upper-cased.
 
 use super::Ast;
-use super::node::{HelperTag, Kind, MAX_INPUT_LEN, NodeData, ParseLimits, Stored, Tree};
+use super::node::{HelperTag, Kind, NodeData, Stored, Tree};
+use crate::budget::ParseLimits;
 use crate::parse::{Cursor, State, find, split_clone_suffix};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
@@ -234,7 +235,7 @@ fn is_identifier(bytes: &[u8]) -> bool {
 /// by [`crate::fortran::parse`], so it never renders as C.
 #[must_use]
 pub fn is_fortran(symbol: &[u8]) -> bool {
-    is_fortran_with(symbol, MAX_INPUT_LEN)
+    is_fortran_with(symbol, crate::budget::DEFAULT_INPUT)
 }
 
 /// [`is_fortran`] with one configured input ceiling.

@@ -1,7 +1,8 @@
+use crate::Limit;
+use crate::budget::{DEFAULT_INPUT, DEFAULT_WORK, HARD_INPUT, HARD_WORK, ParseLimits};
 use alloc::format;
 use alloc::string::ToString;
 
-use super::node::{HARD_INPUT_LEN, HARD_WORK};
 use super::*;
 use crate::{Budget, Demangler, Scheme};
 
@@ -43,22 +44,6 @@ fn module_with_segment_len(segment_len: usize) -> alloc::string::String {
 }
 
 #[test]
-fn the_compiled_in_budget_matches_the_policy_defaults() {
-    let limits = ParseLimits::from_effective(DEFAULT_BUDGET);
-    assert_eq!(limits.input, MAX_INPUT_LEN);
-    assert_eq!(limits.work, MAX_WORK);
-    assert_eq!(Scheme::OCaml.default_budget(), DEFAULT_BUDGET);
-
-    // The policy table and this module agree on the ceilings, and the flat
-    // grammar has no depth or node dimension to raise.
-    let hard = Scheme::OCaml.hard_budget();
-    assert_eq!(hard.input_bytes, Some(Limit::Bounded(HARD_INPUT_LEN)));
-    assert_eq!(hard.parse_depth, None);
-    assert_eq!(hard.work, Some(Limit::Bounded(HARD_WORK)));
-    assert_eq!(hard.nodes, None);
-}
-
-#[test]
 fn each_dimension_rejects_one_unit_below_what_the_symbol_needs() {
     for symbol in [
         "camlProbe.unit_proc_271",
@@ -75,11 +60,11 @@ fn each_dimension_rejects_one_unit_below_what_the_symbol_needs() {
 #[test]
 fn raising_the_input_budget_accepts_a_longer_symbol() {
     // Four bytes past the default cap, in the module path.
-    let symbol = module_with_segment_len(MAX_INPUT_LEN);
+    let symbol = module_with_segment_len(DEFAULT_INPUT);
     assert!(
         matches!(parse_with(symbol.as_bytes(), Budget::new()), Err(e) if e.budget_kind().is_some())
     );
-    let raised = Budget::new().with_input_bytes(2 * MAX_INPUT_LEN);
+    let raised = Budget::new().with_input_bytes(2 * DEFAULT_INPUT);
     let ast = parse_with(symbol.as_bytes(), raised).expect("raised input budget");
     // Printing drops the `caml` prefix.
     assert_eq!(ast.to_string().len(), symbol.len() - 4);
@@ -93,10 +78,10 @@ fn raising_the_input_budget_does_not_raise_the_work_budget() {
     // work than the default allowance. It is not printed: the fixed output
     // cap only covers a name accepted at the default input cap.
     let symbol = module_with_segment_len(600_000);
-    assert!(symbol.len() > MAX_WORK);
+    assert!(symbol.len() > DEFAULT_WORK);
     let work = symbol.len();
 
-    let input_only = Budget::new().with_input_bytes(16 * MAX_INPUT_LEN);
+    let input_only = Budget::new().with_input_bytes(16 * DEFAULT_INPUT);
     assert!(
         matches!(parse_with(symbol.as_bytes(), input_only), Err(e) if e.budget_kind().is_some())
     );
@@ -109,17 +94,17 @@ fn clamping_keeps_the_hard_ceilings() {
     let budget = Budget::new()
         .with_input_bytes(usize::MAX)
         .with_work(usize::MAX);
-    let limits = ParseLimits::from_effective(budget.effective(Scheme::OCaml));
-    assert_eq!(limits.input, HARD_INPUT_LEN);
+    let limits = ParseLimits::new(budget.effective(Scheme::OCaml), Scheme::OCaml);
+    assert_eq!(limits.input, HARD_INPUT);
     assert_eq!(limits.work, HARD_WORK);
     assert_eq!(
         budget.effective(Scheme::OCaml).input_bytes,
-        Some(Limit::Bounded(HARD_INPUT_LEN))
+        Some(Limit::Bounded(HARD_INPUT))
     );
 
     // A name past the hard input cap stays rejected even when the caller
     // asks for more.
-    let too_long = module_with_segment_len(HARD_INPUT_LEN);
+    let too_long = module_with_segment_len(HARD_INPUT);
     assert!(matches!(parse_with(too_long.as_bytes(), budget), Err(e) if e.budget_kind().is_some()));
 }
 
@@ -159,58 +144,10 @@ fn a_zero_budget_rejects_through_every_entry_point() {
 /// The corpus gate exercises the same bound over every symbol.
 #[test]
 fn the_output_is_linear_in_the_input() {
-    let symbol = module_with_segment_len(MAX_INPUT_LEN - 4);
-    assert_eq!(symbol.len(), MAX_INPUT_LEN);
-    let rendered = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+    let symbol = module_with_segment_len(DEFAULT_INPUT - 4);
+    assert_eq!(symbol.len(), DEFAULT_INPUT);
+    let rendered = parse_bytes_with_budget(symbol.as_bytes(), Scheme::OCaml.default_budget())
         .expect("the default input cap parses")
         .to_string();
     assert!(rendered.len() < symbol.len());
-}
-
-#[test]
-fn the_default_budget_parses_the_corpus_like_parse() {
-    let mut compared = 0_usize;
-    let mut present = 0_usize;
-    for name in [
-        "fixture.tsv",
-        "fragments.tsv",
-        "link.tsv",
-        "runtime.tsv",
-        "stdlib.tsv",
-    ] {
-        let Ok(data) = std::fs::read_to_string(format!(
-            "{}/refs/ocaml/corpus/{name}",
-            env!("CARGO_MANIFEST_DIR")
-        )) else {
-            continue;
-        };
-        present += 1;
-        for line in data.lines() {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let symbol = line.split('\t').next().unwrap_or_default();
-            let expected = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET);
-            let explicit = parse_with(symbol.as_bytes(), Budget::new());
-            assert_eq!(
-                expected.is_ok(),
-                explicit.is_ok(),
-                "{name}: {symbol}: the default budget changes acceptance"
-            );
-            let (Ok(expected), Ok(explicit)) = (expected, explicit) else {
-                continue;
-            };
-            assert_eq!(
-                expected.to_string(),
-                explicit.to_string(),
-                "{name}: {symbol}"
-            );
-            compared += 1;
-        }
-    }
-    if present == 0 {
-        std::eprintln!("ocaml corpus not present (published crate); skipping");
-        return;
-    }
-    assert!(compared > 0, "the default budget compared no symbols");
 }

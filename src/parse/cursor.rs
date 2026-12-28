@@ -21,6 +21,11 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// Limits for a parser that counts its own depth and work.
+    pub(crate) fn input_only(input: usize) -> Self {
+        Self::saturating(input, usize::MAX, usize::MAX)
+    }
+
     /// Limits from resolved `usize` budgets, saturating each at its field.
     ///
     /// Backends clamp to hard ceilings that fit these fields, so saturation

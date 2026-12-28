@@ -802,32 +802,6 @@ impl Accessor {
     }
 }
 
-/// Default maximum nodes one parse may allocate.
-///
-/// A [`crate::Demangler`] budget may raise it up to the module's hard node
-/// ceiling.
-pub const MAX_NODES: usize = 0x8_0000;
-
-/// Default expansion visit allowance of the Swift parsers.
-///
-/// One shared node counts once per reference, so a small DAG can expand into
-/// many printed nodes. A [`crate::Budget`] may lower or raise this within
-/// `HARD_EXPANSION_VISITS`.
-pub const DEFAULT_EXPANSION_VISITS: usize = 1 << 17;
-
-/// Default rendered-byte estimate of the Swift parsers: 1 MiB.
-///
-/// The estimate is an upper bound on the bytes the printer writes for an
-/// accepted tree, not an exact size. A [`crate::Budget`] may lower or raise it
-/// within `HARD_EXPANSION_BYTES`.
-pub const DEFAULT_EXPANSION_BYTES: usize = 1 << 20;
-
-/// Hard expansion visit ceiling.
-pub const HARD_EXPANSION_VISITS: usize = 16_000_000;
-
-/// Hard rendered-byte estimate ceiling: 64 MiB.
-pub const HARD_EXPANSION_BYTES: usize = 64 * 1024 * 1024;
-
 /// Typed node payload for the kinds that carry more than text and children.
 ///
 /// One variant per payload family: `kind`, text and children live on [`NodeRef`].

@@ -6,16 +6,15 @@
 //! shared [`Cursor`], so the input, nesting and work budgets are metered in one
 //! place; the node budget stays here because the AST is built here. Back
 //! references re-scan an earlier part of the input, which the work budget
-//! bounds separately from the input length. The four limits are resolved from
-//! one [`crate::Budget`] before the parse starts, so they are runtime values
-//! clamped to this backend's hard ceilings.
+//! bounds separately from the input length.
 
 use super::Ast;
 use super::node::{
     Attribute, CharWidth, Convention, IntegerSuffix, Kind, Modifier, NodeData, ParameterKind,
-    ParameterPrefix, ParseLimits, Pool, Primitive, Storage, StringWidth, Tree, Variadic,
+    ParameterPrefix, Pool, Primitive, Storage, StringWidth, Tree, Variadic,
 };
 use crate::arena::{List, Loan, Mark, NodeId};
+use crate::budget::ParseLimits;
 use crate::parse::{Cursor, State};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
@@ -135,7 +134,7 @@ struct Parser<'a, 's> {
     /// Absolute index of the `_D` prefix; back references are relative to it.
     base: usize,
     nodes: usize,
-    /// The node allowance of this parse, already clamped to `HARD_NODES`.
+    /// The node allowance of this parse.
     max_nodes: usize,
     expanded_visits: usize,
     expanded_bytes: usize,

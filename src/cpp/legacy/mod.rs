@@ -141,25 +141,11 @@ use core::fmt::{self, Write};
 use super::graph::{ChildIds, Graph, List, Pool, Text};
 use super::node::{Kind, NodeRef};
 use super::print_buffer::PrintBuffer;
-use super::{
-    Ast, BudgetKind, Dialect, MIN_WORK, ParseError, ParseErrorKind, ParseLimits, WORK_PER_BYTE,
-    decode,
-};
+use super::{Ast, BudgetKind, Dialect, ParseError, ParseErrorKind, decode};
 use crate::arena::NodeId;
 use crate::budget::EffectiveBudget;
+use crate::budget::ParseLimits;
 use crate::parse::split_clone_suffix;
-
-/// Maximum nesting depth for recursive productions.
-///
-/// This is the compiled-in depth budget; a [`crate::Budget`] may lower it but
-/// not raise it, because the fixed print envelope bounds the nesting a
-/// retained tree may have.
-pub const MAX_DEPTH: u32 = 64;
-/// Maximum nodes one legacy parse may allocate.
-///
-/// This is the compiled-in node budget; a [`crate::Budget`] may lower or raise
-/// it up to the scheme's hard ceiling.
-pub const MAX_NODES: u32 = 1 << 12;
 
 /// The `CPLUS_MARKER` characters GNU v2 accepts inside special names.
 const MARKERS: [u8; 2] = *b"$.";
@@ -180,7 +166,7 @@ const CFRONT_TEMPLATE_MARKERS: [&str; 3] = ["__pt__", "__tm__", "__ps__"];
 /// This predicate is the test-facing form of the same bounded parse.
 #[cfg(test)]
 pub fn is_legacy_name_bytes(symbol: &[u8]) -> bool {
-    parse_if_legacy_with(symbol, super::DEFAULT_BUDGET, None).is_some()
+    parse_if_legacy_with(symbol, crate::Scheme::CppGnuV2.default_budget(), None).is_some()
 }
 
 /// Parse `symbol` as a complete legacy C++ name with one resolved budget.
@@ -276,9 +262,7 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 /// Parse a legacy C++ mangled name with one resolved budget, in memory from
 /// `pool` when there is one.
 ///
-/// [`parse_bytes`] wraps this with [`DEFAULT_BUDGET`]; a [`crate::Demangler`]
-/// passes the budget it resolved for the legacy scheme. Every dimension is
-/// clamped to the scheme's hard ceiling, and the four dialects share one
+/// The four dialects share one
 /// resolution because they share one default and one ceiling.
 ///
 /// The dialect is selected by full parse: GNU v2 first, then ARM, EDG and HP
@@ -291,8 +275,8 @@ pub fn parse_pooled<'a>(
     budget: EffectiveBudget,
     pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
-    let limits = ParseLimits::legacy(budget);
-    if symbol.len() > limits.input() {
+    let limits = ParseLimits::new(budget, crate::Scheme::CppGnuV2);
+    if symbol.len() > limits.input {
         return Err(ParseError::budget(BudgetKind::Input));
     }
     let (symbol, suffix) = split_clone_suffix(symbol);
@@ -341,8 +325,8 @@ struct Parser<'a> {
     dialect: Dialect,
     pos: usize,
     limits: ParseLimits,
-    depth: u32,
-    nodes: u32,
+    depth: usize,
+    nodes: usize,
     work: usize,
     work_limit: usize,
     /// The graph under construction. Its back-reference table holds the types
@@ -365,9 +349,9 @@ impl<'a> Parser<'a> {
         // raise the work allowance.
         let work_limit = bytes
             .len()
-            .saturating_mul(WORK_PER_BYTE)
-            .saturating_add(MIN_WORK)
-            .min(limits.work());
+            .saturating_mul(crate::budget::CPP_WORK_PER_BYTE)
+            .saturating_add(crate::budget::CPP_MIN_WORK)
+            .min(limits.work);
         Self {
             bytes,
             dialect,
@@ -453,7 +437,7 @@ impl<'a> Parser<'a> {
 
     fn enter(&mut self) -> Result<(), ParseError> {
         self.tick()?;
-        if self.depth >= self.limits.depth() {
+        if self.depth >= self.limits.depth {
             return Err(self.error(ParseErrorKind::Budget(BudgetKind::ParseDepth)));
         }
         self.depth += 1;
@@ -475,7 +459,7 @@ impl<'a> Parser<'a> {
             .nodes
             .checked_add(1)
             .ok_or_else(|| self.error(ParseErrorKind::Budget(BudgetKind::Nodes)))?;
-        if self.nodes > self.limits.nodes() {
+        if self.nodes > self.limits.nodes {
             return Err(self.error(ParseErrorKind::Budget(BudgetKind::Nodes)));
         }
         let end = self.pos;
@@ -1086,11 +1070,11 @@ impl<'a> Parser<'a> {
             return Err(self.error(ParseErrorKind::Budget(BudgetKind::ParseDepth)));
         }
         self.expanded_visits = self.expanded_visits.saturating_add(ast.expanded_visits());
-        if self.expanded_visits > self.limits.expansion_visits() {
+        if self.expanded_visits > self.limits.expansion_visits {
             return Err(self.error(ParseErrorKind::Budget(BudgetKind::ExpansionVisits)));
         }
         self.expanded_bytes = self.expanded_bytes.saturating_add(ast.expanded_bytes());
-        if self.expanded_bytes > self.limits.expansion_bytes() {
+        if self.expanded_bytes > self.limits.expansion_bytes {
             return Err(self.error(ParseErrorKind::Budget(BudgetKind::ExpansionBytes)));
         }
         Ok(())

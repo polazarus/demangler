@@ -9,9 +9,8 @@
 //! Text is interpreted only when it is printed (see [`super::text`]).
 
 use super::Ast;
-use super::node::{
-    Abi, ConstantClass, HARD_DEPTH, Kind, NodeData, ParseLimits, Stored, Tree, TypeKind,
-};
+use super::node::{Abi, ConstantClass, Kind, NodeData, Stored, Tree, TypeKind};
+use crate::budget::ParseLimits;
 use crate::parse::{Cursor, State, find, rfind};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
@@ -711,7 +710,7 @@ fn scan_balanced(
     cursor: &mut Cursor<'_, '_>,
 ) -> Result<usize, ParseError> {
     let depth_limit = usize::from(cursor.depth_limit());
-    let mut closers = [0_u8; HARD_DEPTH];
+    let mut closers = [0_u8; crate::budget::HARD_DEPTH];
     let mut depth = 0;
     let mut i = start;
     while i < bytes.len() {

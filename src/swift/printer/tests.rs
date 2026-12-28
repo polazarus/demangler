@@ -1,9 +1,10 @@
+use crate::budget::SWIFT_DEFAULT_NODES;
 use alloc::format;
 use alloc::string::String;
 
 use super::Printer;
 use crate::swift::graph::Context;
-use crate::swift::node::{Global, GlobalOperand, Kind, MAX_NODES};
+use crate::swift::node::{Global, GlobalOperand, Kind};
 
 /// Print `node` and return the printer counters.
 fn stats_for(out: &mut String, node: crate::swift::node::NodeRef<'_>) -> (usize, u16, usize) {
@@ -14,7 +15,7 @@ fn stats_for(out: &mut String, node: crate::swift::node::NodeRef<'_>) -> (usize,
 }
 
 fn render_global(code: Global) -> String {
-    let mut context = Context::new(b"", MAX_NODES, None);
+    let mut context = Context::new(b"", SWIFT_DEFAULT_NODES, None);
     let child = context.builder_text(Kind::Identifier, "Foo");
     let child = context.build(child);
     let mut global = context.builder_global(code, GlobalOperand::None);
@@ -102,7 +103,7 @@ fn global_symbol_families_render() {
 fn shared_graph_prints_completely() {
     // Nineteen doublings expand to 2^20 - 1 visits, far past the old visit
     // cap. The printer has no visit limit, so the whole graph prints.
-    let mut context = Context::new(b"", MAX_NODES, None);
+    let mut context = Context::new(b"", SWIFT_DEFAULT_NODES, None);
     let leaf = context.builder_text(Kind::Identifier, "a");
     let mut current = context.build(leaf);
     for _ in 0..19 {
@@ -132,7 +133,7 @@ impl core::fmt::Write for FailingSink {
 
 #[test]
 fn failing_sink_returns_error() {
-    let mut context = Context::new(b"", MAX_NODES, None);
+    let mut context = Context::new(b"", SWIFT_DEFAULT_NODES, None);
     let node = context.builder_text(Kind::Identifier, "main");
     let node = context.build(node);
 
@@ -145,7 +146,7 @@ fn long_text_prints_completely() {
     // One byte past the old output cap: the printer has no output limit, so
     // the text is written in full instead of being truncated or refused.
     let text = "a".repeat((1 << 20) + 1);
-    let mut context = Context::new(b"", MAX_NODES, None);
+    let mut context = Context::new(b"", SWIFT_DEFAULT_NODES, None);
     let node = context.builder_text(Kind::Identifier, &text);
     let node = context.build(node);
 
@@ -157,9 +158,11 @@ fn long_text_prints_completely() {
 }
 
 fn demangle(symbol: &str) -> String {
-    let ast =
-        crate::swift::parse_bytes_with_budget(symbol.as_bytes(), crate::swift::DEFAULT_BUDGET)
-            .expect("symbol demangles");
+    let ast = crate::swift::parse_bytes_with_budget(
+        symbol.as_bytes(),
+        crate::Scheme::SwiftStable.default_budget(),
+    )
+    .expect("symbol demangles");
     format!("{ast}")
 }
 
@@ -196,9 +199,12 @@ fn global_variable_once_names_its_variables() {
     );
     // The grammar lists at least one variable.
     assert_eq!(
-        crate::swift::parse_bytes_with_budget(b"$s4mainWZ", crate::swift::DEFAULT_BUDGET)
-            .unwrap_err()
-            .kind(),
+        crate::swift::parse_bytes_with_budget(
+            b"$s4mainWZ",
+            crate::Scheme::SwiftStable.default_budget()
+        )
+        .unwrap_err()
+        .kind(),
         crate::ParseErrorKind::Invalid
     );
 }

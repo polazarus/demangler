@@ -6,88 +6,9 @@
 //! source-level syntax.
 //!
 //! The list of parts is proportional to the input: each suffix consumes input, so
-//! the input budget (`MAX_INPUT_LEN` by default) bounds it.
+//! the input budget bounds it.
 
-use crate::budget::{EffectiveBudget, clamp};
 use crate::flat::{Long, flat_nodes};
-use crate::parse::Limits;
-
-/// Maximum accepted input length.
-///
-/// Go symbol names embed type strings, so they are longer than C or Rust
-/// names, but real ones stay far below this cap. Bounding the input bounds
-/// every parser allocation and the printed output, which is at most four times
-/// the input (a byte that is not valid UTF-8 prints as `\xNN`).
-///
-/// This is the default a [`crate::Budget`] starts from; a [`crate::Demangler`]
-/// may raise it up to `HARD_INPUT_LEN`.
-pub const MAX_INPUT_LEN: usize = 64 * 1024;
-
-/// Maximum nesting depth of `()`, `[]` and `{}` inside a receiver or generic
-/// argument list.
-///
-/// This is the default a [`crate::Budget`] starts from; a [`crate::Demangler`]
-/// may raise it up to `HARD_DEPTH`.
-pub const MAX_DEPTH: usize = 32;
-
-/// Maximum number of parser work units (bytes scanned).
-///
-/// A well-formed name costs a small constant number of scans per byte; the
-/// budget rejects inputs that force repeated rescans. This is the default a
-/// [`crate::Budget`] starts from; a [`crate::Demangler`] may raise it up to
-/// `HARD_WORK`.
-pub const MAX_WORK: usize = 8 * MAX_INPUT_LEN;
-
-/// Hard input ceiling.
-///
-/// The parser only borrows the input, but the printed text grows with it (a
-/// byte that is not valid UTF-8 prints as `\xNN`), so a raise stays bounded
-/// whatever the caller asks for.
-pub const HARD_INPUT_LEN: usize = 16 * 1024 * 1024;
-
-/// Hard depth ceiling.
-///
-/// A balanced group is scanned iteratively, so the ceiling bounds the closer
-/// stack rather than the machine stack.
-pub const HARD_DEPTH: usize = 1024;
-
-/// Hard work ceiling.
-pub const HARD_WORK: usize = 64 * 1024 * 1024;
-
-/// The input, depth and work limits one parse enforces.
-///
-/// Resolved from a [`crate::Budget`]: an absent dimension keeps its compiled-in
-/// default and every value is clamped to this module's hard ceiling. A Go name
-/// is one classified symbol with a bounded suffix list, so there is no node
-/// dimension to resolve.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ParseLimits {
-    /// Maximum accepted input length in bytes.
-    pub(crate) input: usize,
-    /// Maximum nesting depth of a balanced group.
-    pub(crate) depth: usize,
-    /// Maximum parser work units.
-    pub(crate) work: usize,
-}
-
-impl ParseLimits {
-    /// Resolve one scheme's budget for a parse of a Go symbol name.
-    pub(crate) fn from_effective(budget: EffectiveBudget) -> Self {
-        Self {
-            input: clamp(budget.input_bytes, MAX_INPUT_LEN, HARD_INPUT_LEN),
-            depth: clamp(budget.parse_depth, MAX_DEPTH, HARD_DEPTH),
-            work: clamp(budget.work, MAX_WORK, HARD_WORK),
-        }
-    }
-
-    /// Limits handed to the shared byte cursor.
-    ///
-    /// The input and work values are clamped to the hard ceilings, so both fit
-    /// the cursor's `u32` fields, and the depth fits its `u16` field.
-    pub(crate) fn cursor(&self) -> Limits {
-        Limits::saturating(self.input, self.depth, self.work)
-    }
-}
 
 flat_nodes!();
 

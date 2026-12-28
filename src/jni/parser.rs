@@ -22,9 +22,8 @@
 //! escape is checked while parsing, so printing decodes all of them.
 
 use super::Ast;
-use super::node::{
-    HARD_DEPTH, Kind, NodeData, ParseLimits, Primitive, Stored, Token, Tree, decoded, token,
-};
+use super::node::{Kind, NodeData, Primitive, Stored, Token, Tree, decoded, token};
+use crate::budget::ParseLimits;
 use crate::parse::{Cursor, State, split_clone_suffix};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
@@ -136,7 +135,7 @@ fn parse_descriptor<'a>(
         bytes: signature,
         base,
         position: 0,
-        depth_limit: depth_limit.min(HARD_DEPTH),
+        depth_limit,
     };
     while cursor.position < signature.len() {
         tree.push(cursor.field_type()?);

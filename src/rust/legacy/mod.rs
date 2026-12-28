@@ -15,10 +15,11 @@
 use alloc::vec::Vec;
 
 use crate::arena::{NodeId, Range};
-use crate::parse::{Cursor, FailMode, PResult, State};
+use crate::budget::ParseLimits;
+use crate::parse::{Cursor, FailMode, Limits, PResult, State};
 
 use super::arena::{Arena, Scratch, Text};
-use super::node::{Builder, Kind, NodeData, ParserLimits, Span};
+use super::node::{Builder, Kind, NodeData, Span};
 use crate::ParseError;
 
 /// The legacy mangling prefixes, longest first, with their text spelling.
@@ -36,11 +37,11 @@ pub(super) fn prefix(symbol: &[u8]) -> Option<(usize, &'static str)> {
 pub(super) fn parse(
     symbol: &[u8],
     prefix_len: usize,
-    limits: ParserLimits,
+    limits: ParseLimits,
     arena: &mut Arena,
     scratch: &mut Scratch,
 ) -> Result<(NodeId, usize), ParseError> {
-    let mut state = State::new(limits.cursor());
+    let mut state = State::new(Limits::input_only(limits.input));
     let mut input = Cursor::new(symbol, 0, &mut state)?;
     let _ = input.advance(prefix_len)?;
 

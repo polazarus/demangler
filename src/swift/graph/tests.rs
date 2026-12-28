@@ -1,9 +1,9 @@
+use crate::budget::SWIFT_DEFAULT_NODES;
 use alloc::string::ToString;
 
 use super::*;
 use crate::arena::MAX_KEPT;
-use crate::swift::node::MAX_NODES;
-use crate::swift::{Ast, DEFAULT_BUDGET, parse_bytes_with_budget, parse_pooled};
+use crate::swift::{Ast, parse_bytes_with_budget, parse_pooled};
 use crate::{Budget, Scheme};
 
 /// Symbols of both grammars, small and large in turn, so that reused memory
@@ -19,17 +19,22 @@ const SYMBOLS: &[&str] = &[
 ];
 
 fn parse<'a>(symbol: &'a str, pool: &Pool) -> Ast<'a> {
-    parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, Some(pool)).unwrap()
+    parse_pooled(
+        symbol.as_bytes(),
+        Scheme::SwiftStable.default_budget(),
+        Some(pool),
+    )
+    .unwrap()
 }
 
 fn expected(symbol: &str) -> String {
-    parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+    parse_bytes_with_budget(symbol.as_bytes(), Scheme::SwiftStable.default_budget())
         .unwrap()
         .to_string()
 }
 
 fn context() -> Context<'static> {
-    Context::new(b"", MAX_NODES, None)
+    Context::new(b"", SWIFT_DEFAULT_NODES, None)
 }
 
 fn leaf(context: &mut Context<'_>, text: &str) -> NodeId {
@@ -75,12 +80,20 @@ fn a_failed_parse_returns_its_memory_clean() {
         "_TtGSaSi",
         "_TTSf4cpfr3foo_",
     ] {
-        let failed = parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, Some(&pool));
+        let failed = parse_pooled(
+            symbol.as_bytes(),
+            Scheme::SwiftStable.default_budget(),
+            Some(&pool),
+        );
         assert!(failed.is_err(), "{symbol}");
         assert!(pool.pooled() <= 1);
         // These name a word and a substitution the symbol does not have.
         for dangling in ["$s0A3FooyyF", "$sABD", "$s_D", "_TtS_"] {
-            let failed = parse_pooled(dangling.as_bytes(), DEFAULT_BUDGET, Some(&pool));
+            let failed = parse_pooled(
+                dangling.as_bytes(),
+                Scheme::SwiftStable.default_budget(),
+                Some(&pool),
+            );
             assert!(failed.is_err(), "{dangling} after {symbol}");
         }
         for symbol in SYMBOLS {
@@ -166,7 +179,7 @@ fn text_is_borrowed_or_copied() {
         // A symbol that is not UTF-8 has no `str` to borrow from.
         (b"4main\xff", Source::Generated),
     ] {
-        let mut context = Context::new(input, MAX_NODES, None);
+        let mut context = Context::new(input, SWIFT_DEFAULT_NODES, None);
         let text = core::str::from_utf8(&input[1..5]).unwrap();
         for (text, source) in [(text, source), ("Swift", Source::Generated)] {
             let id = leaf(&mut context, text);
@@ -268,7 +281,7 @@ fn payload_accessors_read_the_data() {
 #[test]
 fn budget_is_enforced() {
     let mut context = context();
-    for _ in 0..MAX_NODES {
+    for _ in 0..SWIFT_DEFAULT_NODES {
         let _ = context.builder(Kind::Identifier);
     }
     assert!(!context.failed());

@@ -1,14 +1,21 @@
+use crate::budget::{
+    HARD_DEPTH_RUST, HARD_EXPANSION_BYTES, HARD_EXPANSION_VISITS, HARD_INPUT_RUST_V0, HARD_NODES,
+    HARD_WORK, ParseLimits, RUST_DEFAULT_NODES,
+};
 use alloc::vec;
 use alloc::vec::Vec;
 
 use super::*;
-use crate::rust::DEFAULT_BUDGET;
 use crate::rust::parse_bytes_with_budget;
+
+/// The default nesting depth.
+const MAX_DEPTH: usize = 500;
 
 #[test]
 fn print_envelope_counts_shared_references() {
     // The two elements of the tuple are one node.
-    let ast = parse_bytes_with_budget(b"_RMC0TTmmEB3_E", DEFAULT_BUDGET).unwrap();
+    let ast =
+        parse_bytes_with_budget(b"_RMC0TTmmEB3_E", crate::Scheme::RustV0.default_budget()).unwrap();
     let tuple = ast.root().children().get(1).unwrap();
     let elements = tuple.children();
     assert_eq!(elements.first(), elements.last());
@@ -41,9 +48,10 @@ fn print_bytes_cover_rendered_bytes() {
         "_RNvNtCs1234_4test3foo3bar",
     ] {
         let ast =
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_or_else(|error| {
-                panic!("{symbol}: must parse at the default budget: {error:?}")
-            });
+            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget())
+                .unwrap_or_else(|error| {
+                    panic!("{symbol}: must parse at the default budget: {error:?}")
+                });
         let mut out = alloc::string::String::new();
         core::fmt::Write::write_fmt(&mut out, format_args!("{ast}")).unwrap();
         assert!(
@@ -57,7 +65,8 @@ fn print_bytes_cover_rendered_bytes() {
 
 #[test]
 fn accessors_read_the_payload() {
-    let ast = parse_bytes_with_budget(b"_RNvC3foo3bar", DEFAULT_BUDGET).unwrap();
+    let ast =
+        parse_bytes_with_budget(b"_RNvC3foo3bar", crate::Scheme::RustV0.default_budget()).unwrap();
     let root = ast.root();
     assert_eq!(root.kind(), Kind::Nested);
     assert_eq!(root.namespace(), Some(Namespace::Internal));
@@ -89,7 +98,7 @@ fn namespace_tags_round_trip() {
 
 #[test]
 fn lifetime_index_is_exposed() {
-    let ast = parse_bytes_with_budget(b"_RIC0L_E", DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget(b"_RIC0L_E", crate::Scheme::RustV0.default_budget()).unwrap();
     let lifetime = ast.root().children().get(1).unwrap();
     assert_eq!(lifetime.kind(), Kind::Lifetime);
     assert_eq!(lifetime.lifetime_index(), Some(0));
@@ -106,7 +115,9 @@ fn graph_invariants() {
         "_RNCNCNgCs6DXkGYLi8lr_2cc5spawn00B5_",
         "_RIC0hKj4_E",
     ] {
-        let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+        let ast =
+            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget())
+                .unwrap();
         let mut on_path: Vec<NodeRef<'_>> = Vec::new();
         let mut stack = vec![(ast.root(), 0_usize)];
         let mut entered = 0_usize;
@@ -144,18 +155,18 @@ fn graph_invariants() {
 // At the defaults the node budget fires before the work budget for
 // node-only growth, and the fixed printability limit sits above the v0
 // parse depth so the parser depth caps first.
-const _: () = assert!(MAX_NODES < MAX_WORK);
+const _: () = assert!(RUST_DEFAULT_NODES < 200_000);
 const _: () = assert!(MAX_DEPTH <= MAX_PRINT_DEPTH);
 
 #[test]
 fn builder_charges_the_resolved_limits() {
-    let limits = ParserLimits {
-        input: MAX_INPUT_LEN,
-        depth: MAX_DEPTH,
+    let limits = ParseLimits {
         work: 2,
         nodes: 1,
-        expansion_visits: DEFAULT_EXPANSION_VISITS,
-        expansion_bytes: DEFAULT_EXPANSION_BYTES,
+        ..ParseLimits::new(
+            crate::Scheme::RustV0.default_budget(),
+            crate::Scheme::RustV0,
+        )
     };
     let (mut arena, mut stack) = (Arena::default(), Vec::new());
     let mut builder = Builder::new(limits, &mut arena, &mut stack);
@@ -168,51 +179,6 @@ fn builder_charges_the_resolved_limits() {
 }
 
 #[test]
-fn hard_ceilings_mirror_the_budget_table() {
-    use crate::budget::Limit;
-    use crate::scheme::Scheme;
-
-    let legacy = Scheme::RustLegacy.hard_budget();
-    assert_eq!(legacy.input_bytes, Some(Limit::Bounded(HARD_INPUT_LEN)));
-    assert_eq!(legacy.parse_depth, None);
-    assert_eq!(legacy.work, Some(Limit::Bounded(HARD_WORK)));
-    assert_eq!(legacy.nodes, Some(Limit::Bounded(HARD_NODES)));
-    assert_eq!(
-        legacy.expansion_visits,
-        Some(Limit::Bounded(HARD_EXPANSION_VISITS))
-    );
-    assert_eq!(
-        legacy.expansion_bytes,
-        Some(Limit::Bounded(HARD_EXPANSION_BYTES))
-    );
-
-    let v0 = Scheme::RustV0.hard_budget();
-    assert_eq!(v0.input_bytes, Some(Limit::Bounded(HARD_INPUT_LEN_V0)));
-    assert_eq!(v0.parse_depth, Some(Limit::Bounded(HARD_DEPTH as usize)));
-    assert_eq!(v0.work, Some(Limit::Bounded(HARD_WORK)));
-    assert_eq!(v0.nodes, Some(Limit::Bounded(HARD_NODES)));
-    assert_eq!(
-        v0.expansion_visits,
-        Some(Limit::Bounded(HARD_EXPANSION_VISITS))
-    );
-    assert_eq!(
-        v0.expansion_bytes,
-        Some(Limit::Bounded(HARD_EXPANSION_BYTES))
-    );
-}
-
-/// The default expansion gates are the ones the policy table reports, so
-/// the two tables cannot drift apart.
-#[test]
-fn default_expansion_gates_mirror_the_budget_table() {
-    for scheme in [crate::Scheme::RustLegacy, crate::Scheme::RustV0] {
-        let budget = scheme.default_overrides();
-        assert_eq!(budget.expansion_visits, Some(DEFAULT_EXPANSION_VISITS));
-        assert_eq!(budget.expansion_bytes, Some(DEFAULT_EXPANSION_BYTES));
-    }
-}
-
-#[test]
 fn over_hard_values_are_clamped_to_the_ceilings() {
     let budget = crate::Budget::new()
         .with_input_bytes(usize::MAX)
@@ -221,33 +187,14 @@ fn over_hard_values_are_clamped_to_the_ceilings() {
         .with_nodes(usize::MAX)
         .with_expansion_visits(usize::MAX)
         .with_expansion_bytes(usize::MAX);
-    let limits = ParserLimits::from_effective(budget.effective(crate::Scheme::RustV0), true);
-    assert_eq!(limits.input, HARD_INPUT_LEN_V0);
-    assert_eq!(limits.depth, HARD_DEPTH);
+    let limits = ParseLimits::new(
+        budget.effective(crate::Scheme::RustV0),
+        crate::Scheme::RustV0,
+    );
+    assert_eq!(limits.input, HARD_INPUT_RUST_V0);
+    assert_eq!(limits.depth, HARD_DEPTH_RUST);
     assert_eq!(limits.work, HARD_WORK);
     assert_eq!(limits.nodes, HARD_NODES);
     assert_eq!(limits.expansion_visits, HARD_EXPANSION_VISITS);
     assert_eq!(limits.expansion_bytes, HARD_EXPANSION_BYTES);
-}
-
-#[test]
-fn absent_dimensions_keep_the_compiled_in_defaults() {
-    for (scheme, v0) in [
-        (crate::Scheme::RustLegacy, false),
-        (crate::Scheme::RustV0, true),
-    ] {
-        let limits = ParserLimits::from_effective(crate::Budget::new().effective(scheme), v0);
-        assert_eq!(
-            limits,
-            ParserLimits {
-                input: MAX_INPUT_LEN,
-                depth: MAX_DEPTH,
-                work: MAX_WORK,
-                nodes: MAX_NODES,
-                expansion_visits: DEFAULT_EXPANSION_VISITS,
-                expansion_bytes: DEFAULT_EXPANSION_BYTES,
-            },
-            "{scheme}"
-        );
-    }
 }

@@ -1,8 +1,9 @@
 use super::*;
+use crate::budget::DEFAULT_INPUT;
 
 /// Render a raw byte symbol through the byte entry point.
 fn render_bytes(symbol: &[u8]) -> Option<alloc::string::String> {
-    let ast = parse_bytes_with_budget(symbol, DEFAULT_BUDGET).ok()?;
+    let ast = parse_bytes_with_budget(symbol, crate::Scheme::SwiftStable.default_budget()).ok()?;
     Some(alloc::format!("{ast}"))
 }
 
@@ -44,7 +45,11 @@ fn valid_utf8_identifiers_are_borrowed() {
     // Valid UTF-8 without identifier-special bytes borrows from the input.
     assert_eq!(render_bytes(b"$s4main3abc").as_deref(), Some("mainabc"));
     let symbol = "$s4main5f\u{f6}\u{f6}";
-    let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).expect("demangles");
+    let ast = parse_bytes_with_budget(
+        symbol.as_bytes(),
+        crate::Scheme::SwiftStable.default_budget(),
+    )
+    .expect("demangles");
     let mut stack = std::vec![ast.root()];
     let mut borrowed = 0_usize;
     while let Some(node) = stack.pop() {
@@ -65,8 +70,11 @@ fn lists_have_no_length_cap_of_their_own() {
     // C fixed-size arrays import as wide tuples; the node and input
     // budgets bound them, not a fixed element count.
     let tuple = format!("$sSi_{}tD", "Si".repeat(255));
-    let ast = parse_bytes_with_budget(tuple.as_bytes(), DEFAULT_BUDGET)
-        .expect("a 256-element tuple parses");
+    let ast = parse_bytes_with_budget(
+        tuple.as_bytes(),
+        crate::Scheme::SwiftStable.default_budget(),
+    )
+    .expect("a 256-element tuple parses");
     let mut out = String::new();
     ast.print(&mut out).unwrap();
     assert_eq!(out.matches("Swift.Int").count(), 256);
@@ -78,13 +86,20 @@ fn generic_parameter_names_are_charged_not_elided() {
     // budget, not a printer cutoff, bounds a huge count.
     let out = alloc::format!(
         "{}",
-        parse_bytes_with_budget(b"_Ttu0_198_rW_2T_2TJ_", DEFAULT_BUDGET).expect("parses")
+        parse_bytes_with_budget(
+            b"_Ttu0_198_rW_2T_2TJ_",
+            crate::Scheme::SwiftStable.default_budget()
+        )
+        .expect("parses")
     );
     assert!(!out.contains("..."), "{out}");
     assert!(out.contains(", RH1>"), "{out}");
     assert!(
-        parse_bytes_with_budget(b"_Ttu4222222222222222222222222_rW_2T_2TJ_", DEFAULT_BUDGET)
-            .is_err()
+        parse_bytes_with_budget(
+            b"_Ttu4222222222222222222222222_rW_2T_2TJ_",
+            crate::Scheme::SwiftStable.default_budget()
+        )
+        .is_err()
     );
 }
 
@@ -140,7 +155,10 @@ fn byte_truncations_never_panic() {
         b"_TtSi\xff",
     ] {
         for end in 0..=symbol.len() {
-            let _ = parse_bytes_with_budget(&symbol[..end], DEFAULT_BUDGET);
+            let _ = parse_bytes_with_budget(
+                &symbol[..end],
+                crate::Scheme::SwiftStable.default_budget(),
+            );
             let _ = render_bytes(&symbol[..end]);
         }
     }
@@ -173,10 +191,19 @@ fn input_budget_is_enforced() {
     // the budget parses; one byte more is rejected.
     let base = "$s4main3fooyySiF.";
     let rest = base.len() - 2;
-    let under = alloc::format!("{base}{}", "x".repeat(MAX_INPUT_LEN - rest));
-    assert!(parse_bytes_with_budget(under.as_bytes(), DEFAULT_BUDGET).is_ok());
-    let over = alloc::format!("{base}{}", "x".repeat(MAX_INPUT_LEN - rest + 1));
-    assert!(parse_bytes_with_budget(over.as_bytes(), DEFAULT_BUDGET).is_err());
+    let under = alloc::format!("{base}{}", "x".repeat(DEFAULT_INPUT - rest));
+    assert!(
+        parse_bytes_with_budget(
+            under.as_bytes(),
+            crate::Scheme::SwiftStable.default_budget()
+        )
+        .is_ok()
+    );
+    let over = alloc::format!("{base}{}", "x".repeat(DEFAULT_INPUT - rest + 1));
+    assert!(
+        parse_bytes_with_budget(over.as_bytes(), crate::Scheme::SwiftStable.default_budget())
+            .is_err()
+    );
 }
 
 #[test]
@@ -184,5 +211,11 @@ fn nested_type_budget_is_preserved() {
     // The parser-side printability ceiling keeps rejecting trees the
     // recursive printer cannot safely descend into.
     let symbol = alloc::format!("$s{}Si", "Sg".repeat(1_000));
-    assert!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_err());
+    assert!(
+        parse_bytes_with_budget(
+            symbol.as_bytes(),
+            crate::Scheme::SwiftStable.default_budget()
+        )
+        .is_err()
+    );
 }

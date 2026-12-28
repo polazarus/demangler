@@ -39,12 +39,9 @@
 //!
 //! Untrusted input stays bounded by four parser dimensions — input bytes,
 //! nesting depth, work units and allocated nodes — that a [`crate::Budget`]
-//! may lower or raise within the scheme's hard ceiling. The public
-//! [`crate::swift::parse`] keeps the compiled-in defaults
-//! (`MAX_INPUT_LEN`, `MAX_DEPTH`, `WORK_BUDGET` and `MAX_NODES`); a
-//! [`crate::Demangler`] resolves its configured budget for
-//! [`crate::Scheme::SwiftStable`] or [`crate::Scheme::SwiftLegacy`] and passes
-//! the clamped values to both grammars. Exceeding a parse budget is an error,
+//! may lower or raise within the scheme's hard ceiling. It is
+//! resolved for [`crate::Scheme::SwiftStable`] or [`crate::Scheme::SwiftLegacy`], by the
+//! prefix. Exceeding a parse budget is an error,
 //! never a partial tree.
 //!
 //! Two further dimensions are parse-time expansion gates. A shared node is
@@ -88,39 +85,18 @@ use core::fmt;
 
 pub use graph::{ChildIter, Children};
 pub(crate) use graph::{Pool, Swift as Storage};
-pub(crate) use node::MAX_NODES;
 pub use node::{
     Accessor, AttributeKind, AutoDiffCode, DeinitializerKind, GenericSpecializationKind, Global,
     GlobalOperand, KeyPathKind, Kind, LayoutCode, MacroRole, NodeData, NodeRef, ResumeStyle,
 };
 
 use crate::arena::NodeId;
-use crate::budget::{EffectiveBudget, Limit, clamp};
-use crate::parse::{Cursor, Limits, State};
+use crate::budget::{EffectiveBudget, ParseLimits};
+use crate::parse::{Cursor, State};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 use graph::{Envelope, Tree};
 use parser::Parser;
 use printer::Printer;
-
-/// Default maximum symbol bytes one parse may read.
-///
-/// The cursor bounds the bytes after the mangling prefix. Swift was the only
-/// backend without an input cap; the largest corpus symbol is a few hundred
-/// bytes. A [`crate::Demangler`] budget may raise it up to `HARD_INPUT_LEN`.
-pub(crate) const MAX_INPUT_LEN: usize = 64 * 1024;
-
-/// Default maximum operator recursion depth.
-///
-/// A [`crate::Demangler`] budget may raise it up to `HARD_DEPTH`.
-pub(crate) const MAX_DEPTH: u16 = 96;
-
-/// Default maximum input-work units one parse may consume.
-///
-/// A [`crate::Demangler`] budget may raise it up to `HARD_WORK`.
-pub(crate) const WORK_BUDGET: u32 = 200_000;
-
-/// Hard input ceiling: bounds the text and node vectors one parse allocates.
-const HARD_INPUT_LEN: usize = 16 * 1024 * 1024;
 
 /// Fixed AST printability limit: the deepest tree the recursive printer may
 /// descend into.
@@ -131,19 +107,7 @@ const HARD_INPUT_LEN: usize = 16 * 1024 * 1024;
 /// overflowing the stack. The printer itself has no depth, visit or output
 /// limit; it descends one frame per level, so the ceiling stays below the parse
 /// depth envelope's 1024.
-pub(crate) const MAX_PRINT_DEPTH: u16 = 128;
-
-/// Hard depth ceiling.
-///
-/// It equals `MAX_PRINT_DEPTH`, so accepting more parser depth would only
-/// build a tree the printer could not safely render.
-const HARD_DEPTH: u16 = MAX_PRINT_DEPTH;
-
-/// Hard work ceiling.
-const HARD_WORK: u32 = 64 * 1024 * 1024;
-
-/// Hard node ceiling: bounds the nodes one parse may allocate.
-const HARD_NODES: usize = 1024 * 1024;
+pub(crate) const MAX_PRINT_DEPTH: usize = crate::budget::HARD_DEPTH_SWIFT;
 
 /// Recognise a supported Swift mangling prefix in a byte string.
 pub(crate) fn prefix_len_bytes(symbol: &[u8]) -> Option<usize> {
@@ -180,7 +144,8 @@ pub fn is_swift(symbol: &[u8]) -> bool {
         return false;
     }
     if symbol.starts_with(b"_T") && !symbol.starts_with(b"_T0") {
-        parse_bytes_with_budget(symbol, DEFAULT_BUDGET).is_ok() || legacy_claimed_bytes(symbol)
+        parse_bytes_with_budget(symbol, crate::Scheme::SwiftLegacy.default_budget()).is_ok()
+            || legacy_claimed_bytes(symbol)
     } else {
         true
     }
@@ -216,120 +181,16 @@ pub(crate) fn parse_legacy_if_with<'a>(
     }
 }
 
-/// The budget both Swift schemes start from.
-///
-/// The public [`parse`] entry point uses it, so it keeps exactly the
-/// compiled-in limits; a [`crate::Demangler`] resolves its configured
-/// [`crate::Budget`] per scheme instead.
-pub(crate) const DEFAULT_BUDGET: EffectiveBudget = EffectiveBudget {
-    input_bytes: Some(Limit::Bounded(MAX_INPUT_LEN)),
-    parse_depth: Some(Limit::Bounded(MAX_DEPTH as usize)),
-    work: Some(Limit::Bounded(WORK_BUDGET as usize)),
-    nodes: Some(Limit::Bounded(MAX_NODES)),
-    expansion_visits: Some(Limit::Bounded(node::DEFAULT_EXPANSION_VISITS)),
-    expansion_bytes: Some(Limit::Bounded(node::DEFAULT_EXPANSION_BYTES)),
-};
-
-/// The parser limits one parse enforces, resolved from a [`crate::Budget`].
-///
-/// Every value is already clamped to the hard ceiling of its dimension, so an
-/// allocation or a recursive descent stays bounded whatever the caller asks
-/// for.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ParseLimits {
-    /// Maximum accepted input length in bytes.
-    input: usize,
-    /// Maximum parser nesting depth.
-    depth: u16,
-    /// Maximum parser work units.
-    work: u32,
-    /// Maximum nodes one parse may allocate.
-    nodes: usize,
-    /// Maximum expansion visits one accepted tree may reach.
-    expansion_visits: usize,
-    /// Maximum rendered-byte estimate one accepted tree may reach.
-    expansion_bytes: usize,
-}
-
-impl ParseLimits {
-    /// Resolve one scheme's budget for a parse of either grammar.
-    ///
-    /// An absent dimension keeps its compiled-in default, and every dimension
-    /// is clamped to this module's hard ceiling.
-    fn from_effective(budget: EffectiveBudget) -> Self {
-        Self {
-            input: clamp(budget.input_bytes, MAX_INPUT_LEN, HARD_INPUT_LEN),
-            depth: u16::try_from(clamp(
-                budget.parse_depth,
-                usize::from(MAX_DEPTH),
-                usize::from(HARD_DEPTH),
-            ))
-            .unwrap_or(HARD_DEPTH),
-            work: u32::try_from(clamp(budget.work, WORK_BUDGET as usize, HARD_WORK as usize))
-                .unwrap_or(HARD_WORK),
-            nodes: clamp(budget.nodes, MAX_NODES, HARD_NODES),
-            expansion_visits: clamp(
-                budget.expansion_visits,
-                node::DEFAULT_EXPANSION_VISITS,
-                node::HARD_EXPANSION_VISITS,
-            ),
-            expansion_bytes: clamp(
-                budget.expansion_bytes,
-                node::DEFAULT_EXPANSION_BYTES,
-                node::HARD_EXPANSION_BYTES,
-            ),
-        }
-    }
-
-    /// Limits handed to the shared byte cursor.
-    ///
-    /// The cursor enforces the input length, the recursion depth of the
-    /// operator machine and the work units; the node budget stays with
-    /// [`node::Context`](node) and the iterative wrapper counters.
-    fn cursor(&self) -> Limits {
-        Limits {
-            input: u32::try_from(self.input).unwrap_or(u32::MAX),
-            depth: self.depth,
-            work: self.work,
-        }
-    }
-
-    /// The gate a tree with this `envelope` does not pass, if any.
-    const fn excess(&self, envelope: Envelope) -> Option<BudgetKind> {
-        if envelope.visits > self.expansion_visits {
-            Some(BudgetKind::ExpansionVisits)
-        } else if envelope.bytes > self.expansion_bytes {
-            Some(BudgetKind::ExpansionBytes)
-        } else if envelope.depth > MAX_PRINT_DEPTH {
-            Some(BudgetKind::ParseDepth)
-        } else {
-            None
-        }
-    }
-
-    /// Maximum operator recursion depth.
-    const fn depth(&self) -> u16 {
-        self.depth
-    }
-
-    /// Maximum parser work units.
-    const fn work(&self) -> u32 {
-        self.work
-    }
-
-    /// Maximum nodes one parse may allocate.
-    const fn nodes(&self) -> usize {
-        self.nodes
-    }
-
-    /// Maximum expansion visits one accepted tree may reach.
-    const fn expansion_visits(&self) -> usize {
-        self.expansion_visits
-    }
-
-    /// Maximum rendered-byte estimate one accepted tree may reach.
-    const fn expansion_bytes(&self) -> usize {
-        self.expansion_bytes
+/// The gate a tree with this `envelope` does not pass, if any.
+const fn excess(limits: &ParseLimits, envelope: Envelope) -> Option<BudgetKind> {
+    if envelope.visits > limits.expansion_visits {
+        Some(BudgetKind::ExpansionVisits)
+    } else if envelope.bytes > limits.expansion_bytes {
+        Some(BudgetKind::ExpansionBytes)
+    } else if envelope.depth as usize > MAX_PRINT_DEPTH {
+        Some(BudgetKind::ParseDepth)
+    } else {
+        None
     }
 }
 
@@ -521,13 +382,6 @@ pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, ParseError
 
 /// Parse a raw symbol byte string with one scheme's resolved budget.
 ///
-/// [`parse`] wraps this with [`DEFAULT_BUDGET`]; a [`crate::Demangler`]
-/// passes [`crate::Demangler::effective_budget`] for the scheme it dispatches,
-/// so a caller's overrides reach both grammars. The four parser dimensions —
-/// input bytes, nesting depth, work units and allocated nodes — are clamped to
-/// this module's hard ceilings, so raising them never unbound an allocation or
-/// a recursive descent.
-///
 /// The two expansion gates are checked here, after the tree is built: an
 /// expanded visit or rendered-byte estimate outside the resolved
 /// `expansion_visits`/`expansion_bytes` rejects the symbol, and so does a tree
@@ -552,23 +406,21 @@ pub(crate) fn parse_pooled<'a>(
     budget: EffectiveBudget,
     pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
-    let limits = ParseLimits::from_effective(budget);
+    let limits = ParseLimits::new(budget, crate::Scheme::SwiftStable);
     let parsed = parse_inner(symbol, limits, pool)?;
     // The printer has no caps, so the parser is the only place that can reject
     // a tree it could not render: the two expansion gates bound a DAG's
     // expanded output and the fixed ceiling bounds the printer's recursion.
-    limits
-        .excess(parsed.envelope)
-        .map_or(Ok(parsed), |kind| Err(ParseError::budget(kind)))
+    excess(&limits, parsed.envelope).map_or(Ok(parsed), |kind| Err(ParseError::budget(kind)))
 }
 
 /// What remains of the containing parse's budget for one payload symbol.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PayloadAllowance {
     /// Nesting levels left below the payload.
-    pub(crate) depth: u16,
+    pub(crate) depth: usize,
     /// Work units left.
-    pub(crate) work: u32,
+    pub(crate) work: usize,
     /// Nodes left.
     pub(crate) nodes: usize,
     /// Expansion visits not yet spent on earlier payloads.
@@ -644,7 +496,7 @@ pub(crate) fn demangle_payload(
     };
     outcome.expansion_visits = ast.envelope.visits;
     outcome.expansion_bytes = ast.envelope.bytes;
-    if let Some(kind) = nested.excess(ast.envelope) {
+    if let Some(kind) = excess(&nested, ast.envelope) {
         outcome.text = PayloadText::Exhausted(kind);
         return outcome;
     }

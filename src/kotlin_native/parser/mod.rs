@@ -11,8 +11,9 @@
 //! Text is interpreted only when it is printed.
 
 use super::Ast;
-use super::node::{Kind, Modifiers, NodeData, ParseLimits, Pool, Storage, Tree, Variance};
+use super::node::{Kind, Modifiers, NodeData, Pool, Storage, Tree, Variance};
 use crate::arena::{List, Loan, Mark, NodeId};
+use crate::budget::ParseLimits;
 use crate::parse::{Cursor, State, find, rfind, split_clone_suffix};
 use crate::{ParseError, ParseErrorKind};
 

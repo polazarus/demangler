@@ -6,63 +6,7 @@
 //! compiler's static-data labels and the runtime-helper forms the compiler and
 //! the runtime share the `caml` prefix with.
 
-use crate::budget::{EffectiveBudget, clamp};
 use crate::flat::{Flat, flat_nodes};
-use crate::parse::Limits;
-
-/// Maximum accepted input length.
-///
-/// This is the default a [`crate::Budget`] starts from; a [`crate::Demangler`]
-/// may raise it up to a fixed 16 MiB hard ceiling.
-pub const MAX_INPUT_LEN: usize = 64 * 1024;
-
-/// Maximum number of parser work units (bytes scanned).
-///
-/// This is the default a [`crate::Budget`] starts from; a [`crate::Demangler`]
-/// may raise it up to a fixed 64M-unit hard ceiling.
-pub const MAX_WORK: usize = 8 * MAX_INPUT_LEN;
-
-/// Hard input ceiling.
-///
-/// The parser only borrows the input, but the one-pass scan and the printed
-/// text grow with it, so a raise stays bounded whatever the caller asks for.
-pub const HARD_INPUT_LEN: usize = 16 * 1024 * 1024;
-
-/// Hard work ceiling.
-pub const HARD_WORK: usize = 64 * 1024 * 1024;
-
-/// The input and work limits one parse enforces.
-///
-/// Resolved from a [`crate::Budget`]: an absent dimension keeps its compiled-in
-/// default and every value is clamped to this module's hard ceiling. The
-/// grammar is flat, so there is no depth or node dimension to resolve.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ParseLimits {
-    /// Maximum accepted input length in bytes.
-    pub(crate) input: usize,
-    /// Maximum parser work units.
-    pub(crate) work: usize,
-}
-
-impl ParseLimits {
-    /// Resolve one scheme's budget for a parse of an OCaml linker name.
-    pub(crate) fn from_effective(budget: EffectiveBudget) -> Self {
-        Self {
-            input: clamp(budget.input_bytes, MAX_INPUT_LEN, HARD_INPUT_LEN),
-            work: clamp(budget.work, MAX_WORK, HARD_WORK),
-        }
-    }
-
-    /// Limits handed to the shared byte cursor.
-    ///
-    /// The input and work values are clamped to the hard ceilings, so both fit
-    /// the cursor's `u32` fields.
-    pub(crate) fn cursor(&self) -> Limits {
-        // The grammar is flat and the parser never enters a level, so the
-        // cursor gets no depth allowance at all.
-        Limits::saturating(self.input, 0, self.work)
-    }
-}
 
 flat_nodes!();
 

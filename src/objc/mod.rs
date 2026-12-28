@@ -76,21 +76,15 @@
 //!
 //! # Budgets
 //!
-//! Untrusted input stays bounded by `MAX_INPUT_LEN`,
-//! `MAX_DEPTH` and
-//! `MAX_WORK`. Exceeding a parse budget is an error,
-//! never a partial result.
+//! Untrusted input stays bounded by the input, depth and work budgets. Exceeding a
+//! parse budget is an error, never a partial result.
 //!
-//! The input, depth and work limits are runtime-configurable.
-//! [`crate::objc::parse`] keeps the compiled-in defaults, and a
-//! [`crate::Demangler`] passes the configured budget, clamped to the hard
-//! ceilings of 16 MiB input, one bracket level and 64M work units. The bracket
-//! level is the grammar's own limit, so a depth override can only tighten it.
-//! Input and work are independent: raising the input limit alone keeps the
-//! default work allowance, so a caller that raises the input for a long symbol
-//! must raise [`crate::Budget::work`] as well when the scan exceeds it. An
-//! Objective-C symbol is one record, so there is no node dimension to
-//! configure.
+//! A [`crate::Budget`] sets them, up to [`crate::Scheme::hard_budget`]. The bracket
+//! level is the grammar's own limit, so a depth override can only tighten it. Input
+//! and work are independent: raising the input limit alone keeps the default work
+//! allowance, so a caller that raises the input for a long symbol must raise
+//! [`crate::Budget::work`] as well when the scan exceeds it. An Objective-C symbol
+//! is one record, so there is no node dimension to configure.
 //!
 //! Printing is not a budget: the printer walks the record once and the output
 //! is linear in the parsed name, so `Display` is total except for a failing
@@ -116,10 +110,9 @@ mod printer;
 
 use crate::flat::flat_ast;
 
-use crate::budget::{EffectiveBudget, Limit};
+use crate::budget::{EffectiveBudget, ParseLimits};
+use node::Tree;
 pub use node::{ChildIter, Children, Kind, MetadataKind, MethodKind, NodeData, NodeRef};
-pub(crate) use node::{MAX_DEPTH, MAX_INPUT_LEN, MAX_WORK};
-use node::{ParseLimits, Tree};
 
 flat_ast! {
     /// A parsed Objective-C symbol.
@@ -140,40 +133,19 @@ flat_ast! {
 ///
 /// Returns [`ParseErrorKind::Invalid`](crate::ParseErrorKind::Invalid) when the name matches no recognised
 /// Objective-C metadata, method-display or block-descriptor family,
-/// a [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) error of kind [`BudgetKind::ParseDepth`](crate::BudgetKind::ParseDepth) when brackets nest deeper than
-/// `MAX_DEPTH`, and [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) when the input or work
+/// a [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) error of kind [`BudgetKind::ParseDepth`](crate::BudgetKind::ParseDepth) when brackets nest too deeply, and [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) when the input or work
 /// budget is exceeded.
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, crate::ParseError> {
     let symbol = crate::scheme::strip_linker_suffixes(symbol, crate::Scheme::ObjC);
     parse_bytes_with_budget(symbol, budget.effective(crate::Scheme::ObjC))
 }
 
-/// The budget the public entry point starts from.
-///
-/// [`parse`] uses it, so it keeps exactly the compiled-in limits; a
-/// [`crate::Demangler`] resolves its configured [`crate::Budget`] for
-/// [`Scheme::ObjC`](crate::Scheme::ObjC) instead.
-pub(crate) const DEFAULT_BUDGET: EffectiveBudget = EffectiveBudget {
-    input_bytes: Some(Limit::Bounded(MAX_INPUT_LEN)),
-    parse_depth: Some(Limit::Bounded(MAX_DEPTH)),
-    work: Some(Limit::Bounded(MAX_WORK)),
-    nodes: Some(Limit::Unbounded),
-    expansion_visits: None,
-    expansion_bytes: None,
-};
-
 /// Parse an Objective-C symbol name with one scheme's resolved budget.
-///
-/// [`parse`] wraps this with [`DEFAULT_BUDGET`]; a [`crate::Demangler`]
-/// passes [`Demangler::effective_budget`](crate::Demangler::effective_budget)
-/// for [`Scheme::ObjC`](crate::Scheme::ObjC), so a caller's overrides reach the
-/// parser. The input, depth and work values are clamped to this module's hard
-/// ceilings, and the grammar has no node dimension to resolve.
 pub(crate) fn parse_bytes_with_budget(
     symbol: &[u8],
     budget: EffectiveBudget,
 ) -> Result<Ast<'_>, crate::ParseError> {
-    parser::parse_bytes(symbol, ParseLimits::from_effective(budget))
+    parser::parse_bytes(symbol, ParseLimits::new(budget, crate::Scheme::ObjC))
 }
 
 /// True when `name` is a recognised Objective-C symbol, as raw bytes.
@@ -182,7 +154,7 @@ pub(crate) fn parse_bytes_with_budget(
 /// the rest of it decodes as UTF-8.
 #[must_use]
 pub fn is_objc(name: &[u8]) -> bool {
-    if name.len() > MAX_INPUT_LEN {
+    if name.len() > crate::budget::DEFAULT_INPUT {
         return false;
     }
     // GNUstep ABI 2 metadata is decorated by the object format (`.`, `$` or
@@ -196,7 +168,7 @@ pub fn is_objc(name: &[u8]) -> bool {
     }
     if let Some(rest) = name.strip_prefix(b"OBJC_") {
         return (rest.is_empty() || has_known_apple_prefix(rest))
-            && parse_bytes_with_budget(name, DEFAULT_BUDGET).is_ok();
+            && parse_bytes_with_budget(name, crate::Scheme::ObjC.default_budget()).is_ok();
     }
     if let Some(rest) = name.strip_prefix(b"__objc_") {
         if rest.starts_with(b"class_name_")
@@ -206,14 +178,14 @@ pub fn is_objc(name: &[u8]) -> bool {
         {
             return true;
         }
-        return parse_bytes_with_budget(name, DEFAULT_BUDGET).is_ok();
+        return parse_bytes_with_budget(name, crate::Scheme::ObjC.default_budget()).is_ok();
     }
     if name.starts_with(b"-")
         || name.starts_with(b"+")
         || name.starts_with(b"___block_descriptor_")
         || name.starts_with(b"__block_descriptor_")
     {
-        return parse_bytes_with_budget(name, DEFAULT_BUDGET).is_ok();
+        return parse_bytes_with_budget(name, crate::Scheme::ObjC.default_budget()).is_ok();
     }
     false
 }

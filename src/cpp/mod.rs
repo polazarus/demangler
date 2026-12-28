@@ -64,11 +64,8 @@
 //!
 //! Untrusted input stays bounded by four parser dimensions — input bytes,
 //! nesting depth, work units and allocated nodes — that a [`crate::Budget`]
-//! may lower or raise within the scheme's hard ceiling. The public
-//! [`crate::cpp::parse`] entry point keeps the compiled-in limits (`MAX_INPUT_LEN` and the
-//! per-parser depth, work and node budgets); a [`crate::Demangler`] resolves
-//! its configured budget for the C++ scheme it dispatches and passes the
-//! clamped values to the Itanium, Microsoft and legacy parsers.
+//! may lower or raise within the scheme's hard ceiling. It is
+//! resolved for the scheme of the parser that reads the symbol.
 //!
 //! The parsers derive their work allowance from the input length, so the work
 //! dimension caps that allowance rather than replacing it. The depth ceilings
@@ -133,48 +130,10 @@ use crate::{BudgetKind, ParseError, ParseErrorKind};
 #[cfg(feature = "cpp-itanium")]
 use parser::Parser;
 
+#[cfg(any(feature = "cpp-itanium", all(test, feature = "cpp-gnu-v2")))]
+use crate::budget::ParseLimits;
 use crate::budget::{EffectiveBudget, Limit};
 use crate::scheme::Scheme;
-
-/// Maximum input length accepted by the C++ text and AST paths.
-pub(crate) const MAX_INPUT_LEN: usize = 64 * 1024;
-
-/// Work allowance per input byte, shared by the three C++ parsers.
-const WORK_PER_BYTE: usize = 32;
-
-/// Minimum work allowance for very short C++ symbols.
-const MIN_WORK: usize = 1 << 12;
-
-/// Work allowance the parsers derive at the default input cap.
-///
-/// Each parser derives its allowance from the symbol length (`32 × len +
-/// 4096`) and caps it at the resolved work budget, so at `MAX_INPUT_LEN` the
-/// derived allowance never exceeds this value. [`crate::Scheme::default_budget`]
-/// reports it as the C++ work default.
-pub(crate) const DEFAULT_WORK: usize = MAX_INPUT_LEN * WORK_PER_BYTE + MIN_WORK;
-
-/// No budget override: every C++ parser keeps its compiled-in limits.
-///
-/// The public entry points parse with it, so they keep exactly the pre-budget
-/// limits; a [`crate::Demangler`] resolves its configured [`crate::Budget`]
-/// per scheme instead. A dimension left unset keeps the parser's compiled-in
-/// limit. That includes the two expansion gates: this sentinel is shared by
-/// every dialect, and the compiled-in per-dialect limits differ
-/// ([`Scheme::CppItanium`](crate::Scheme::CppItanium) accepts 262,144 visits
-/// while [`Scheme::CppGnuV2`](crate::Scheme::CppGnuV2) accepts 65,536), so
-/// `None` keeps the dialect's own limit instead of naming one here.
-#[allow(
-    dead_code,
-    reason = "only the Itanium and legacy unit tests and wrappers use the default"
-)]
-pub(crate) const DEFAULT_BUDGET: EffectiveBudget = EffectiveBudget {
-    input_bytes: None,
-    parse_depth: None,
-    work: None,
-    nodes: None,
-    expansion_visits: None,
-    expansion_bytes: None,
-};
 
 /// Printer node visits charged per expanded tree visit in the print envelope.
 ///
@@ -221,133 +180,16 @@ pub(crate) const fn printer_depth_limit(dialect: Dialect) -> usize {
     }
 }
 
-/// The parser limits one C++ parse enforces, resolved from a budget.
-///
-/// Every value is already clamped to the hard ceiling of the scheme whose
-/// parser runs, so a recursive descent, a work charge and an allocation stay
-/// bounded whatever the caller asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ParseLimits {
-    input: usize,
-    depth: u32,
-    work: usize,
-    nodes: u32,
-    expansion_visits: usize,
-    expansion_bytes: usize,
-}
-
-impl ParseLimits {
-    /// Limits for the Itanium parser.
-    #[cfg(feature = "cpp-itanium")]
-    fn itanium(budget: EffectiveBudget) -> Self {
-        Self::resolve(
-            budget,
-            Scheme::CppItanium,
-            parser::MAX_DEPTH,
-            parser::MAX_NODES,
-        )
-    }
-
-    /// Limits for the Microsoft parser.
-    #[cfg(feature = "cpp-msvc")]
-    fn msvc(budget: EffectiveBudget) -> Self {
-        Self::resolve(budget, Scheme::CppMsvc, msvc::MAX_DEPTH, msvc::MAX_NODES)
-    }
-
-    /// Limits for the legacy (GNU v2, ARM, EDG and HP aCC) parsers.
-    ///
-    /// The four legacy schemes share one default and one hard ceiling, so one
-    /// resolution covers every dialect the legacy parser tries.
-    #[cfg(feature = "cpp-gnu-v2")]
-    fn legacy(budget: EffectiveBudget) -> Self {
-        Self::resolve(
-            budget,
-            Scheme::CppGnuV2,
-            legacy::MAX_DEPTH,
-            legacy::MAX_NODES,
-        )
-    }
-
-    /// Resolve one parser's compiled-in `depth` and `nodes` against `scheme`.
-    fn resolve(budget: EffectiveBudget, scheme: Scheme, depth: u32, nodes: u32) -> Self {
-        let hard = scheme.hard_budget();
-        let defaults = scheme.default_overrides();
-        Self {
-            input: clamp(budget.input_bytes, MAX_INPUT_LEN, hard.input_bytes),
-            depth: clamp_u32(budget.parse_depth, depth, hard.parse_depth),
-            work: clamp(budget.work, DEFAULT_WORK, hard.work),
-            nodes: clamp_u32(budget.nodes, nodes, hard.nodes),
-            expansion_visits: clamp(
-                budget.expansion_visits,
-                defaults.expansion_visits.unwrap_or(0),
-                hard.expansion_visits,
-            ),
-            expansion_bytes: clamp(
-                budget.expansion_bytes,
-                defaults.expansion_bytes.unwrap_or(0),
-                hard.expansion_bytes,
-            ),
-        }
-    }
-
-    /// Maximum accepted input length in bytes.
-    const fn input(&self) -> usize {
-        self.input
-    }
-
-    /// Maximum parser nesting depth.
-    const fn depth(&self) -> u32 {
-        self.depth
-    }
-
-    /// Maximum parser work units.
-    const fn work(&self) -> usize {
-        self.work
-    }
-
-    /// Maximum nodes one parse may allocate.
-    const fn nodes(&self) -> u32 {
-        self.nodes
-    }
-
-    /// Maximum expansion visits nested parse-time renders may reach.
-    #[cfg(feature = "cpp-gnu-v2")]
-    const fn expansion_visits(&self) -> usize {
-        self.expansion_visits
-    }
-
-    /// Maximum rendered bytes nested parse-time renders may reach.
-    #[cfg(feature = "cpp-gnu-v2")]
-    const fn expansion_bytes(&self) -> usize {
-        self.expansion_bytes
-    }
-}
-
-/// One budget dimension after clamping to its compiled-in default and the
-/// scheme's hard ceiling.
-fn clamp(dimension: Option<Limit>, default: usize, ceiling: Option<Limit>) -> usize {
-    let ceiling = match ceiling {
-        Some(Limit::Bounded(value)) => value,
-        // Every C++ scheme bounds every parser dimension; keep the compiled-in
-        // default if the policy table ever leaves one open.
-        _ => default,
-    };
-    match dimension {
-        Some(Limit::Bounded(value)) => value.min(ceiling),
-        Some(Limit::Unbounded) | None => default.min(ceiling),
-    }
-}
-
-/// [`clamp`] for one of the `u32` budget dimensions.
-fn clamp_u32(dimension: Option<Limit>, default: u32, ceiling: Option<Limit>) -> u32 {
-    let default = to_usize(default);
-    u32::try_from(clamp(dimension, default, ceiling)).unwrap_or(u32::MAX)
-}
-
-/// Widen a `u32` budget value to the `usize` used by [`Limit`].
-fn to_usize(value: u32) -> usize {
-    usize::try_from(value).unwrap_or(usize::MAX)
-}
+/// No budget override: every C++ parser fills in the defaults of its own scheme.
+#[cfg(test)]
+const DEFAULT_BUDGET: EffectiveBudget = EffectiveBudget {
+    input_bytes: None,
+    parse_depth: None,
+    work: None,
+    nodes: None,
+    expansion_visits: None,
+    expansion_bytes: None,
+};
 
 /// Length of a recognised Itanium mangling prefix in a byte string.
 pub(crate) fn prefix_len_bytes(symbol: &[u8]) -> Option<usize> {
@@ -682,9 +524,6 @@ pub(crate) fn may_be(symbol: &[u8], scheme: Scheme) -> bool {
 
 /// Parse a C++ mangled name from raw bytes with one scheme's resolved budget.
 ///
-/// [`parse`] wraps this with [`DEFAULT_BUDGET`]; a [`crate::Demangler`]
-/// passes [`Demangler::effective_budget`] for the C++ scheme it
-/// dispatches, so a caller's overrides reach the parser the symbol selects.
 /// Each parser resolves the budget again for its own scheme, so a legacy name
 /// keeps the legacy ceilings even when the requested scheme is Itanium.
 ///
@@ -707,8 +546,8 @@ pub(crate) fn parse_pooled<'a>(
 ) -> Result<Ast<'a>, ParseError> {
     #[cfg(feature = "cpp-itanium")]
     if let Some(prefix) = prefix_len_bytes(symbol) {
-        let limits = ParseLimits::itanium(budget);
-        let mut state = itanium_state(limits.input());
+        let limits = ParseLimits::new(budget, Scheme::CppItanium);
+        let mut state = State::new(Limits::input_only(limits.input));
         return Parser::new(symbol, prefix, &mut state, limits, pool)?.parse();
     }
     #[cfg(feature = "cpp-itanium")]
@@ -718,8 +557,8 @@ pub(crate) fn parse_pooled<'a>(
             .get(offset..)
             .and_then(prefix_len_bytes)
             .ok_or(ParseError::new(ParseErrorKind::NotThisScheme))?;
-        let limits = ParseLimits::itanium(budget);
-        let mut state = itanium_state(limits.input());
+        let limits = ParseLimits::new(budget, Scheme::CppItanium);
+        let mut state = State::new(Limits::input_only(limits.input));
         return Parser::new_alloc_token(symbol, offset + prefix, &mut state, limits, pool)?.parse();
     }
     #[cfg(feature = "cpp-msvc")]
@@ -731,19 +570,6 @@ pub(crate) fn parse_pooled<'a>(
         return legacy::parse_pooled(symbol, budget, pool);
     }
     Err(ParseError::new(ParseErrorKind::NotThisScheme))
-}
-
-/// Parser budget for the Itanium parser.
-///
-/// The parser keeps its own depth, node and work accounting, so the cursor's
-/// counters are only used to bound the input length.
-#[cfg(feature = "cpp-itanium")]
-fn itanium_state(input: usize) -> State {
-    State::new(Limits {
-        input: u32::try_from(input).unwrap_or(u32::MAX),
-        depth: u16::MAX,
-        work: u32::MAX,
-    })
 }
 
 /// Byte offset of the mangled name in a symbol that carries LLVM's

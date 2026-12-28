@@ -1,3 +1,5 @@
+use crate::Limit;
+use crate::budget::DEFAULT_INPUT;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -7,13 +9,13 @@ use super::*;
 #[test]
 fn parse_errors_carry_the_offset() {
     // `!` is not a v0 path tag at byte 2.
-    let error = parse_bytes_with_budget(b"_R!", DEFAULT_BUDGET).unwrap_err();
+    let error = parse_bytes_with_budget(b"_R!", Scheme::RustV0.default_budget()).unwrap_err();
     assert_eq!(error.kind(), ParseErrorKind::Invalid);
     assert_eq!(error.offset(), Some(2), "{error}");
-    let error = parse_bytes_with_budget(b"_ZN3foo", DEFAULT_BUDGET).unwrap_err();
+    let error = parse_bytes_with_budget(b"_ZN3foo", Scheme::RustV0.default_budget()).unwrap_err();
     assert_eq!(error.kind(), ParseErrorKind::UnexpectedEnd, "{error}");
     assert_eq!(error.offset(), Some(7), "{error}");
-    let error = parse_bytes_with_budget(b"main", DEFAULT_BUDGET).unwrap_err();
+    let error = parse_bytes_with_budget(b"main", Scheme::RustV0.default_budget()).unwrap_err();
     assert_eq!(error.kind(), ParseErrorKind::NotThisScheme);
 }
 use crate::budget::Budget;
@@ -25,31 +27,6 @@ fn scheme_of(symbol: &str) -> Scheme {
         Scheme::RustV0
     } else {
         Scheme::RustLegacy
-    }
-}
-
-#[test]
-fn the_compiled_in_budget_matches_the_policy_defaults() {
-    let legacy = Budget::default().effective(Scheme::RustLegacy);
-    assert_eq!(legacy.input_bytes, DEFAULT_BUDGET.input_bytes);
-    assert_eq!(legacy.parse_depth, None);
-    assert_eq!(legacy.work, DEFAULT_BUDGET.work);
-    assert_eq!(legacy.nodes, DEFAULT_BUDGET.nodes);
-
-    let v0 = Budget::default().effective(Scheme::RustV0);
-    assert_eq!(v0, DEFAULT_BUDGET);
-}
-
-#[test]
-fn absent_dimensions_keep_the_compiled_in_limits() {
-    // An unset dimension must resolve to the constants the parser used
-    // before the budget was configurable.
-    for (scheme, v0) in [(Scheme::RustLegacy, false), (Scheme::RustV0, true)] {
-        let limits = ParserLimits::from_effective(Budget::new().effective(scheme), v0);
-        assert_eq!(limits.input, MAX_INPUT_LEN, "{scheme}");
-        assert_eq!(limits.depth, MAX_DEPTH, "{scheme}");
-        assert_eq!(limits.work, MAX_WORK, "{scheme}");
-        assert_eq!(limits.nodes, MAX_NODES, "{scheme}");
     }
 }
 
@@ -135,15 +112,15 @@ fn lowering_each_dimension_rejects_at_the_boundary() {
 #[test]
 fn raising_the_input_budget_accepts_longer_symbols() {
     let mut symbol = String::from("_ZN");
-    while symbol.len() < MAX_INPUT_LEN + 4 * 1024 {
+    while symbol.len() < DEFAULT_INPUT + 4 * 1024 {
         symbol.push_str("3foo");
     }
     symbol.push('E');
     assert!(
-        matches!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_some())
+        matches!(parse_bytes_with_budget(symbol.as_bytes(), Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_some())
     );
 
-    let budget = Budget::new().with_input_bytes(2 * MAX_INPUT_LEN);
+    let budget = Budget::new().with_input_bytes(2 * DEFAULT_INPUT);
     let ast = parse_bytes_with_budget(symbol.as_bytes(), budget.effective(Scheme::RustLegacy))
         .expect("raised input budget");
     assert_eq!(ast.encoding(), Encoding::Legacy);
@@ -156,7 +133,7 @@ fn raising_the_input_budget_accepts_longer_symbols() {
 fn raising_the_depth_budget_accepts_deeper_trees() {
     let symbol = format!("_R{}C0{}", "I".repeat(500), "E".repeat(500));
     assert!(
-        matches!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind() == Some(BudgetKind::ParseDepth))
+        matches!(parse_bytes_with_budget(symbol.as_bytes(), Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind() == Some(BudgetKind::ParseDepth))
     );
 
     let budget = Budget::new().with_parse_depth(501);
@@ -171,7 +148,7 @@ fn raising_the_depth_budget_accepts_deeper_trees() {
 fn raising_the_node_budget_accepts_wider_trees() {
     let symbol = format!("_RMC0T{}E", "p".repeat(70_000));
     assert!(
-        matches!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_some())
+        matches!(parse_bytes_with_budget(symbol.as_bytes(), Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_some())
     );
 
     let input_only = Budget::new().with_input_bytes(128 * 1024);
@@ -189,12 +166,12 @@ fn raising_the_node_budget_accepts_wider_trees() {
 #[test]
 fn raising_the_work_budget_accepts_longer_backref_runs() {
     let mut symbol = String::from("_RMC0TTpE");
-    for _ in 0..MAX_WORK {
+    for _ in 0..200_000 {
         symbol.push_str("B3_");
     }
     symbol.push('E');
     assert!(
-        matches!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_some())
+        matches!(parse_bytes_with_budget(symbol.as_bytes(), Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_some())
     );
 
     let raised = Budget::new()
@@ -284,7 +261,8 @@ fn detects_legacy_prefixes() {
         ("ZN3fooE", "ZN"),
         ("__ZN3fooE", "__ZN"),
     ] {
-        let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+        let ast =
+            parse_bytes_with_budget(symbol.as_bytes(), Scheme::RustV0.default_budget()).unwrap();
         assert_eq!(ast.encoding(), Encoding::Legacy);
         assert_eq!(ast.prefix(), prefix);
         assert_eq!(ast.to_string(), "foo");
@@ -294,7 +272,8 @@ fn detects_legacy_prefixes() {
 #[test]
 fn detects_v0_prefixes() {
     for (symbol, prefix) in [("_RC3foo", "_R"), ("RC3foo", "R"), ("__RC3foo", "__R")] {
-        let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+        let ast =
+            parse_bytes_with_budget(symbol.as_bytes(), Scheme::RustV0.default_budget()).unwrap();
         assert_eq!(ast.encoding(), Encoding::V0);
         assert_eq!(ast.prefix(), prefix);
         assert_eq!(ast.to_string(), "foo");
@@ -316,7 +295,7 @@ fn detects_v0_prefixes() {
 fn rejects_short_prefixes() {
     for symbol in ["_R", "R", "__R", "_ZN", "ZN", "__ZN", ""] {
         assert!(
-            matches!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none()),
+            matches!(parse_bytes_with_budget(symbol.as_bytes(), Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none()),
             "{symbol}"
         );
     }
@@ -329,7 +308,8 @@ fn strips_thin_lto_suffix() {
         "_ZN3fooE.llvm.9D1C9369@@16",
         "_RC3foo.llvm.9D1C9369",
     ] {
-        let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+        let ast =
+            parse_bytes_with_budget(symbol.as_bytes(), Scheme::RustV0.default_budget()).unwrap();
         assert_eq!(ast.suffix(), "");
         assert_eq!(ast.to_string(), "foo");
     }
@@ -339,7 +319,7 @@ fn strips_thin_lto_suffix() {
 fn keeps_vendor_suffix() {
     let ast = parse_bytes_with_budget(
         b"_RNvNtC4rand4fork23FORK_HANDLER_REGISTERED.0.0",
-        DEFAULT_BUDGET,
+        Scheme::RustV0.default_budget(),
     )
     .unwrap();
     assert_eq!(ast.suffix(), ".0.0");
@@ -351,7 +331,7 @@ fn keeps_a_bare_thin_lto_marker() {
     // The shared decoration stripper only removes `.llvm.` when a non-empty
     // hex/`@` candidate follows, so a bare marker stays a vendor suffix
     // instead of vanishing from the printed name.
-    let ast = parse_bytes_with_budget(b"_ZN3fooE.llvm.", DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget(b"_ZN3fooE.llvm.", Scheme::RustV0.default_budget()).unwrap();
     assert_eq!(ast.suffix(), ".llvm.");
     assert_eq!(ast.to_string(), "foo.llvm.");
 }
@@ -359,13 +339,13 @@ fn keeps_a_bare_thin_lto_marker() {
 #[test]
 fn rejects_unsymbol_like_suffix() {
     assert!(
-        matches!(parse_bytes_with_budget(b"_ZN3fooE.llvm moocow", DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none())
+        matches!(parse_bytes_with_budget(b"_ZN3fooE.llvm moocow", Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none())
     );
     assert!(
-        matches!(parse_bytes_with_budget(b"_ZN3fooEv", DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none())
+        matches!(parse_bytes_with_budget(b"_ZN3fooEv", Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none())
     );
     assert!(
-        matches!(parse_bytes_with_budget(b"_RC3foo bar", DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none())
+        matches!(parse_bytes_with_budget(b"_RC3foo bar", Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none())
     );
 }
 
@@ -375,13 +355,13 @@ fn rejects_cpp_names() {
     // `_ZN4test` has no `E` terminator.
     for symbol in ["_ZN3Foo3barEv", "_ZN4test"] {
         assert!(
-            matches!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none()),
+            matches!(parse_bytes_with_budget(symbol.as_bytes(), Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none()),
             "{symbol}"
         );
     }
     // `_ZN3fooE` is valid in both schemes; only a full parse decides.
     assert_eq!(
-        parse_bytes_with_budget(b"_ZN3fooE", DEFAULT_BUDGET)
+        parse_bytes_with_budget(b"_ZN3fooE", Scheme::RustV0.default_budget())
             .unwrap()
             .to_string(),
         "foo"
@@ -391,13 +371,13 @@ fn rejects_cpp_names() {
 #[test]
 fn input_budget_is_enforced() {
     let mut symbol = String::from("_R");
-    symbol.push_str(&"p".repeat(MAX_INPUT_LEN));
+    symbol.push_str(&"p".repeat(DEFAULT_INPUT));
     assert!(
-        matches!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_some())
+        matches!(parse_bytes_with_budget(symbol.as_bytes(), Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_some())
     );
     // The byte entry point enforces the same input budget.
     assert!(
-        matches!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_some())
+        matches!(parse_bytes_with_budget(symbol.as_bytes(), Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_some())
     );
 }
 
@@ -407,11 +387,11 @@ fn input_budget_is_enforced() {
 #[test]
 fn long_symbols_stay_within_the_work_budget() {
     let mut symbol = String::from("_ZN");
-    while symbol.len() < MAX_INPUT_LEN - 8 {
+    while symbol.len() < DEFAULT_INPUT - 8 {
         symbol.push_str("3foo");
     }
     symbol.push('E');
-    let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget(symbol.as_bytes(), Scheme::RustV0.default_budget()).unwrap();
     assert_eq!(ast.encoding(), Encoding::Legacy);
     assert_eq!(ast.root().children().len(), (symbol.len() - 3) / 4);
     assert_ne!(ast.to_string(), "");
@@ -436,7 +416,7 @@ fn byte_fuzz_never_panics() {
         for _ in 0..len {
             symbol.push(u8::try_from(next() % 256).unwrap_or(0));
         }
-        if let Ok(ast) = parse_bytes_with_budget(&symbol, DEFAULT_BUDGET) {
+        if let Ok(ast) = parse_bytes_with_budget(&symbol, Scheme::RustV0.default_budget()) {
             let rendered = ast.to_string();
             assert!(
                 rendered.len() <= 1_000_000,
@@ -452,7 +432,7 @@ fn rejects_non_ascii_suffixes() {
     // A vendor suffix must stay symbol-like, which is an ASCII-only rule.
     assert!(matches!(parse_bytes_with_budget(
             "_RNvNtC4rand4fork23FORK_HANDLER_REGISTERED.0é".as_bytes(),
-            DEFAULT_BUDGET
+            Scheme::RustV0.default_budget()
         )
         .unwrap_err(), e if e.budget_kind().is_none()));
 }
@@ -461,11 +441,12 @@ fn rejects_non_ascii_suffixes() {
 /// escaped by the printer instead of being rejected.
 #[test]
 fn accepts_invalid_utf8_identifiers() {
-    let ast = parse_bytes_with_budget(b"_ZN2\xff\xfeE", DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget(b"_ZN2\xff\xfeE", Scheme::RustV0.default_budget()).unwrap();
     assert_eq!(ast.to_string(), "\\xff\\xfe");
-    let ast = parse_bytes_with_budget("_ZN5téstE".as_bytes(), DEFAULT_BUDGET).unwrap();
+    let ast =
+        parse_bytes_with_budget("_ZN5téstE".as_bytes(), Scheme::RustV0.default_budget()).unwrap();
     assert_eq!(ast.to_string(), "tést");
-    let ast = parse_bytes_with_budget(b"_RC2\xff\xfe", DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget(b"_RC2\xff\xfe", Scheme::RustV0.default_budget()).unwrap();
     assert_eq!(ast.to_string(), "\\xff\\xfe");
 }
 
@@ -489,7 +470,9 @@ fn corpus_print_envelope_holds() {
             if symbol.is_empty() || symbol.starts_with('#') {
                 continue;
             }
-            let Ok(ast) = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET) else {
+            let Ok(ast) =
+                parse_bytes_with_budget(symbol.as_bytes(), Scheme::RustV0.default_budget())
+            else {
                 continue;
             };
             let mut out = String::new();
@@ -530,8 +513,8 @@ fn parse_bytes_matches_parse() {
         "",
         "main",
     ] {
-        let text = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET);
-        let bytes = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET);
+        let text = parse_bytes_with_budget(symbol.as_bytes(), Scheme::RustV0.default_budget());
+        let bytes = parse_bytes_with_budget(symbol.as_bytes(), Scheme::RustV0.default_budget());
         match (text, bytes) {
             (Ok(text), Ok(bytes)) => {
                 assert_eq!(text.to_string(), bytes.to_string(), "{symbol}");
@@ -548,13 +531,13 @@ fn parse_bytes_matches_parse() {
 #[test]
 fn ast_encoding_is_reported() {
     assert_eq!(
-        parse_bytes_with_budget(b"_ZN3fooE", DEFAULT_BUDGET)
+        parse_bytes_with_budget(b"_ZN3fooE", Scheme::RustV0.default_budget())
             .unwrap()
             .encoding(),
         Encoding::Legacy
     );
     assert_eq!(
-        parse_bytes_with_budget(b"_RC3foo", DEFAULT_BUDGET)
+        parse_bytes_with_budget(b"_RC3foo", Scheme::RustV0.default_budget())
             .unwrap()
             .encoding(),
         Encoding::V0

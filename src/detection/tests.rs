@@ -36,12 +36,12 @@ fn a_tiny_budget_keeps_the_detected_scheme_for_the_dispatch_reparse() {
 #[cfg(feature = "ada")]
 #[test]
 fn a_raised_input_budget_reaches_a_long_ada_prefilter() {
-    use crate::ada::MAX_INPUT_LEN;
+    use crate::budget::DEFAULT_INPUT;
     use alloc::format;
 
-    let symbol = format!("ada__{}", "a".repeat(MAX_INPUT_LEN + 1));
+    let symbol = format!("ada__{}", "a".repeat(DEFAULT_INPUT + 1));
     assert_eq!(detect(symbol.as_bytes()).scheme, Scheme::C);
-    let budget = Budget::new().with_input_bytes(2 * MAX_INPUT_LEN);
+    let budget = Budget::new().with_input_bytes(2 * DEFAULT_INPUT);
     assert_eq!(
         detect_with(symbol.as_bytes(), budget, &Pools::new()).scheme,
         Scheme::Ada
@@ -81,14 +81,10 @@ fn coff_detection_retains_the_inner_tree_and_outer_decoration() {
 fn a_failed_prefilter_is_retried_only_for_a_configured_budget() {
     let runs = |budget: Budget| {
         let count = core::cell::Cell::new(0);
-        let found = probe(
-            budget.effective(Scheme::D),
-            crate::d::DEFAULT_BUDGET,
-            |_| -> Option<()> {
-                count.set(count.get() + 1);
-                None
-            },
-        );
+        let found = probe(budget, Scheme::D, |_| -> Option<()> {
+            count.set(count.get() + 1);
+            None
+        });
         assert!(found.is_none());
         count.get()
     };

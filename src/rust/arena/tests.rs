@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use super::*;
 use crate::arena::{MAX_KEPT, MAX_POOLED};
-use crate::rust::{DEFAULT_BUDGET, Pool, parse_bytes_with_budget, parse_pooled};
+use crate::rust::{Pool, parse_bytes_with_budget, parse_pooled};
 
 const SYMBOLS: [&str; 6] = [
     "_RMC0TTTTTTpB8_EB7_EB6_EB5_EB4_EB3_E",
@@ -15,11 +15,16 @@ const SYMBOLS: [&str; 6] = [
 ];
 
 fn parse<'a>(symbol: &'a str, pool: &Pool) -> crate::rust::Ast<'a> {
-    parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, Some(pool)).unwrap()
+    parse_pooled(
+        symbol.as_bytes(),
+        crate::Scheme::RustV0.default_budget(),
+        Some(pool),
+    )
+    .unwrap()
 }
 
 fn expected(symbol: &str) -> String {
-    parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+    parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget())
         .unwrap()
         .to_string()
 }
@@ -54,7 +59,14 @@ fn the_pool_keeps_a_few_arenas_only() {
 fn a_failed_parse_returns_its_arena() {
     let pool = Pool::default();
     for symbol in ["_RNvC3foo3ba", "_ZN3foo3ba", "_RIC0B_E", "plain"] {
-        assert!(parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, Some(&pool)).is_err());
+        assert!(
+            parse_pooled(
+                symbol.as_bytes(),
+                crate::Scheme::RustV0.default_budget(),
+                Some(&pool)
+            )
+            .is_err()
+        );
         assert_eq!(pool.pooled(), 1);
     }
     assert_eq!(parse(SYMBOLS[0], &pool).to_string(), expected(SYMBOLS[0]));

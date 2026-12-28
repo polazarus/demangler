@@ -1,3 +1,4 @@
+use crate::budget::{ParseLimits, RUST_DEFAULT_NODES};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -5,11 +6,12 @@ use alloc::vec::Vec;
 
 use super::*;
 use crate::rust::Encoding;
-use crate::rust::{DEFAULT_BUDGET, parse_bytes_with_budget};
+use crate::rust::parse_bytes_with_budget;
 
 /// Assert both renderings, and cross-check them with the reference decoder.
 fn check(symbol: &str, display: &str, alternate: &str) {
-    let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+    let ast =
+        parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget()).unwrap();
     assert_eq!(ast.encoding(), Encoding::V0);
     assert_eq!(ast.to_string(), display, "{symbol}");
     assert_eq!(format!("{ast:#}"), alternate, "{symbol}");
@@ -104,7 +106,7 @@ fn references_and_pointers() {
     check("_RMC0RL_h", "<&u8>", "<&u8>");
     // Index 1 needs a binder, and binders are not implemented yet.
     assert!(
-        matches!(parse_bytes_with_budget(b"_RMC0RL0_h", DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none())
+        matches!(parse_bytes_with_budget(b"_RMC0RL0_h", crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none())
     );
 }
 
@@ -141,7 +143,8 @@ fn impls() {
     check("_RXC0hC3foo", "<u8 as foo>", "<u8 as foo>");
     check("_RYhC3foo", "<u8 as foo>", "<u8 as foo>");
     // `X` keeps the impl path in the tree but never prints it.
-    let ast = parse_bytes_with_budget(b"_RXC0hC3foo", DEFAULT_BUDGET).unwrap();
+    let ast =
+        parse_bytes_with_budget(b"_RXC0hC3foo", crate::Scheme::RustV0.default_budget()).unwrap();
     let impl_node = ast.root();
     assert_eq!(impl_node.kind(), Kind::Impl);
     assert_eq!(impl_node.children().len(), 3);
@@ -210,7 +213,7 @@ fn malformed_consts_are_rejected() {
         "_RIC0Ke61626_E",
     ] {
         assert!(
-            matches!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none()),
+            matches!(parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none()),
             "{symbol}"
         );
     }
@@ -220,17 +223,20 @@ fn malformed_consts_are_rejected() {
 /// and escaped by the printer instead of rejecting the symbol.
 #[test]
 fn invalid_utf8_string_literals_are_escaped() {
-    let ast = parse_bytes_with_budget(b"_RIC0Kef09f_E", DEFAULT_BUDGET).unwrap();
+    let ast =
+        parse_bytes_with_budget(b"_RIC0Kef09f_E", crate::Scheme::RustV0.default_budget()).unwrap();
     assert_eq!(ast.to_string(), "::<{*\"\\xf0\\x9f\"}>");
     // Valid UTF-8 in a literal keeps printing verbatim.
-    let ast = parse_bytes_with_budget(b"_RIC0Ke61c3a9_E", DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget(b"_RIC0Ke61c3a9_E", crate::Scheme::RustV0.default_budget())
+        .unwrap();
     assert_eq!(ast.to_string(), "::<{*\"aé\"}>");
 }
 
 #[test]
 fn backrefs_share_nodes() {
     let symbol = "_RMC0TTTTTTpB8_EB7_EB6_EB5_EB4_EB3_E";
-    let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+    let ast =
+        parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget()).unwrap();
     check(
         symbol,
         "<((((((_, _), (_, _)), ((_, _), (_, _))), (((_, _), (_, _)), ((_, _), (_, _)))), \
@@ -246,7 +252,9 @@ fn backrefs_share_nodes() {
     assert!(shared_links(&ast) > 0, "backrefs did not share nodes");
     // A symbol without backrefs shares nothing.
     assert_eq!(
-        shared_links(&parse_bytes_with_budget(b"_RMC0ThmE", DEFAULT_BUDGET).unwrap()),
+        shared_links(
+            &parse_bytes_with_budget(b"_RMC0ThmE", crate::Scheme::RustV0.default_budget()).unwrap()
+        ),
         0
     );
 }
@@ -273,13 +281,18 @@ fn cached_path_reused_as_type_advances_cursor() {
     // without consuming input, stalling the generic-argument loop. This
     // real rustc 1.75.0 symbol exposed the missing end offset.
     let symbol = "_RNCINvNvXsg_NtNtNtCs2TW8dYrBCkv_4core4iter8adapters7flattenINtBa_13FlattenCompatppENtNtNtBe_6traits8iterator8Iterator8try_fold7flattenINtNtBg_6option8IntoIterINtNtBg_6result6ResultNtNtNtCs5FgMjSxpWcW_21rustc_trait_selection6traits6select18EvaluatedCandidateNtNtCseOYjLujkZGR_12rustc_middle6traits14SelectionErrorEEuINtNtNtBg_3ops12control_flow11ControlFlowIB54_B2S_EENCINvXBc_INtBc_12GenericShuntINtBa_7FlatMapINtNtBc_3map3MapINtNtNtCsgCZNw7TX6xD_5alloc3vec9into_iter8IntoIterNtNtB49_6select18SelectionCandidateENCNvMs0_B2U_NtB2U_16SelectionContext34candidate_from_obligation_no_cache0EINtB2b_6OptionB2w_ENvMs1_B2z_IB2x_IB9r_B2S_EB47_E9transposeEIB2x_NtNtBg_7convert10InfallibleB47_EEB1j_8try_folduNCINvNvB1j_12try_for_each4callB2S_B5I_NcNtB5I_5Break0E0B5I_E0E0B2Y_";
-    assert!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_ok());
+    assert!(
+        parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget()).is_ok()
+    );
 }
 
 #[test]
 fn instantiating_crate_is_kept_but_not_printed() {
-    let ast =
-        parse_bytes_with_budget(b"_RNCNCNgCs6DXkGYLi8lr_2cc5spawn00B5_", DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget(
+        b"_RNCNCNgCs6DXkGYLi8lr_2cc5spawn00B5_",
+        crate::Scheme::RustV0.default_budget(),
+    )
+    .unwrap();
     let instantiating = ast.instantiating_crate().expect("instantiating crate");
     assert_eq!(instantiating.kind(), Kind::InstantiatingCrate);
     assert_eq!(instantiating.children().len(), 1);
@@ -291,10 +304,13 @@ fn depth_budget_matches_the_reference() {
     // Each `I` adds one level, and the innermost `C` path adds one more,
     // so 499 nested `I`s reach exactly `MAX_DEPTH`.
     let accepted = format!("_R{}C0{}", "I".repeat(499), "E".repeat(499));
-    assert!(parse_bytes_with_budget(accepted.as_bytes(), DEFAULT_BUDGET).is_ok());
+    assert!(
+        parse_bytes_with_budget(accepted.as_bytes(), crate::Scheme::RustV0.default_budget())
+            .is_ok()
+    );
     let rejected = format!("_R{}C0{}", "I".repeat(500), "E".repeat(500));
     assert!(
-        matches!(parse_bytes_with_budget(rejected.as_bytes(), DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind() == Some(BudgetKind::ParseDepth))
+        matches!(parse_bytes_with_budget(rejected.as_bytes(), crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind() == Some(BudgetKind::ParseDepth))
     );
     assert!(rustc_demangle::try_demangle(&accepted).is_ok());
     assert!(rustc_demangle::try_demangle(&rejected).is_err());
@@ -302,9 +318,9 @@ fn depth_budget_matches_the_reference() {
 
 #[test]
 fn node_budget_is_enforced() {
-    let symbol = format!("_RMC0T{}E", "p".repeat(crate::rust::MAX_NODES + 1));
+    let symbol = format!("_RMC0T{}E", "p".repeat(RUST_DEFAULT_NODES + 1));
     assert!(
-        matches!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_some())
+        matches!(parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_some())
     );
 }
 
@@ -313,12 +329,12 @@ fn work_budget_is_enforced() {
     // `T TpE` completes a tuple at offset 1, then every `B0_` resolves to
     // it through the cache: each costs one work unit and no node.
     let mut symbol = String::from("_RMC0TTpE");
-    for _ in 0..crate::rust::MAX_WORK {
+    for _ in 0..200_000 {
         symbol.push_str("B3_");
     }
     symbol.push('E');
     assert!(
-        matches!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_some())
+        matches!(parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_some())
     );
 }
 
@@ -338,7 +354,7 @@ fn malformed_symbols_are_rejected() {
         "_RC3fo\u{0}o",
     ] {
         assert!(
-            matches!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none()),
+            matches!(parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none()),
             "{symbol}"
         );
     }
@@ -348,10 +364,10 @@ fn malformed_symbols_are_rejected() {
 fn forward_backrefs_are_rejected() {
     // A backref must point strictly before itself.
     assert!(
-        matches!(parse_bytes_with_budget(b"_RTB3_E", DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none())
+        matches!(parse_bytes_with_budget(b"_RTB3_E", crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none())
     );
     assert!(
-        matches!(parse_bytes_with_budget(b"_RB0_C3foo", DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none())
+        matches!(parse_bytes_with_budget(b"_RB0_C3foo", crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none())
     );
 }
 
@@ -422,7 +438,7 @@ fn punycode_identifiers() {
     check("_RCu3_a_Z", "punycode{a-Z}", "punycode{a-Z}");
     // An empty punycode part is not an identifier.
     assert!(
-        matches!(parse_bytes_with_budget(b"_RCu2_a_", DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none())
+        matches!(parse_bytes_with_budget(b"_RCu2_a_", crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none())
     );
 }
 
@@ -433,7 +449,7 @@ fn punycode_names_have_no_length_cap() {
     let symbol = alloc::format!("_RCu203_{}_ykr", "a".repeat(199));
     let expected = alloc::format!("{}é", "a".repeat(199));
     assert_eq!(
-        parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+        parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget())
             .unwrap()
             .to_string(),
         expected
@@ -463,11 +479,11 @@ fn splat_marker() {
     );
     // Only one marker may prefix a type.
     assert!(
-        matches!(parse_bytes_with_budget(b"_RMC0wwh", DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none())
+        matches!(parse_bytes_with_budget(b"_RMC0wwh", crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none())
     );
     // The marker is only valid in type position, not before a root path.
     assert!(
-        matches!(parse_bytes_with_budget(b"_RwC3foo", DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none())
+        matches!(parse_bytes_with_budget(b"_RwC3foo", crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none())
     );
 }
 
@@ -486,7 +502,7 @@ fn malformed_fn_and_dyn_symbols_are_rejected() {
         "_RMC0FG_RL1_hEu",
     ] {
         assert!(
-            matches!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none()),
+            matches!(parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none()),
             "{symbol}"
         );
     }
@@ -495,7 +511,8 @@ fn malformed_fn_and_dyn_symbols_are_rejected() {
 #[test]
 fn spans_point_into_the_symbol() {
     let symbol = "_RMC0ThmE";
-    let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+    let ast =
+        parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget()).unwrap();
     let tuple = ast.root().children().get(1).unwrap();
     let span = tuple.span().unwrap();
     assert_eq!(
@@ -514,7 +531,8 @@ fn spans_point_into_the_symbol() {
 #[test]
 fn text_borrows_the_input() {
     let symbol = "_RC3foo";
-    let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+    let ast =
+        parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget()).unwrap();
     assert!(matches!(
         ast.root().text(),
         Some(text) if text == b"foo"
@@ -525,17 +543,19 @@ fn text_borrows_the_input() {
 /// in half and the printer escapes the bytes instead of rejecting them.
 #[test]
 fn invalid_utf8_identifiers_are_escaped() {
-    let ast = parse_bytes_with_budget(b"_RC3f\xffo", DEFAULT_BUDGET).unwrap();
+    let ast =
+        parse_bytes_with_budget(b"_RC3f\xffo", crate::Scheme::RustV0.default_budget()).unwrap();
     assert_eq!(ast.root().text(), Some(&b"f\xffo"[..]));
     assert_eq!(ast.to_string(), "f\\xffo");
 
     // A length that splits a two-byte character is legal at this layer.
-    let ast = parse_bytes_with_budget(b"_RC1\xc3", DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget(b"_RC1\xc3", crate::Scheme::RustV0.default_budget()).unwrap();
     assert_eq!(ast.root().text(), Some(&b"\xc3"[..]));
     assert_eq!(ast.to_string(), "\\xc3");
 
     // Valid UTF-8 keeps printing verbatim.
-    let ast = parse_bytes_with_budget("_RC3fé".as_bytes(), DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget("_RC3fé".as_bytes(), crate::Scheme::RustV0.default_budget())
+        .unwrap();
     assert_eq!(ast.to_string(), "fé");
 }
 
@@ -543,15 +563,16 @@ fn invalid_utf8_identifiers_are_escaped() {
 #[test]
 fn backrefs_are_byte_offsets() {
     // `B4_` resolves to the `h` at encoding offset 5 and shares its node.
-    let ast = parse_bytes_with_budget(b"_RMC0TThB4_EE", DEFAULT_BUDGET).unwrap();
+    let ast =
+        parse_bytes_with_budget(b"_RMC0TThB4_EE", crate::Scheme::RustV0.default_budget()).unwrap();
     assert_eq!(ast.to_string(), "<((u8, u8),)>");
     // Offsetting the same reference by one byte no longer reaches it.
     assert!(
-        matches!(parse_bytes_with_budget(b"_RMC0TThB5_EE", DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none())
+        matches!(parse_bytes_with_budget(b"_RMC0TThB5_EE", crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none())
     );
     // A backref must point strictly before itself.
     assert!(
-        matches!(parse_bytes_with_budget(b"_RB1_C3foo", DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none())
+        matches!(parse_bytes_with_budget(b"_RB1_C3foo", crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none())
     );
 }
 
@@ -565,10 +586,10 @@ fn truncations_are_rejected() {
         b"_RIC0KRe616263_E",
     ] {
         for end in 0..symbol.len() {
-            let _ = parse_bytes_with_budget(&symbol[..end], DEFAULT_BUDGET);
+            let _ = parse_bytes_with_budget(&symbol[..end], crate::Scheme::RustV0.default_budget());
         }
         assert!(
-            matches!(parse_bytes_with_budget(&symbol[..symbol.len() - 1], DEFAULT_BUDGET).unwrap_err(), e if e.budget_kind().is_none()),
+            matches!(parse_bytes_with_budget(&symbol[..symbol.len() - 1], crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none()),
             "{symbol:?}"
         );
     }
@@ -576,7 +597,8 @@ fn truncations_are_rejected() {
 
 #[test]
 fn fn_dyn_and_pattern_nodes_are_inspectable() {
-    let ast = parse_bytes_with_budget(b"_RMC0FG_RL0_hEm", DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget(b"_RMC0FG_RL0_hEm", crate::Scheme::RustV0.default_budget())
+        .unwrap();
     let fn_node = ast.root().children().get(1).expect("fn type");
     assert_eq!(fn_node.kind(), Kind::Fn);
     let NodeData::Function {
@@ -597,7 +619,8 @@ fn fn_dyn_and_pattern_nodes_are_inspectable() {
     assert_eq!(children.get(0).unwrap().kind(), Kind::Ref);
     assert_eq!(children.get(1).unwrap().kind(), Kind::BasicType);
     // A bare `u` return keeps its node but is flagged as elided.
-    let ast = parse_bytes_with_budget(b"_RMC0FhEu", DEFAULT_BUDGET).unwrap();
+    let ast =
+        parse_bytes_with_budget(b"_RMC0FhEu", crate::Scheme::RustV0.default_budget()).unwrap();
     let fn_node = ast.root().children().get(1).expect("fn type");
     assert!(matches!(
         fn_node.data(),
@@ -608,7 +631,8 @@ fn fn_dyn_and_pattern_nodes_are_inspectable() {
     ));
     assert_eq!(fn_node.children().len(), 2);
 
-    let ast = parse_bytes_with_budget(b"_RMC0DG_C3fooEL_", DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget(b"_RMC0DG_C3fooEL_", crate::Scheme::RustV0.default_budget())
+        .unwrap();
     let dyn_node = ast.root().children().get(1).expect("dyn type");
     assert_eq!(dyn_node.kind(), Kind::Dyn);
     assert_eq!(dyn_node.data(), NodeData::Binder(1));
@@ -617,7 +641,8 @@ fn fn_dyn_and_pattern_nodes_are_inspectable() {
     assert_eq!(children.get(0).unwrap().kind(), Kind::DynTrait);
     assert_eq!(children.get(1).unwrap().kind(), Kind::Lifetime);
 
-    let ast = parse_bytes_with_budget(b"_RMC0WmRm1_m9_", DEFAULT_BUDGET).unwrap();
+    let ast =
+        parse_bytes_with_budget(b"_RMC0WmRm1_m9_", crate::Scheme::RustV0.default_budget()).unwrap();
     let pattern_type = ast.root().children().get(1).expect("pattern type");
     assert_eq!(pattern_type.kind(), Kind::PatternType);
     let pattern = pattern_type.children().get(1).expect("pattern");
@@ -627,7 +652,8 @@ fn fn_dyn_and_pattern_nodes_are_inspectable() {
 
 #[test]
 fn ast_is_inspectable() {
-    let ast = parse_bytes_with_budget(b"_RIC0hKj4_E", DEFAULT_BUDGET).unwrap();
+    let ast =
+        parse_bytes_with_budget(b"_RIC0hKj4_E", crate::Scheme::RustV0.default_budget()).unwrap();
     let root = ast.root();
     assert_eq!(root.kind(), Kind::GenericArgs);
     assert_eq!(root.children().len(), 3);
@@ -653,8 +679,11 @@ fn alternating_productions_at_one_offset_reuse_its_cache_entry() {
     // The cache is bounded by the input length, not by the work spent
     // re-entering one offset as different productions.
     let symbol = b"_RNvC1a1b";
-    let limits = ParserLimits::from_effective(DEFAULT_BUDGET, true);
-    let mut state = State::new(limits.cursor());
+    let limits = ParseLimits::new(
+        crate::Scheme::RustV0.default_budget(),
+        crate::Scheme::RustV0,
+    );
+    let mut state = State::new(Limits::input_only(limits.input));
     let input = Cursor::new(symbol, 0, &mut state).unwrap();
     let (mut arena, mut scratch) = (Arena::default(), Scratch::default());
     let mut parser = Parser::new(input, 2, limits, &mut arena, &mut scratch).unwrap();

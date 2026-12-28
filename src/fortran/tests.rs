@@ -1,3 +1,4 @@
+use crate::budget::DEFAULT_INPUT;
 use alloc::string::ToString;
 
 use super::*;
@@ -5,10 +6,12 @@ use super::*;
 #[test]
 fn shape_errors_reject_the_whole_symbol() {
     // The grammar classifies the whole symbol, so a rejection has no offset.
-    let error = parse_bytes_with_budget(b"foo", DEFAULT_BUDGET).unwrap_err();
+    let error =
+        parse_bytes_with_budget(b"foo", crate::Scheme::Fortran.default_budget()).unwrap_err();
     assert_eq!(error.kind(), crate::ParseErrorKind::NotThisScheme);
     assert_eq!(error.offset(), None);
-    let error = parse_bytes_with_budget(b"__m_MOD_", DEFAULT_BUDGET).unwrap_err();
+    let error =
+        parse_bytes_with_budget(b"__m_MOD_", crate::Scheme::Fortran.default_budget()).unwrap_err();
     assert_eq!(error.kind(), crate::ParseErrorKind::Invalid);
     assert_eq!(error.offset(), None);
 }
@@ -33,7 +36,7 @@ fn parses_module_symbols() {
         ("__m_MOD_od_x", "m.od_x"),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Fortran.default_budget())
                 .unwrap()
                 .to_string(),
             expected,
@@ -55,7 +58,7 @@ fn parses_external_names() {
         ("x1__", "x1_"),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Fortran.default_budget())
                 .unwrap()
                 .to_string(),
             expected,
@@ -67,7 +70,7 @@ fn parses_external_names() {
 #[test]
 fn parses_main_program() {
     assert_eq!(
-        parse_bytes_with_budget(b"MAIN__", DEFAULT_BUDGET)
+        parse_bytes_with_budget(b"MAIN__", crate::Scheme::Fortran.default_budget())
             .unwrap()
             .to_string(),
         "main"
@@ -77,13 +80,16 @@ fn parses_main_program() {
 #[test]
 fn strips_platform_underscore_on_module_form() {
     assert_eq!(
-        parse_bytes_with_budget(b"___fprobe_MOD_add", DEFAULT_BUDGET)
-            .unwrap()
-            .to_string(),
+        parse_bytes_with_budget(
+            b"___fprobe_MOD_add",
+            crate::Scheme::Fortran.default_budget()
+        )
+        .unwrap()
+        .to_string(),
         "fprobe.add"
     );
     assert_eq!(
-        parse_bytes_with_budget(b"___m_MOD_x", DEFAULT_BUDGET)
+        parse_bytes_with_budget(b"___m_MOD_x", crate::Scheme::Fortran.default_budget())
             .unwrap()
             .to_string(),
         "m.x"
@@ -93,21 +99,30 @@ fn strips_platform_underscore_on_module_form() {
 #[test]
 fn strips_linker_decorations() {
     assert_eq!(
-        parse_bytes_with_budget(b"__m_MOD_x.llvm.1234", DEFAULT_BUDGET)
-            .unwrap()
-            .to_string(),
+        parse_bytes_with_budget(
+            b"__m_MOD_x.llvm.1234",
+            crate::Scheme::Fortran.default_budget()
+        )
+        .unwrap()
+        .to_string(),
         "m.x"
     );
     assert_eq!(
-        parse_bytes_with_budget(b"__m_MOD_x@@GFORTRAN_1", DEFAULT_BUDGET)
-            .unwrap()
-            .to_string(),
+        parse_bytes_with_budget(
+            b"__m_MOD_x@@GFORTRAN_1",
+            crate::Scheme::Fortran.default_budget()
+        )
+        .unwrap()
+        .to_string(),
         "m.x"
     );
     assert_eq!(
-        parse_bytes_with_budget(b"ext_sub_@@GFORTRAN_1", DEFAULT_BUDGET)
-            .unwrap()
-            .to_string(),
+        parse_bytes_with_budget(
+            b"ext_sub_@@GFORTRAN_1",
+            crate::Scheme::Fortran.default_budget()
+        )
+        .unwrap()
+        .to_string(),
         "ext_sub"
     );
 }
@@ -144,7 +159,7 @@ fn parses_derived_type_helpers() {
         ),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Fortran.default_budget())
                 .unwrap()
                 .to_string(),
             expected,
@@ -170,7 +185,8 @@ fn rejects_unreadable_derived_type_helpers() {
         "__outer._MOD_x",
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_err(),
+            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Fortran.default_budget())
+                .is_err(),
             "{symbol:?} should be rejected"
         );
     }
@@ -187,7 +203,8 @@ fn rejects_ambiguous_external_names() {
         "a_b__",
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_err(),
+            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Fortran.default_budget())
+                .is_err(),
             "{symbol} should be rejected"
         );
     }
@@ -226,7 +243,8 @@ fn rejects_foreign_and_unsupported_forms() {
         "__m_MOD_x_MOD_y",
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_err(),
+            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Fortran.default_budget())
+                .is_err(),
             "{symbol:?} should be rejected"
         );
     }
@@ -236,7 +254,8 @@ fn rejects_foreign_and_unsupported_forms() {
 fn rejects_malformed_names() {
     for symbol in ["", "_", "__", "___", "MOD", "1x_"] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_err(),
+            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Fortran.default_budget())
+                .is_err(),
             "{symbol:?} should be rejected"
         );
     }
@@ -245,30 +264,32 @@ fn rejects_malformed_names() {
 #[test]
 fn rejects_invalid_utf8() {
     // A module shape is claimed by detection, then rejected on parse.
-    assert!(parse_bytes_with_budget(b"__m_MOD_x\x80", DEFAULT_BUDGET).is_err());
-    assert!(parse_bytes_with_budget(b"ext\x80_", DEFAULT_BUDGET).is_err());
+    assert!(
+        parse_bytes_with_budget(b"__m_MOD_x\x80", crate::Scheme::Fortran.default_budget()).is_err()
+    );
+    assert!(parse_bytes_with_budget(b"ext\x80_", crate::Scheme::Fortran.default_budget()).is_err());
     assert!(!is_fortran(b"ext\x80_"));
 }
 
 #[test]
 fn budgets_are_enforced() {
-    let long = "a".repeat(MAX_INPUT_LEN + 1);
+    let long = "a".repeat(DEFAULT_INPUT + 1);
     assert!(
-        matches!(parse_bytes_with_budget(long.as_bytes(), DEFAULT_BUDGET), Err(e) if e.budget_kind().is_some())
+        matches!(parse_bytes_with_budget(long.as_bytes(), crate::Scheme::Fortran.default_budget()), Err(e) if e.budget_kind().is_some())
     );
     let long_module = alloc::format!("__m_MOD_{long}");
     assert!(
-        matches!(parse_bytes_with_budget(long_module.as_bytes(), DEFAULT_BUDGET), Err(e) if e.budget_kind().is_some())
+        matches!(parse_bytes_with_budget(long_module.as_bytes(), crate::Scheme::Fortran.default_budget()), Err(e) if e.budget_kind().is_some())
     );
     assert!(!is_fortran(long_module.as_bytes()));
     // The longest accepted name still parses.
-    let limit = alloc::format!("{}_", "a".repeat(MAX_INPUT_LEN - 1));
+    let limit = alloc::format!("{}_", "a".repeat(DEFAULT_INPUT - 1));
     assert_eq!(
-        parse_bytes_with_budget(limit.as_bytes(), DEFAULT_BUDGET)
+        parse_bytes_with_budget(limit.as_bytes(), crate::Scheme::Fortran.default_budget())
             .unwrap()
             .to_string()
             .len(),
-        MAX_INPUT_LEN - 1
+        DEFAULT_INPUT - 1
     );
 }
 
@@ -321,7 +342,9 @@ fn the_tree_can_be_inspected() {
         ("ext_sub_", Kind::External, NodeData::None, &[]),
         ("MAIN__", Kind::Main, NodeData::None, &[]),
     ] {
-        let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+        let ast =
+            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Fortran.default_budget())
+                .unwrap();
         let root = ast.root();
         assert_eq!((root.kind(), root.data()), (kind, data), "{symbol}");
         assert_eq!(root.text().is_some(), root.is_leaf(), "{symbol}");

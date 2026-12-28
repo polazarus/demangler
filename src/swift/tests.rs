@@ -1,3 +1,4 @@
+use crate::budget::{DEFAULT_EXPANSION_BYTES, SWIFT_DEFAULT_EXPANSION_VISITS};
 use alloc::borrow::ToOwned;
 use alloc::format;
 use alloc::string::String;
@@ -7,7 +8,11 @@ use super::*;
 
 #[test]
 fn ast_is_inspectable() {
-    let ast = parse_bytes_with_budget(b"$s4main3fooyySiF", DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget(
+        b"$s4main3fooyySiF",
+        crate::Scheme::SwiftStable.default_budget(),
+    )
+    .unwrap();
     assert_eq!(ast.root().kind(), Kind::TopLevel);
 
     let mut stack = std::vec![ast.root()];
@@ -38,7 +43,11 @@ fn envelope_bounds_rendered_bytes() {
         "_TtGSqGSaC5sugar7MyClass__",
         long_subset.as_str(),
     ] {
-        let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap();
+        let ast = parse_bytes_with_budget(
+            symbol.as_bytes(),
+            crate::Scheme::SwiftStable.default_budget(),
+        )
+        .unwrap();
         let mut out = String::new();
         ast.print(&mut out).unwrap();
         assert!(
@@ -70,7 +79,10 @@ fn corpus_print_envelope_holds() {
             if symbol.is_empty() || symbol.starts_with('#') {
                 continue;
             }
-            let Ok(ast) = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET) else {
+            let Ok(ast) = parse_bytes_with_budget(
+                symbol.as_bytes(),
+                crate::Scheme::SwiftStable.default_budget(),
+            ) else {
                 continue;
             };
             let mut out = String::new();
@@ -97,17 +109,17 @@ fn corpus_print_envelope_holds() {
             // The accepted tree must also fit the default expansion gates,
             // so the corpus never relies on a raised budget.
             assert!(
-                envelope.visits <= node::DEFAULT_EXPANSION_VISITS,
+                envelope.visits <= SWIFT_DEFAULT_EXPANSION_VISITS,
                 "{symbol}: {} visits > the default gate",
                 envelope.visits
             );
             assert!(
-                envelope.bytes <= node::DEFAULT_EXPANSION_BYTES,
+                envelope.bytes <= DEFAULT_EXPANSION_BYTES,
                 "{symbol}: {} bytes > the default gate",
                 envelope.bytes
             );
             assert!(
-                envelope.depth <= MAX_PRINT_DEPTH,
+                envelope.depth as usize <= MAX_PRINT_DEPTH,
                 "{symbol}: depth {} > the printability ceiling",
                 envelope.depth
             );
@@ -120,34 +132,47 @@ fn corpus_print_envelope_holds() {
 #[test]
 fn ast_reports_the_mangling_family() {
     assert_eq!(
-        parse_bytes_with_budget(b"$s4main3fooyySiF", DEFAULT_BUDGET)
-            .unwrap()
-            .encoding(),
+        parse_bytes_with_budget(
+            b"$s4main3fooyySiF",
+            crate::Scheme::SwiftStable.default_budget()
+        )
+        .unwrap()
+        .encoding(),
         Encoding::Stable
     );
     assert_eq!(
-        parse_bytes_with_budget(b"_T03foo3barC3basyAA3zimCAE_tFTo", DEFAULT_BUDGET)
-            .unwrap()
-            .encoding(),
+        parse_bytes_with_budget(
+            b"_T03foo3barC3basyAA3zimCAE_tFTo",
+            crate::Scheme::SwiftStable.default_budget()
+        )
+        .unwrap()
+        .encoding(),
         Encoding::Stable
     );
     assert_eq!(
-        parse_bytes_with_budget(b"_TtSi", DEFAULT_BUDGET)
+        parse_bytes_with_budget(b"_TtSi", crate::Scheme::SwiftStable.default_budget())
             .unwrap()
             .encoding(),
         Encoding::Legacy
     );
     assert_eq!(
-        parse_bytes_with_budget(b"_TF3foog3barSi", DEFAULT_BUDGET)
-            .unwrap()
-            .encoding(),
+        parse_bytes_with_budget(
+            b"_TF3foog3barSi",
+            crate::Scheme::SwiftStable.default_budget()
+        )
+        .unwrap()
+        .encoding(),
         Encoding::Legacy
     );
 }
 
 #[test]
 fn a_cloned_ast_is_a_tree_of_its_own() {
-    let ast = parse_bytes_with_budget(b"$s4main3fooyySiF", DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget(
+        b"$s4main3fooyySiF",
+        crate::Scheme::SwiftStable.default_budget(),
+    )
+    .unwrap();
     let cloned = ast.clone();
     assert_eq!(ast.root(), ast.root());
     assert_ne!(ast.root(), cloned.root());
@@ -161,7 +186,13 @@ fn deep_iterative_wrappers_are_rejected_without_stack_overflow() {
     let symbol = std::format!("$sSi{}", "h".repeat(0xFFFE));
     let parsed = std::thread::Builder::new()
         .stack_size(64 * 1024)
-        .spawn(move || parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_err())
+        .spawn(move || {
+            parse_bytes_with_budget(
+                symbol.as_bytes(),
+                crate::Scheme::SwiftStable.default_budget(),
+            )
+            .is_err()
+        })
         .expect("spawn")
         .join()
         .expect("join");
@@ -170,7 +201,11 @@ fn deep_iterative_wrappers_are_rejected_without_stack_overflow() {
 
 #[test]
 fn node_handles_and_payloads_are_inspectable() {
-    let ast = parse_bytes_with_budget(b"$s4main3fooyySiFyyXEfU_TA.1", DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget(
+        b"$s4main3fooyySiFyyXEfU_TA.1",
+        crate::Scheme::SwiftStable.default_budget(),
+    )
+    .unwrap();
     let root = ast.root();
     assert_eq!(root.kind(), Kind::TopLevel);
     assert!(matches!(root.data(), NodeData::None));

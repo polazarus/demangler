@@ -1,26 +1,5 @@
 use super::*;
 
-#[cfg(any(
-    feature = "rust",
-    feature = "swift",
-    feature = "go",
-    feature = "objc",
-    feature = "kotlin-native",
-    feature = "d",
-    feature = "jni",
-    feature = "ada",
-    feature = "fortran",
-    feature = "delphi",
-    feature = "ocaml"
-))]
-#[test]
-fn clamp_resolves_every_dimension_state() {
-    assert_eq!(clamp(Some(Limit::Bounded(5)), 10, 20), 5);
-    assert_eq!(clamp(Some(Limit::Bounded(50)), 10, 20), 20);
-    assert_eq!(clamp(Some(Limit::Unbounded), 10, 20), 10);
-    assert_eq!(clamp(None, 30, 20), 20);
-}
-
 #[test]
 fn a_new_budget_leaves_every_dimension_at_its_default() {
     let budget = Budget::new();
@@ -408,196 +387,6 @@ fn cpp_work_default_is_the_derived_ceiling() {
     }
 }
 
-#[cfg(feature = "rust")]
-#[test]
-fn rust_defaults_mirror_the_backend_constants() {
-    let legacy = Scheme::RustLegacy.default_overrides();
-    assert_eq!(legacy.input_bytes, Some(crate::rust::MAX_INPUT_LEN));
-    assert_eq!(legacy.parse_depth, None);
-    assert_eq!(legacy.work, Some(crate::rust::MAX_WORK));
-    assert_eq!(legacy.nodes, Some(crate::rust::MAX_NODES));
-    assert_eq!(legacy.expansion_visits, Some(RUST_DEFAULT_EXPANSION_VISITS));
-    assert_eq!(legacy.expansion_bytes, Some(DEFAULT_EXPANSION_BYTES));
-
-    let v0 = Scheme::RustV0.default_overrides();
-    assert_eq!(v0.input_bytes, Some(crate::rust::MAX_INPUT_LEN));
-    assert_eq!(v0.parse_depth, Some(crate::rust::MAX_DEPTH as usize));
-    assert_eq!(v0.work, Some(crate::rust::MAX_WORK));
-    assert_eq!(v0.nodes, Some(crate::rust::MAX_NODES));
-    assert_eq!(v0.expansion_visits, Some(RUST_DEFAULT_EXPANSION_VISITS));
-    assert_eq!(v0.expansion_bytes, Some(DEFAULT_EXPANSION_BYTES));
-}
-
-#[cfg(feature = "swift")]
-#[test]
-fn swift_defaults_mirror_the_backend_constants() {
-    for scheme in [Scheme::SwiftStable, Scheme::SwiftLegacy] {
-        let budget = scheme.default_overrides();
-        assert_eq!(budget.input_bytes, Some(crate::swift::MAX_INPUT_LEN));
-        assert_eq!(budget.parse_depth, Some(crate::swift::MAX_DEPTH as usize));
-        assert_eq!(budget.work, Some(crate::swift::WORK_BUDGET as usize));
-        assert_eq!(budget.nodes, Some(crate::swift::MAX_NODES));
-        assert_eq!(
-            budget.expansion_visits,
-            Some(SWIFT_DEFAULT_EXPANSION_VISITS)
-        );
-        assert_eq!(budget.expansion_bytes, Some(DEFAULT_EXPANSION_BYTES));
-    }
-}
-
-#[cfg(feature = "_cpp")]
-#[test]
-fn cpp_work_default_mirrors_the_backend_constant() {
-    assert_eq!(CPP_DEFAULT_WORK, crate::cpp::DEFAULT_WORK);
-}
-
-#[cfg(feature = "_cpp")]
-#[test]
-fn cpp_input_default_mirrors_the_backend_constant() {
-    for scheme in [
-        Scheme::CppItanium,
-        Scheme::CppMsvc,
-        Scheme::CppGnuV2,
-        Scheme::CppArm,
-        Scheme::CppEdg,
-        Scheme::CppHp,
-    ] {
-        assert_eq!(
-            scheme.default_overrides().input_bytes,
-            Some(crate::cpp::MAX_INPUT_LEN),
-            "{scheme}"
-        );
-    }
-}
-
-#[cfg(feature = "cpp-gnu-v2")]
-#[test]
-fn legacy_cpp_defaults_mirror_the_backend_constants() {
-    for scheme in [
-        Scheme::CppGnuV2,
-        Scheme::CppArm,
-        Scheme::CppEdg,
-        Scheme::CppHp,
-    ] {
-        let budget = scheme.default_overrides();
-        assert_eq!(
-            budget.parse_depth,
-            Some(crate::cpp::legacy::MAX_DEPTH as usize)
-        );
-        assert_eq!(budget.nodes, Some(crate::cpp::legacy::MAX_NODES as usize));
-        assert_eq!(
-            budget.expansion_visits,
-            Some(LEGACY_DEFAULT_EXPANSION_VISITS)
-        );
-    }
-}
-
-#[cfg(feature = "go")]
-#[test]
-fn go_defaults_mirror_the_backend_constants() {
-    let budget = Scheme::Go.default_overrides();
-    assert_eq!(budget.input_bytes, Some(crate::go::MAX_INPUT_LEN));
-    assert_eq!(budget.parse_depth, Some(crate::go::MAX_DEPTH));
-    assert_eq!(budget.work, Some(crate::go::MAX_WORK));
-}
-
-#[cfg(feature = "objc")]
-#[test]
-fn objc_defaults_mirror_the_backend_constants() {
-    let budget = Scheme::ObjC.default_overrides();
-    assert_eq!(budget.input_bytes, Some(crate::objc::MAX_INPUT_LEN));
-    assert_eq!(budget.parse_depth, Some(crate::objc::MAX_DEPTH));
-    assert_eq!(budget.work, Some(crate::objc::MAX_WORK));
-}
-
-#[cfg(feature = "kotlin-native")]
-#[test]
-fn kotlin_native_defaults_mirror_the_backend_constants() {
-    let budget = Scheme::KotlinNative.default_overrides();
-    assert_eq!(
-        budget.input_bytes,
-        Some(crate::kotlin_native::MAX_INPUT_LEN)
-    );
-    assert_eq!(budget.parse_depth, Some(crate::kotlin_native::MAX_DEPTH));
-    assert_eq!(budget.work, Some(crate::kotlin_native::MAX_WORK));
-}
-
-#[cfg(feature = "d")]
-#[test]
-fn d_defaults_mirror_the_backend_constants() {
-    let budget = Scheme::D.default_overrides();
-    assert_eq!(budget.input_bytes, Some(crate::d::MAX_INPUT_LEN));
-    assert_eq!(budget.parse_depth, Some(crate::d::MAX_DEPTH));
-    assert_eq!(budget.work, Some(crate::d::MAX_WORK));
-    assert_eq!(budget.nodes, Some(crate::d::MAX_NODES));
-    assert_eq!(budget.expansion_visits, Some(D_DEFAULT_EXPANSION_VISITS));
-    assert_eq!(budget.expansion_bytes, Some(D_DEFAULT_EXPANSION_BYTES));
-
-    // The D parser clamps every dimension to the ceilings the policy table
-    // reports, so the two tables cannot drift apart.
-    let hard = Scheme::D.hard_budget();
-    assert_eq!(hard.input_bytes, Some(Limit::Bounded(HARD_INPUT)));
-    assert_eq!(hard.parse_depth, Some(Limit::Bounded(HARD_DEPTH)));
-    assert_eq!(hard.work, Some(Limit::Bounded(HARD_WORK)));
-    assert_eq!(hard.nodes, Some(Limit::Bounded(HARD_NODES)));
-    assert_eq!(
-        hard.expansion_visits,
-        Some(Limit::Bounded(D_HARD_EXPANSION_VISITS))
-    );
-    assert_eq!(
-        hard.expansion_bytes,
-        Some(Limit::Bounded(HARD_EXPANSION_BYTES))
-    );
-}
-
-#[cfg(feature = "jni")]
-#[test]
-fn jni_defaults_mirror_the_backend_constants() {
-    let budget = Scheme::Jni.default_overrides();
-    assert_eq!(budget.input_bytes, Some(crate::jni::MAX_INPUT_LEN));
-    assert_eq!(budget.parse_depth, Some(crate::jni::MAX_DEPTH));
-    assert_eq!(budget.work, Some(crate::jni::MAX_WORK));
-}
-
-#[cfg(feature = "ada")]
-#[test]
-fn ada_defaults_mirror_the_backend_constants() {
-    let budget = Scheme::Ada.default_overrides();
-    assert_eq!(budget.input_bytes, Some(crate::ada::MAX_INPUT_LEN));
-    assert_eq!(budget.work, Some(crate::ada::MAX_WORK));
-    // The flat grammar has no depth dimension.
-    assert_eq!(budget.parse_depth, None);
-}
-
-#[cfg(feature = "fortran")]
-#[test]
-fn fortran_defaults_mirror_the_backend_constants() {
-    let budget = Scheme::Fortran.default_overrides();
-    assert_eq!(budget.input_bytes, Some(crate::fortran::MAX_INPUT_LEN));
-    assert_eq!(budget.parse_depth, None);
-    assert_eq!(budget.work, Some(crate::fortran::MAX_WORK));
-}
-
-#[cfg(feature = "delphi")]
-#[test]
-fn delphi_defaults_mirror_the_backend_constants() {
-    let budget = Scheme::Delphi.default_overrides();
-    assert_eq!(budget.input_bytes, Some(crate::delphi::MAX_INPUT_LEN));
-    assert_eq!(budget.work, Some(crate::delphi::MAX_WORK));
-    // The flat grammar has no depth dimension.
-    assert_eq!(budget.parse_depth, None);
-}
-
-#[cfg(feature = "ocaml")]
-#[test]
-fn ocaml_defaults_mirror_the_backend_constants() {
-    let budget = Scheme::OCaml.default_overrides();
-    assert_eq!(budget.input_bytes, Some(crate::ocaml::MAX_INPUT_LEN));
-    assert_eq!(budget.work, Some(crate::ocaml::MAX_WORK));
-    // The flat grammar has no depth dimension.
-    assert_eq!(budget.parse_depth, None);
-}
-
 #[test]
 fn public_default_budget_is_the_resolved_empty_budget() {
     for &scheme in Scheme::ALL {
@@ -612,4 +401,53 @@ fn public_default_budget_is_the_resolved_empty_budget() {
             "{scheme}"
         );
     }
+}
+
+/// The table is the only place that holds these numbers, so changing one is a
+/// decision that shows here too.
+#[test]
+fn the_defaults_are_pinned() {
+    use Scheme::{
+        Ada, CppArm, CppEdg, CppGnuV2, CppHp, CppItanium, CppMsvc, D, Delphi, Fortran, Go, Jni,
+        KotlinNative, OCaml, ObjC, RustLegacy, RustV0, SwiftLegacy, SwiftStable,
+    };
+    let rows: [(&[Scheme], _, _, _); 9] = [
+        (
+            &[CppItanium, CppMsvc],
+            Some(256),
+            2_101_248,
+            Some(16 * 1024),
+        ),
+        (
+            &[CppGnuV2, CppArm, CppEdg, CppHp],
+            Some(64),
+            2_101_248,
+            Some(4 * 1024),
+        ),
+        (&[RustLegacy], None, 200_000, Some(64 * 1024)),
+        (&[RustV0], Some(500), 200_000, Some(64 * 1024)),
+        (
+            &[SwiftStable, SwiftLegacy],
+            Some(96),
+            200_000,
+            Some(512 * 1024),
+        ),
+        (&[D], Some(64), 1024 * 1024, Some(256 * 1024)),
+        (&[Go, KotlinNative, Jni], Some(32), 512 * 1024, None),
+        (&[ObjC], Some(1), 512 * 1024, None),
+        (&[Ada, Fortran, Delphi, OCaml], None, 512 * 1024, None),
+    ];
+    let mut seen = 0;
+    for (schemes, depth, work, nodes) in rows {
+        for &scheme in schemes {
+            let budget = scheme.default_overrides();
+            assert_eq!(budget.input_bytes, Some(64 * 1024), "{scheme}");
+            assert_eq!(budget.parse_depth, depth, "{scheme}");
+            assert_eq!(budget.work, Some(work), "{scheme}");
+            assert_eq!(budget.nodes, nodes, "{scheme}");
+            seen += 1;
+        }
+    }
+    // Plain C and unknown names have no parser.
+    assert_eq!(seen + 2, Scheme::ALL.len());
 }

@@ -15,28 +15,11 @@
 
 use alloc::vec::Vec;
 
-use crate::budget::{EffectiveBudget, clamp};
-use crate::parse::Limits;
+use crate::budget::ParseLimits;
 use crate::{BudgetKind, ParseError};
 
 use super::arena::{Arena, Text, Tree};
 use crate::arena::NodeId;
-
-/// Default maximum nesting depth of the parser.
-///
-/// Matches `rustc-demangle`'s `MAX_DEPTH`, so at the default budget the
-/// in-tree parser accepts exactly the nesting the reference decoder accepts.
-/// Deeper input is rejected with a [`BudgetKind::ParseDepth`] budget error
-/// instead of overflowing the stack. A [`crate::Demangler`] budget may raise it up to
-/// `HARD_DEPTH`.
-pub const MAX_DEPTH: u32 = 500;
-
-/// Default maximum number of nodes a single symbol may produce.
-pub const MAX_NODES: usize = 0x0001_0000;
-
-/// Default maximum number of parser work units (production entries, nodes
-/// created and backrefs resolved).
-pub const MAX_WORK: usize = 200_000;
 
 /// AST printability limit: the deepest tree the recursive printer may descend
 /// into.
@@ -49,129 +32,7 @@ pub const MAX_WORK: usize = 200_000;
 /// caller's `parse_depth`, because back references can nest a tree deeper
 /// than the parse recursed. The printer itself has no depth, visit or output
 /// limit.
-pub const MAX_PRINT_DEPTH: u32 = HARD_DEPTH;
-
-/// Default expansion visit allowance of the Rust parsers.
-///
-/// One shared child counts once per reference, so a small DAG can expand into
-/// many printed nodes. [`crate::rust::parse`] keeps this default; a
-/// [`crate::Budget`] may lower or raise it within `HARD_EXPANSION_VISITS`.
-pub const DEFAULT_EXPANSION_VISITS: usize = 4_000_000;
-
-/// Default rendered-byte estimate of the Rust parsers: 1 MiB.
-///
-/// The estimate is a proven upper bound on the bytes the printer writes for an
-/// accepted tree, not an exact size. A [`crate::Budget`] may lower or raise it
-/// within `HARD_EXPANSION_BYTES`.
-pub const DEFAULT_EXPANSION_BYTES: usize = 1 << 20;
-
-/// Hard expansion visit ceiling.
-const HARD_EXPANSION_VISITS: usize = 16_000_000;
-
-/// Hard rendered-byte estimate ceiling: 64 MiB.
-const HARD_EXPANSION_BYTES: usize = 64 * 1024 * 1024;
-
-/// Default maximum accepted input length.
-///
-/// Every parser allocation is proportional to the input: the v0 offset cache,
-/// the legacy element list and the node vectors. Capping the input at 64 KiB
-/// keeps those allocations small even when the caller passes untrusted data;
-/// real mangled names are far shorter. A [`crate::Demangler`] budget may raise
-/// it up to `HARD_INPUT_LEN`, or `HARD_INPUT_LEN_V0` for v0.
-pub const MAX_INPUT_LEN: usize = 64 * 1024;
-
-/// Hard input ceiling of the legacy encoding.
-///
-/// Bounds the offset, element and node vectors a parse of untrusted bytes may
-/// allocate, whatever the caller asks for.
-const HARD_INPUT_LEN: usize = 16 * 1024 * 1024;
-
-/// Hard input ceiling of the v0 encoding.
-///
-/// v0 keeps a checkpoint and a cache entry per input byte, so its ceiling is
-/// memory-derived and much tighter than `HARD_INPUT_LEN`.
-const HARD_INPUT_LEN_V0: usize = 1024 * 1024;
-
-/// Hard parser depth ceiling: bounds the recursion stack of the v0 parser and,
-/// as [`MAX_PRINT_DEPTH`], of the printer. The recursive printer descends
-/// about two frames per level, which keeps it below the generic 1024.
-const HARD_DEPTH: u32 = 512;
-
-/// Hard parser work ceiling.
-const HARD_WORK: usize = 64 * 1024 * 1024;
-
-/// Hard node ceiling: bounds the nodes one parse may allocate.
-const HARD_NODES: usize = 1024 * 1024;
-
-/// The limits one parse enforces, resolved from a [`crate::Budget`].
-///
-/// Every value is already clamped to the hard ceiling of its dimension, so an
-/// allocation or a recursive descent stays bounded whatever the caller asks
-/// for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct ParserLimits {
-    /// Maximum accepted input length in bytes.
-    pub(super) input: usize,
-    /// Maximum parser nesting depth.
-    pub(super) depth: u32,
-    /// Maximum parser work units.
-    pub(super) work: usize,
-    /// Maximum nodes one parse may allocate.
-    pub(super) nodes: usize,
-    /// Maximum expansion visits one accepted tree may reach.
-    pub(super) expansion_visits: usize,
-    /// Maximum rendered-byte estimate one accepted tree may reach.
-    pub(super) expansion_bytes: usize,
-}
-
-impl ParserLimits {
-    /// Resolve a scheme budget for a parse of the `v0` encoding.
-    ///
-    /// An absent dimension keeps its compiled-in default, and every dimension
-    /// is clamped to this module's hard ceiling.
-    pub(super) fn from_effective(budget: EffectiveBudget, v0: bool) -> Self {
-        let input_ceiling = if v0 {
-            HARD_INPUT_LEN_V0
-        } else {
-            HARD_INPUT_LEN
-        };
-        Self {
-            input: clamp(budget.input_bytes, MAX_INPUT_LEN, input_ceiling),
-            depth: u32::try_from(clamp(
-                budget.parse_depth,
-                MAX_DEPTH as usize,
-                HARD_DEPTH as usize,
-            ))
-            .unwrap_or(HARD_DEPTH),
-            work: clamp(budget.work, MAX_WORK, HARD_WORK),
-            nodes: clamp(budget.nodes, MAX_NODES, HARD_NODES),
-            expansion_visits: clamp(
-                budget.expansion_visits,
-                DEFAULT_EXPANSION_VISITS,
-                HARD_EXPANSION_VISITS,
-            ),
-            expansion_bytes: clamp(
-                budget.expansion_bytes,
-                DEFAULT_EXPANSION_BYTES,
-                HARD_EXPANSION_BYTES,
-            ),
-        }
-    }
-
-    /// Limits handed to the shared byte cursor.
-    ///
-    /// The cursor enforces the input length and is the only reader of the
-    /// symbol bytes. The work, node and depth budgets stay with [`Builder`]
-    /// and the parsers' own depth counters, which report them as budget
-    /// errors, so the cursor's work and depth counters never bind.
-    pub(super) fn cursor(&self) -> Limits {
-        Limits {
-            input: u32::try_from(self.input).unwrap_or(u32::MAX),
-            depth: u16::try_from(self.depth).unwrap_or(u16::MAX),
-            work: u32::MAX,
-        }
-    }
-}
+pub const MAX_PRINT_DEPTH: usize = crate::budget::HARD_DEPTH_RUST;
 
 /// A byte range in the original symbol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -526,7 +387,7 @@ impl<'p> Builder<'p> {
     /// A builder of a new graph in `arena`, with the parse's work and node
     /// ceilings.
     pub(super) fn new(
-        limits: ParserLimits,
+        limits: ParseLimits,
         arena: &'p mut Arena,
         stack: &'p mut Vec<NodeId>,
     ) -> Self {

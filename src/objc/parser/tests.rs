@@ -1,11 +1,14 @@
+use crate::budget::{DEFAULT_INPUT, ParseLimits};
 use alloc::string::ToString;
 
 use super::*;
-use crate::objc::{DEFAULT_BUDGET, MAX_INPUT_LEN};
 
 /// Parse with the compiled-in budget, the way the public entry point does.
 fn parse_with(symbol: &[u8]) -> Result<Ast<'_>, ParseError> {
-    parse_bytes(symbol, ParseLimits::from_effective(DEFAULT_BUDGET))
+    parse_bytes(
+        symbol,
+        ParseLimits::new(crate::Scheme::ObjC.default_budget(), crate::Scheme::ObjC),
+    )
 }
 
 fn text(symbol: &str) -> alloc::string::String {
@@ -28,9 +31,12 @@ fn byte_path_matches_the_text_path() {
     ] {
         assert_eq!(
             text(symbol),
-            crate::objc::parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
-                .unwrap()
-                .to_string()
+            crate::objc::parse_bytes_with_budget(
+                symbol.as_bytes(),
+                crate::Scheme::ObjC.default_budget()
+            )
+            .unwrap()
+            .to_string()
         );
     }
 }
@@ -66,7 +72,7 @@ fn valid_utf8_names_stay_verbatim() {
 #[test]
 fn budgets_are_enforced_on_bytes() {
     let mut symbol = b"_OBJC_CLASS_$_".to_vec();
-    symbol.resize(MAX_INPUT_LEN + 1, b'a');
+    symbol.resize(DEFAULT_INPUT + 1, b'a');
     assert!(matches!(parse_with(&symbol).unwrap_err(), e if e.budget_kind().is_some()));
     assert!(
         matches!(parse_with(b"-[Foo bar[[]]]").unwrap_err(), e if e.budget_kind() == Some(BudgetKind::ParseDepth))

@@ -1,8 +1,14 @@
+use crate::budget::{
+    DEFAULT_INPUT, HARD_DEPTH_SWIFT, HARD_EXPANSION_BYTES, HARD_EXPANSION_VISITS, HARD_INPUT,
+    HARD_NODES, HARD_WORK, ParseLimits,
+};
 use alloc::format;
-use alloc::string::String;
 
 use super::*;
 use crate::{Budget, Scheme};
+
+/// The default nesting depth.
+const MAX_DEPTH: usize = 96;
 
 /// Parse `symbol` with `budget` resolved for `scheme`.
 fn parse_with(symbol: &[u8], budget: Budget, scheme: Scheme) -> Result<Ast<'_>, ParseError> {
@@ -44,20 +50,6 @@ fn assert_dimension_boundary(
         "{symbol}: {name} budget {} must reject",
         need - 1
     );
-}
-
-#[test]
-fn defaults_match_the_compiled_in_limits() {
-    let limits = ParseLimits::from_effective(DEFAULT_BUDGET);
-    assert_eq!(limits.input, MAX_INPUT_LEN);
-    assert_eq!(limits.depth, MAX_DEPTH);
-    assert_eq!(limits.work, WORK_BUDGET);
-    assert_eq!(limits.nodes, MAX_NODES);
-    assert_eq!(limits.expansion_visits, node::DEFAULT_EXPANSION_VISITS);
-    assert_eq!(limits.expansion_bytes, node::DEFAULT_EXPANSION_BYTES);
-    for scheme in [Scheme::SwiftStable, Scheme::SwiftLegacy] {
-        assert_eq!(scheme.default_budget(), DEFAULT_BUDGET, "{scheme}");
-    }
 }
 
 #[test]
@@ -133,14 +125,18 @@ fn raising_the_input_budget_accepts_a_longer_symbol() {
     // One byte past the default cap, in the unmangled suffix.
     let base = "$s4main3fooyySiF.";
     let rest = base.len() - 2;
-    let symbol = format!("{base}{}", "x".repeat(MAX_INPUT_LEN - rest + 1));
-    assert!(parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_err());
-    let raised = Budget::new().with_input_bytes(2 * MAX_INPUT_LEN);
+    let symbol = format!("{base}{}", "x".repeat(DEFAULT_INPUT - rest + 1));
+    assert!(
+        parse_bytes_with_budget(symbol.as_bytes(), Scheme::SwiftStable.default_budget()).is_err()
+    );
+    let raised = Budget::new().with_input_bytes(2 * DEFAULT_INPUT);
     assert!(parse_with(symbol.as_bytes(), raised, Scheme::SwiftStable).is_ok());
 
     // The legacy grammar reads the same dimension.
-    let legacy = format!("_TtSi{}", "x".repeat(MAX_INPUT_LEN));
-    assert!(parse_bytes_with_budget(legacy.as_bytes(), DEFAULT_BUDGET).is_err());
+    let legacy = format!("_TtSi{}", "x".repeat(DEFAULT_INPUT));
+    assert!(
+        parse_bytes_with_budget(legacy.as_bytes(), Scheme::SwiftStable.default_budget()).is_err()
+    );
     assert!(parse_with(legacy.as_bytes(), raised, Scheme::SwiftLegacy).is_ok());
 }
 
@@ -151,7 +147,7 @@ fn raising_the_parse_depth_accepts_a_deeper_tree() {
     // depth dimension only.
     for (symbol, scheme) in [
         (
-            format!("$sSi{}", "h".repeat(usize::from(MAX_DEPTH) + 1)),
+            format!("$sSi{}", "h".repeat(MAX_DEPTH + 1)),
             Scheme::SwiftStable,
         ),
         (
@@ -160,7 +156,8 @@ fn raising_the_parse_depth_accepts_a_deeper_tree() {
         ),
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).is_err(),
+            parse_bytes_with_budget(symbol.as_bytes(), Scheme::SwiftStable.default_budget())
+                .is_err(),
             "{symbol}: the default depth must reject"
         );
         let raised = Budget::new().with_parse_depth(usize::MAX);
@@ -181,7 +178,7 @@ fn the_hard_depth_cap_fits_a_modest_stack() {
     let deepest = std::thread::Builder::new()
         .stack_size(512 * 1024)
         .spawn(move || {
-            (0..=usize::from(HARD_DEPTH)).rfind(|levels| {
+            (0..=HARD_DEPTH_SWIFT).rfind(|levels| {
                 let symbol = format!("_TPA__T{}F3foog3barSi", "PA__T".repeat(*levels));
                 parse_with(symbol.as_bytes(), budget, Scheme::SwiftLegacy).is_ok()
             })
@@ -190,14 +187,14 @@ fn the_hard_depth_cap_fits_a_modest_stack() {
         .join()
         .expect("the depth cap must not overflow a 512 KiB stack");
     assert!(
-        deepest.is_some_and(|levels| levels > usize::from(MAX_DEPTH)),
+        deepest.is_some_and(|levels| levels > MAX_DEPTH),
         "the raised cap must reach deeper than the default: {deepest:?}"
     );
 }
 
 #[test]
 fn clamping_keeps_the_hard_ceilings() {
-    let limits = ParseLimits::from_effective(
+    let limits = ParseLimits::new(
         Budget::new()
             .with_input_bytes(usize::MAX)
             .with_parse_depth(usize::MAX)
@@ -206,17 +203,18 @@ fn clamping_keeps_the_hard_ceilings() {
             .with_expansion_visits(usize::MAX)
             .with_expansion_bytes(usize::MAX)
             .effective(Scheme::SwiftStable),
+        Scheme::SwiftStable,
     );
-    assert_eq!(limits.input, HARD_INPUT_LEN);
-    assert_eq!(limits.depth, HARD_DEPTH);
+    assert_eq!(limits.input, HARD_INPUT);
+    assert_eq!(limits.depth, HARD_DEPTH_SWIFT);
     assert_eq!(limits.work, HARD_WORK);
     assert_eq!(limits.nodes, HARD_NODES);
-    assert_eq!(limits.expansion_visits, node::HARD_EXPANSION_VISITS);
-    assert_eq!(limits.expansion_bytes, node::HARD_EXPANSION_BYTES);
+    assert_eq!(limits.expansion_visits, HARD_EXPANSION_VISITS);
+    assert_eq!(limits.expansion_bytes, HARD_EXPANSION_BYTES);
 
     // A chain past the hard depth stays rejected even when the caller asks
     // for more.
-    let deeper = format!("$sSi{}", "h".repeat(usize::from(HARD_DEPTH) + 1));
+    let deeper = format!("$sSi{}", "h".repeat(HARD_DEPTH_SWIFT + 1));
     let unbounded = Budget::new().with_parse_depth(usize::MAX);
     assert!(parse_with(deeper.as_bytes(), unbounded, Scheme::SwiftStable).is_err());
 }
@@ -235,52 +233,11 @@ fn the_ast_printability_ceiling_is_not_a_budget() {
         .with_expansion_visits(usize::MAX)
         .with_expansion_bytes(usize::MAX);
     let scheme = Scheme::SwiftStable;
-    let ceiling = usize::from(MAX_PRINT_DEPTH) - 3;
+    let ceiling = MAX_PRINT_DEPTH - 3;
     let accepted = format!("$sSi{}", "h".repeat(ceiling));
     assert!(parse_with(accepted.as_bytes(), all_raised, scheme).is_ok());
     let rejected = format!("$sSi{}", "h".repeat(ceiling + 1));
     assert!(parse_with(rejected.as_bytes(), all_raised, scheme).is_err());
-}
-
-#[test]
-fn the_default_budget_parses_the_corpus_like_parse() {
-    let base = env!("CARGO_MANIFEST_DIR");
-    if !std::path::Path::new(base).join("refs/swift").is_dir() {
-        std::eprintln!("refs/swift is absent; skipping the Swift budget corpus parity check");
-        return;
-    }
-    let mut compared = 0_usize;
-    for file in [
-        "refs/swift/manglings.txt",
-        "refs/swift/toolchain-6.4.2-manglings.txt",
-    ] {
-        let Ok(data) = std::fs::read_to_string(format!("{base}/{file}")) else {
-            continue;
-        };
-        for line in data.lines() {
-            let symbol = line.split(" ---> ").next().unwrap_or_default().trim();
-            if symbol.is_empty() || symbol.starts_with('#') {
-                continue;
-            }
-            let expected = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET);
-            let explicit = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET);
-            assert_eq!(
-                expected.is_ok(),
-                explicit.is_ok(),
-                "{file}: {symbol}: the default budget changes acceptance"
-            );
-            let Ok(expected) = expected else {
-                continue;
-            };
-            let mut want = String::new();
-            let mut got = String::new();
-            expected.print(&mut want).unwrap();
-            explicit.unwrap().print(&mut got).unwrap();
-            assert_eq!(want, got, "{file}: {symbol}");
-            compared += 1;
-        }
-    }
-    assert!(compared > 0, "the default budget compared no symbols");
 }
 
 #[test]

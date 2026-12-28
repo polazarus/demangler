@@ -5,27 +5,13 @@
 
 use core::fmt;
 
+use crate::budget::ParseLimits;
 use crate::parse::{Cursor, State};
 
 use super::graph::{ChildIds, Graph, List, Pool, Text};
 use super::node::{Kind, NodeRef};
-use super::{
-    Ast, BudgetKind, Dialect, MIN_WORK, ParseError, ParseErrorKind, ParseLimits, WORK_PER_BYTE,
-    decode,
-};
+use super::{Ast, BudgetKind, Dialect, ParseError, ParseErrorKind, decode};
 use crate::arena::NodeId;
-
-/// Maximum nesting depth for recursive productions.
-///
-/// This is the compiled-in depth budget; a [`crate::Budget`] may lower it but
-/// not raise it, because the fixed print envelope bounds the nesting a
-/// retained tree may have.
-pub const MAX_DEPTH: u32 = 256;
-/// Maximum nodes one parse may allocate.
-///
-/// This is the compiled-in node budget; a [`crate::Budget`] may lower or raise
-/// it up to the scheme's hard ceiling.
-pub const MAX_NODES: u32 = 1 << 14;
 
 /// Recursive-descent parser over one mangled symbol.
 #[expect(
@@ -37,8 +23,8 @@ pub struct Parser<'a, 's> {
     bytes: &'a [u8],
     graph: Graph<'a>,
     limits: ParseLimits,
-    depth: u32,
-    nodes: u32,
+    depth: usize,
+    nodes: usize,
     work: usize,
     work_limit: usize,
     /// Depth of the enclosing `Z <encoding> E` forms.
@@ -88,7 +74,7 @@ impl<'a, 's> Parser<'a, 's> {
         limits: ParseLimits,
         pool: Option<&Pool>,
     ) -> Result<Self, ParseError> {
-        if bytes.len() > limits.input() {
+        if bytes.len() > limits.input {
             return Err(ParseError::budget(BudgetKind::Input));
         }
         // The allowance is derived from the symbol length and capped by the
@@ -96,9 +82,9 @@ impl<'a, 's> Parser<'a, 's> {
         // raise the work allowance.
         let work_limit = bytes
             .len()
-            .saturating_mul(WORK_PER_BYTE)
-            .saturating_add(MIN_WORK)
-            .min(limits.work());
+            .saturating_mul(crate::budget::CPP_WORK_PER_BYTE)
+            .saturating_add(crate::budget::CPP_MIN_WORK)
+            .min(limits.work);
         let mut input = Cursor::new(bytes, 0, state)?;
         let _ = input.advance(prefix)?;
         Ok(Self {
@@ -275,7 +261,7 @@ impl<'a, 's> Parser<'a, 's> {
 
     fn enter(&mut self) -> Result<(), ParseError> {
         self.tick()?;
-        if self.depth >= self.limits.depth() {
+        if self.depth >= self.limits.depth {
             return Err(self.error(ParseErrorKind::Budget(BudgetKind::ParseDepth)));
         }
         self.depth += 1;
@@ -300,7 +286,7 @@ impl<'a, 's> Parser<'a, 's> {
             .nodes
             .checked_add(1)
             .ok_or_else(|| self.error(ParseErrorKind::Budget(BudgetKind::Nodes)))?;
-        if self.nodes > self.limits.nodes() {
+        if self.nodes > self.limits.nodes {
             return Err(self.error(ParseErrorKind::Budget(BudgetKind::Nodes)));
         }
         let end = self.input.pos();
@@ -1118,7 +1104,7 @@ impl<'a, 's> Parser<'a, 's> {
         length: usize,
     ) -> Result<(), ParseError> {
         self.tick()?;
-        if length >= self.limits.depth() as usize {
+        if length >= self.limits.depth {
             return Err(self.error(ParseErrorKind::Budget(BudgetKind::ParseDepth)));
         }
         let qualifier = self.parse_vendor_qualifier()?;

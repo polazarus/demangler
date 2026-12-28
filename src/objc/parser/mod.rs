@@ -12,7 +12,8 @@
 //! when it is printed.
 
 use super::Ast;
-use super::node::{Kind, MetadataKind, MethodKind, NodeData, ParseLimits, Stored, Tree};
+use super::node::{Kind, MetadataKind, MethodKind, NodeData, Stored, Tree};
+use crate::budget::ParseLimits;
 use crate::parse::{Cursor, State, find, rfind, split_clone_suffix};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 

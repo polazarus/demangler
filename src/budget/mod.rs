@@ -3,91 +3,97 @@ use crate::scheme::Scheme;
 /// Maximum accepted input length in bytes.
 ///
 /// Every backend uses the same default, so one constant names it.
-const DEFAULT_INPUT: usize = 64 * 1024;
+pub const DEFAULT_INPUT: usize = 64 * 1024;
 
 /// Work allowance per input byte the C++ parsers charge.
-const CPP_WORK_PER_BYTE: usize = 32;
+pub const CPP_WORK_PER_BYTE: usize = 32;
 
 /// Minimum work allowance for very short C++ symbols.
-const CPP_MIN_WORK: usize = 1 << 12;
+pub const CPP_MIN_WORK: usize = 1 << 12;
 
 /// Work the C++ parsers derive for a symbol at the default input cap.
 ///
 /// The Itanium, Microsoft and legacy parsers derive their allowance from the
 /// input length (`32 × len + 4096`) rather than from a fixed constant, so the
 /// reported default is that allowance at [`DEFAULT_INPUT`].
-const CPP_DEFAULT_WORK: usize = DEFAULT_INPUT * CPP_WORK_PER_BYTE + CPP_MIN_WORK;
+pub const CPP_DEFAULT_WORK: usize = DEFAULT_INPUT * CPP_WORK_PER_BYTE + CPP_MIN_WORK;
 
 /// Default work allowance of the shared-cursor backends: eight units per byte.
-const DEFAULT_WORK: usize = 8 * DEFAULT_INPUT;
+pub const DEFAULT_WORK: usize = 8 * DEFAULT_INPUT;
 
 /// Default work allowance of the D parser: sixteen units per byte.
-const D_DEFAULT_WORK: usize = 16 * DEFAULT_INPUT;
+pub const D_DEFAULT_WORK: usize = 16 * DEFAULT_INPUT;
 
 /// Default node allowance of the Itanium and Microsoft parsers.
-const CPP_DEFAULT_NODES: usize = 1 << 14;
+pub const CPP_DEFAULT_NODES: usize = 1 << 14;
 
 /// Default node allowance of the legacy C++ parsers.
-const LEGACY_DEFAULT_NODES: usize = 1 << 12;
+pub const LEGACY_DEFAULT_NODES: usize = 1 << 12;
 
 /// Default node allowance of the Rust parsers.
-const RUST_DEFAULT_NODES: usize = 1 << 16;
+pub const RUST_DEFAULT_NODES: usize = 1 << 16;
 
 /// Default node allowance of the Swift parsers.
-const SWIFT_DEFAULT_NODES: usize = 1 << 19;
+pub const SWIFT_DEFAULT_NODES: usize = 1 << 19;
 
 /// Default node allowance of the D parser: four nodes per input byte.
-const D_DEFAULT_NODES: usize = 4 * DEFAULT_INPUT;
+pub const D_DEFAULT_NODES: usize = 4 * DEFAULT_INPUT;
 
 /// Default expansion visit allowance of the Rust parsers.
-const RUST_DEFAULT_EXPANSION_VISITS: usize = 4_000_000;
+pub const RUST_DEFAULT_EXPANSION_VISITS: usize = 4_000_000;
 
 /// Default expansion visit allowance of the Swift parsers.
-const SWIFT_DEFAULT_EXPANSION_VISITS: usize = 1 << 17;
+pub const SWIFT_DEFAULT_EXPANSION_VISITS: usize = 1 << 17;
 
 /// Default expansion visit allowance of the Itanium and Microsoft parsers.
-const CPP_DEFAULT_EXPANSION_VISITS: usize = 1 << 18;
+pub const CPP_DEFAULT_EXPANSION_VISITS: usize = 1 << 18;
 
 /// Default expansion visit allowance of the legacy C++ parsers.
-const LEGACY_DEFAULT_EXPANSION_VISITS: usize = 1 << 16;
+pub const LEGACY_DEFAULT_EXPANSION_VISITS: usize = 1 << 16;
 
 /// Default expansion visit allowance of the D parser.
-const D_DEFAULT_EXPANSION_VISITS: usize = 1 << 18;
+pub const D_DEFAULT_EXPANSION_VISITS: usize = 1 << 18;
 
 /// Default rendered-byte estimate of the shared-DAG parsers: 1 MiB.
-const DEFAULT_EXPANSION_BYTES: usize = 1 << 20;
+pub const DEFAULT_EXPANSION_BYTES: usize = 1 << 20;
 
 /// Default rendered-byte estimate of the D parser.
-const D_DEFAULT_EXPANSION_BYTES: usize = 1 << 18;
+pub const D_DEFAULT_EXPANSION_BYTES: usize = 1 << 18;
 
 /// Generic hard input cap.
-const HARD_INPUT: usize = 16 * 1024 * 1024;
+pub const HARD_INPUT: usize = 16 * 1024 * 1024;
 
 /// Hard input cap for rustc v0, derived from its per-byte memory use.
-const HARD_INPUT_RUST_V0: usize = 1024 * 1024;
+pub const HARD_INPUT_RUST_V0: usize = 1024 * 1024;
 
 /// Hard depth cap for the recursive parsers.
-const HARD_DEPTH: usize = 1024;
+pub const HARD_DEPTH: usize = 1024;
 
 /// Rust hard depth: the recursive printer descends about two frames per
 /// level, so 512 keeps it within the generic 1024 stack budget; the print
 /// depth gate is this same ceiling.
-const HARD_DEPTH_RUST: usize = 512;
+pub const HARD_DEPTH_RUST: usize = 512;
+
+/// Hard parser depth ceiling for Swift.
+///
+/// It is also the deepest tree that the recursive printer may descend into, so a
+/// deeper parse would only build a tree to reject.
+pub const HARD_DEPTH_SWIFT: usize = 128;
 
 /// Hard work cap.
-const HARD_WORK: usize = 64 * 1024 * 1024;
+pub const HARD_WORK: usize = 64 * 1024 * 1024;
 
 /// Hard node cap.
-const HARD_NODES: usize = 1024 * 1024;
+pub const HARD_NODES: usize = 1024 * 1024;
 
 /// Hard expansion visit cap of the shared-DAG parsers.
-const HARD_EXPANSION_VISITS: usize = 16_000_000;
+pub const HARD_EXPANSION_VISITS: usize = 16_000_000;
 
 /// Hard expansion visit cap of the D parser.
-const D_HARD_EXPANSION_VISITS: usize = 1_000_000;
+pub const D_HARD_EXPANSION_VISITS: usize = 1_000_000;
 
 /// Hard rendered-byte estimate: 64 MiB.
-const HARD_EXPANSION_BYTES: usize = 64 * 1024 * 1024;
+pub const HARD_EXPANSION_BYTES: usize = 64 * 1024 * 1024;
 
 /// A resolved cap for one budget dimension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -328,29 +334,74 @@ impl Budget {
     }
 }
 
-/// Resolve one effective dimension to a concrete backend limit.
+/// The limits one parse enforces, as plain numbers.
 ///
-/// A bounded value is clamped to `ceiling`; an unbounded or absent dimension
-/// keeps the backend's compiled-in `default`, which is itself clamped. The
-/// C++ backends clamp against their own per-dialect tables instead, so this is
-/// compiled only with another backend.
-#[cfg(any(
-    feature = "rust",
-    feature = "swift",
-    feature = "go",
-    feature = "objc",
-    feature = "kotlin-native",
-    feature = "d",
-    feature = "jni",
-    feature = "ada",
-    feature = "fortran",
-    feature = "delphi",
-    feature = "ocaml"
-))]
-pub fn clamp(dimension: Option<Limit>, default: usize, ceiling: usize) -> usize {
-    match dimension {
-        Some(Limit::Bounded(value)) => value.min(ceiling),
-        Some(Limit::Unbounded) | None => default.min(ceiling),
+/// A dimension that the scheme does not have or does not cap is [`usize::MAX`].
+#[cfg(feature = "_any")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParseLimits {
+    /// Maximum accepted input length in bytes.
+    pub(crate) input: usize,
+    /// Maximum parser nesting depth.
+    pub(crate) depth: usize,
+    /// Maximum parser work units.
+    pub(crate) work: usize,
+    /// Maximum nodes one parse may allocate.
+    pub(crate) nodes: usize,
+    /// Maximum expansion visits one accepted tree may reach.
+    pub(crate) expansion_visits: usize,
+    /// Maximum rendered bytes one accepted tree may reach.
+    pub(crate) expansion_bytes: usize,
+}
+
+#[cfg(feature = "_any")]
+impl ParseLimits {
+    /// The limits of `budget` for the parser of `scheme`.
+    ///
+    /// The budget may be of another scheme with the same parser entry point: a caller
+    /// can ask for Itanium C++ and give a legacy name. The ceilings of `scheme` hold
+    /// all the same, and its defaults stand for a dimension that the other lacks.
+    pub(crate) fn new(budget: EffectiveBudget, scheme: Scheme) -> Self {
+        let default = scheme.default_overrides();
+        let hard = scheme.hard_budget();
+        Self {
+            input: limit(budget.input_bytes, default.input_bytes, hard.input_bytes),
+            depth: limit(budget.parse_depth, default.parse_depth, hard.parse_depth),
+            work: limit(budget.work, default.work, hard.work),
+            nodes: limit(budget.nodes, default.nodes, hard.nodes),
+            expansion_visits: limit(
+                budget.expansion_visits,
+                default.expansion_visits,
+                hard.expansion_visits,
+            ),
+            expansion_bytes: limit(
+                budget.expansion_bytes,
+                default.expansion_bytes,
+                hard.expansion_bytes,
+            ),
+        }
+    }
+
+    /// The limits that the shared cursor enforces: input, depth and work.
+    #[allow(
+        dead_code,
+        reason = "Rust, Swift and C++ count their own depth and work"
+    )]
+    pub(crate) fn cursor(&self) -> crate::parse::Limits {
+        crate::parse::Limits::saturating(self.input, self.depth, self.work)
+    }
+}
+
+/// One dimension of [`ParseLimits`].
+#[cfg(feature = "_any")]
+fn limit(dimension: Option<Limit>, default: Option<usize>, hard: Option<Limit>) -> usize {
+    let value = match dimension {
+        Some(Limit::Bounded(value)) => value,
+        Some(Limit::Unbounded) | None => default.unwrap_or(usize::MAX),
+    };
+    match hard {
+        Some(Limit::Bounded(ceiling)) => value.min(ceiling),
+        Some(Limit::Unbounded) | None => value,
     }
 }
 
@@ -442,8 +493,7 @@ const fn hard_caps(parse_depth: usize, nodes: Option<Limit>) -> EffectiveBudget 
 impl Scheme {
     /// The compiled-in budget this scheme enforces today.
     ///
-    /// Every dimension names the constant its backend uses, so the values do
-    /// not depend on the enabled features. Plain C and unknown names are
+    /// The values do not depend on the enabled features. Plain C and unknown names are
     /// pass-through text with no parser, so every dimension is `None`. A
     /// dimension the scheme does not have is `None`, and one its backend has
     /// but does not cap is [`Limit::Unbounded`], as in [`Scheme::hard_budget`].
@@ -589,7 +639,7 @@ impl Scheme {
                 HARD_EXPANSION_BYTES,
             ),
             Self::SwiftStable | Self::SwiftLegacy => hard_expansion(
-                hard_caps(128, Some(Limit::Bounded(HARD_NODES))),
+                hard_caps(HARD_DEPTH_SWIFT, Some(Limit::Bounded(HARD_NODES))),
                 HARD_EXPANSION_VISITS,
                 HARD_EXPANSION_BYTES,
             ),

@@ -30,12 +30,8 @@
 //!
 //! Untrusted input stays bounded by four parser dimensions — input bytes,
 //! nesting depth, work units and allocated nodes — that a
-//! [`crate::Budget`] may lower or raise within the scheme's hard ceiling. The
-//! public [`crate::rust::parse`] keeps the compiled-in defaults
-//! (`MAX_INPUT_LEN`, `MAX_DEPTH`, `MAX_WORK` and
-//! `MAX_NODES`); a [`crate::Demangler`] resolves its configured budget
-//! for [`crate::Scheme::RustLegacy`] or [`crate::Scheme::RustV0`] and passes the clamped
-//! values to the parser. Exceeding a parse budget is an error, never a partial
+//! [`crate::Budget`] may lower or raise within the scheme's hard ceiling. It is
+//! resolved for [`crate::Scheme::RustLegacy`] or [`crate::Scheme::RustV0`], by the prefix. Exceeding a parse budget is an error, never a partial
 //! tree.
 //!
 //! Two further dimensions are parse-time expansion gates. A v0 backref makes
@@ -73,9 +69,8 @@ use crate::{BudgetKind, ParseError, ParseErrorKind};
 use core::fmt;
 
 use crate::arena::NodeId;
-use crate::budget::{EffectiveBudget, Limit};
+use crate::budget::{EffectiveBudget, ParseLimits};
 use arena::{Arena, Scratch, Tree};
-use node::ParserLimits;
 
 /// Memory kept from one Rust symbol to the next.
 pub(crate) type Pool = crate::arena::Pool<arena::Rust>;
@@ -85,7 +80,6 @@ pub use arena::{ChildIter, Children};
 pub use node::{
     AdtConstKind, ConstValueKind, ImplKind, Kind, Namespace, NodeData, NodeRef, PatternKind, Span,
 };
-pub(crate) use node::{MAX_DEPTH, MAX_INPUT_LEN, MAX_NODES, MAX_WORK};
 pub(crate) use printer::Form;
 
 /// Which rustc mangling encoding a symbol uses.
@@ -208,24 +202,6 @@ impl Ast<'_> {
     }
 }
 
-/// The budget both rustc schemes start from.
-///
-/// The public [`parse`] entry points use it, so they keep exactly the
-/// compiled-in limits; a [`crate::Demangler`] resolves its configured
-/// [`crate::Budget`] per scheme instead.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the unit tests parse with the default budget")
-)]
-pub(crate) const DEFAULT_BUDGET: EffectiveBudget = EffectiveBudget {
-    input_bytes: Some(Limit::Bounded(MAX_INPUT_LEN)),
-    parse_depth: Some(Limit::Bounded(MAX_DEPTH as usize)),
-    work: Some(Limit::Bounded(MAX_WORK)),
-    nodes: Some(Limit::Bounded(MAX_NODES)),
-    expansion_visits: Some(Limit::Bounded(node::DEFAULT_EXPANSION_VISITS)),
-    expansion_bytes: Some(Limit::Bounded(node::DEFAULT_EXPANSION_BYTES)),
-};
-
 /// Parse `symbol` into a reusable tree with the compiled-in budget.
 ///
 /// `budget` overrides the compiled-in limits per dimension, exactly as on a
@@ -236,19 +212,24 @@ pub(crate) const DEFAULT_BUDGET: EffectiveBudget = EffectiveBudget {
 /// # Errors
 ///
 /// Returns [`ParseErrorKind::Invalid`] when the symbol matches neither encoding,
-/// a [`ParseErrorKind::Budget`] error of kind [`BudgetKind::ParseDepth`] when it nests deeper than `MAX_DEPTH` and
+/// a [`ParseErrorKind::Budget`] error of kind [`BudgetKind::ParseDepth`] when it nests too deeply and
 /// [`ParseErrorKind::Budget`] when it exceeds the node, work, input,
 /// expansion visit or expansion byte budget, or the fixed AST printability
 /// limit. A tree the recursive printer cannot safely descend into is rejected
 /// here, so every [`Ast`] prints completely.
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, ParseError> {
-    let scheme = if v0::prefix(symbol).is_some() {
+    let scheme = scheme_of(symbol);
+    let symbol = crate::scheme::strip_linker_suffixes(symbol, scheme);
+    parse_bytes_with_budget(symbol, budget.effective(scheme))
+}
+
+/// The scheme whose parser reads `symbol`, by its prefix.
+fn scheme_of(symbol: &[u8]) -> crate::Scheme {
+    if v0::prefix(symbol).is_some() {
         crate::Scheme::RustV0
     } else {
         crate::Scheme::RustLegacy
-    };
-    let symbol = crate::scheme::strip_linker_suffixes(symbol, scheme);
-    parse_bytes_with_budget(symbol, budget.effective(scheme))
+    }
 }
 
 /// True when `symbol` is a Rust mangling this backend claims: a v0 `_R`
@@ -320,14 +301,10 @@ pub(crate) fn is_legacy_hash_bytes(symbol: &[u8]) -> bool {
 
 /// Parse a raw symbol byte string with one scheme's resolved budget.
 ///
-/// The public [`parse`] wraps this with [`DEFAULT_BUDGET`]; a
-/// [`crate::Demangler`] passes [`crate::Demangler::effective_budget`] for the
-/// scheme it dispatches, so a caller's overrides reach both encodings.
 /// Lengths and backrefs are byte offsets, and text that is not UTF-8 is
 /// escaped by the printer, never rejected or replaced.
 ///
-/// The budget's parser dimensions are clamped to this module's hard ceilings:
-/// raising them never unbound an allocation or a recursive descent. Printing is
+/// Printing is
 /// not part of the budget, so the printer has no limit; the two expansion gates
 /// and the fixed AST printability ceiling are checked here, after the tree is
 /// built, so an accepted tree always prints completely.
@@ -356,7 +333,7 @@ fn parse_with_scratch<'a>(
     pool: Option<&Pool>,
     scratch: &mut Scratch,
 ) -> Result<Ast<'a>, ParseError> {
-    let limits = ParserLimits::from_effective(budget, v0::prefix(symbol).is_some());
+    let limits = ParseLimits::new(budget, scheme_of(symbol));
     if symbol.len() > limits.input {
         return Err(ParseError::budget(BudgetKind::Input));
     }
@@ -395,7 +372,7 @@ fn parse_with_scratch<'a>(
     if envelope.bytes > limits.expansion_bytes {
         return Err(ParseError::budget(BudgetKind::ExpansionBytes));
     }
-    if envelope.depth > node::MAX_PRINT_DEPTH {
+    if envelope.depth as usize > node::MAX_PRINT_DEPTH {
         return Err(ParseError::budget(BudgetKind::ParseDepth));
     }
     Ok(Ast {
@@ -435,7 +412,7 @@ impl Parsed {
 /// Try the legacy front-end, then the v0 one, like `rustc-demangle` does.
 fn parse_symbol(
     symbol: &[u8],
-    limits: ParserLimits,
+    limits: ParseLimits,
     arena: &mut Arena,
     scratch: &mut Scratch,
 ) -> Result<Parsed, ParseError> {

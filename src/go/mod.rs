@@ -65,22 +65,17 @@
 //!
 //! # Budgets
 //!
-//! Untrusted input stays bounded by `MAX_INPUT_LEN`, `MAX_DEPTH` and
-//! `MAX_WORK`. Exceeding a budget is an error, never a
-//! partial result. Printed text is never longer than four times the input,
-//! because every byte that is not valid UTF-8 costs four bytes as `\xNN`, so
-//! the input budget also bounds printing.
+//! Untrusted input stays bounded by the input, depth and work budgets. Exceeding a
+//! budget is an error, never a partial result. Printed text is never longer than
+//! four times the input, because every byte that is not valid UTF-8 costs four
+//! bytes as `\xNN`, so the input budget also bounds printing.
 //!
-//! The input, depth and work limits are runtime-configurable. [`crate::go::parse`]
-//! keeps the compiled-in defaults, and a [`crate::Demangler`] passes the
-//! configured budget, clamped to the hard ceilings of 16 MiB input, 1024
-//! nesting levels and 64M work units. The three dimensions are independent:
-//! raising the input limit alone keeps the default work allowance, so a caller
-//! that raises the input for a long symbol must raise
+//! A [`crate::Budget`] sets them, up to [`crate::Scheme::hard_budget`]. The three
+//! dimensions are independent: raising the input limit alone keeps the default work
+//! allowance, so a caller that raises the input for a long symbol must raise
 //! [`crate::Budget::work`] as well when the scan exceeds it. A Go name is one
-//! classified symbol, so there is no node dimension to configure; every
-//! closure or wrapper suffix consumes input, so the input budget bounds the
-//! suffix list.
+//! classified symbol, so there is no node dimension to configure; every closure or
+//! wrapper suffix consumes input, so the input budget bounds the suffix list.
 //!
 //! Printing is not a budget: the printer walks each node once, so the output is
 //! linear in the parsed name and needs no cap of its own. The four-times-input
@@ -105,11 +100,10 @@ mod text;
 
 use crate::flat::flat_ast;
 
-use crate::budget::{EffectiveBudget, Limit};
-use node::{ParseLimits, Tree};
+use crate::budget::{EffectiveBudget, ParseLimits};
+use node::Tree;
 
 pub use node::{Abi, ChildIter, Children, ConstantClass, Kind, NodeData, NodeRef, TypeKind};
-pub(crate) use node::{MAX_DEPTH, MAX_INPUT_LEN, MAX_WORK};
 
 flat_ast! {
     /// A parsed Go symbol name.
@@ -160,36 +154,12 @@ pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, crate::Par
     parse_bytes_with_budget(symbol, budget.effective(crate::Scheme::Go))
 }
 
-/// The budget the public entry point starts from.
-///
-/// [`parse`] uses it, so it keeps exactly the compiled-in limits; a
-/// [`crate::Demangler`] resolves its configured [`crate::Budget`] for
-/// [`Scheme::Go`](crate::Scheme::Go) instead.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the unit tests parse with the default budget")
-)]
-pub(crate) const DEFAULT_BUDGET: EffectiveBudget = EffectiveBudget {
-    input_bytes: Some(Limit::Bounded(MAX_INPUT_LEN)),
-    parse_depth: Some(Limit::Bounded(MAX_DEPTH)),
-    work: Some(Limit::Bounded(MAX_WORK)),
-    nodes: Some(Limit::Unbounded),
-    expansion_visits: None,
-    expansion_bytes: None,
-};
-
 /// Parse a Go symbol name with one scheme's resolved budget.
-///
-/// [`parse`] wraps this with [`DEFAULT_BUDGET`]; a [`crate::Demangler`]
-/// passes [`Demangler::effective_budget`](crate::Demangler::effective_budget)
-/// for [`Scheme::Go`](crate::Scheme::Go), so a caller's overrides reach the
-/// parser. The input, depth and work values are clamped to this module's hard
-/// ceilings, and the grammar has no node dimension to resolve.
 pub(crate) fn parse_bytes_with_budget(
     symbol: &[u8],
     budget: EffectiveBudget,
 ) -> Result<Ast<'_>, crate::ParseError> {
-    parser::parse_bytes(symbol, ParseLimits::from_effective(budget))
+    parser::parse_bytes(symbol, ParseLimits::new(budget, crate::Scheme::Go))
 }
 
 /// Constants and static initializers that LLVM names, as macOS spells them:
@@ -215,7 +185,7 @@ pub fn is_go(name: &[u8]) -> bool {
     /// The UTF-8 encoding of `·`, Go's identifier separator.
     const MIDDLE_DOT: &[u8] = "·".as_bytes();
 
-    if name.is_empty() || name.len() > MAX_INPUT_LEN {
+    if name.is_empty() || name.len() > crate::budget::DEFAULT_INPUT {
         return false;
     }
     if name.starts_with(b"type:")

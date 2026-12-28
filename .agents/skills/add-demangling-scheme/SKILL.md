@@ -78,9 +78,8 @@ lands.
 - Add `Language::as_str`, `Scheme::language`, `Demangled::Text` variant and
   constructor.
 - Add arms for `Scheme::default_budget` and `Scheme::hard_budget` in
-  `src/budget/mod.rs`. The defaults must mirror the backend constants exactly; the
-  hard cap bounds any override. Add a `#[cfg(feature = "<scheme>")]` test that
-  pins the mirror.
+  `src/budget/mod.rs`: the only place that holds these numbers. The hard cap bounds
+  any override. Add the scheme's row to the `the_defaults_are_pinned` test.
 - Add a `Scheme::detect` and `Scheme::detect_bytes` check, and a
   `Demangler::demangle_bytes` arm. The forced-scheme entry points
   `Demangler::demangle_with_scheme_bytes` (bytes) and
@@ -112,10 +111,9 @@ pub fn is_<scheme>(symbol: &[u8]) -> bool;
 
 `parse` and `parse_bytes` keep the compiled-in defaults. Do not add a public
 per-backend `parse_with_budget` unless that is a deliberate API decision; callers
-configure a `Demangler` or `Selection`. `parse_bytes_with_budget` resolves and
-clamps the parser dimensions the backend has, then threads them through the
-backend's own depth/work/node accounting. Keep the `MAX_*` constants as
-documented defaults.
+configure a `Demangler` or `Selection`. `parse_bytes_with_budget` makes
+`crate::budget::ParseLimits::new(budget, scheme)`, already clamped, and gives it to
+the parser. A backend has no limit constants of its own.
 
 `Display` must be total for anything `parse` accepts, except for a failing
 `fmt::Write` sink. Decide the printer shape explicitly:
@@ -323,8 +321,7 @@ Also:
 - [ ] Positive, malformed, non-stealing and feature-disabled tests.
 - [ ] Raw-byte and invalid-UTF-8 behavior tested.
 - [ ] Input/depth/work/node budgets enforced and tested.
-- [ ] `Scheme::default_budget`/`hard_budget` arms mirror the constants and are
-      pinned by tests.
+- [ ] `Scheme::default_budget`/`hard_budget` arms are pinned by tests.
 - [ ] `Demangler`/`Selection`/forced-scheme paths pass the effective budget.
 - [ ] Printer shape declared; shared-DAG envelope or linear-printer proof.
 - [ ] Printer totality proven (linear) or envelope enforced (shared DAG).

@@ -13,7 +13,8 @@
 //! recognised safely: an uppercase byte can never be part of a user identifier.
 
 use super::Ast;
-use super::node::{Kind, MAX_INPUT_LEN, NodeData, ParseLimits, Stored, Suffix, Tree, TypeSupport};
+use super::node::{Kind, NodeData, Stored, Suffix, Tree, TypeSupport};
+use crate::budget::ParseLimits;
 use crate::parse::{Cursor, State};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 
@@ -350,7 +351,7 @@ fn advance(cursor: &mut Cursor<'_, '_>, len: usize) -> Result<(), ParseError> {
 /// auto-detected and remain available through [`crate::ada::parse`].
 #[must_use]
 pub fn is_ada(symbol: &[u8]) -> bool {
-    is_ada_with(symbol, MAX_INPUT_LEN)
+    is_ada_with(symbol, crate::budget::DEFAULT_INPUT)
 }
 
 /// [`is_ada`] with one configured input ceiling.

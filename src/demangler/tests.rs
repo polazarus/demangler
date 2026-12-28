@@ -455,7 +455,7 @@ fn demangles_cpp_itanium() {
 fn cpp_input_is_bounded() {
     let demangler = Demangler::new();
     let mut symbol = String::from("_Z");
-    symbol.push_str(&"1".repeat(crate::cpp::MAX_INPUT_LEN));
+    symbol.push_str(&"1".repeat(crate::budget::DEFAULT_INPUT));
     assert!(demangler.demangle(&symbol).is_err());
 }
 
@@ -694,13 +694,13 @@ fn swift_dispatch_accepts_a_raised_budget() {
     // A legacy `_T` name past the default input cap: detection's prefilter
     // parses with the defaults and fails, so dispatch re-parses the bytes
     // with the configured budget.
-    let symbol = std::format!("_TtSi{}", "x".repeat(crate::swift::MAX_INPUT_LEN));
+    let symbol = std::format!("_TtSi{}", "x".repeat(crate::budget::DEFAULT_INPUT));
     assert!(
         Demangler::new().demangle(&symbol).is_err(),
         "the default input cap rejects"
     );
     let raised =
-        Demangler::with_budget(Budget::new().with_input_bytes(2 * crate::swift::MAX_INPUT_LEN));
+        Demangler::with_budget(Budget::new().with_input_bytes(2 * crate::budget::DEFAULT_INPUT));
     let demangled = raised
         .demangle(&symbol)
         .unwrap_or_else(|error| panic!("raised budget: {error}"));

@@ -33,7 +33,8 @@
 //! inside a path, as OCaml 5 does; [`older_member`] tells them apart.
 
 use super::Ast;
-use super::node::{Kind, MarkerJoin, NodeData, ParseLimits, Tree};
+use super::node::{Kind, MarkerJoin, NodeData, Tree};
+use crate::budget::ParseLimits;
 use crate::flat::Node;
 use crate::parse::{Cursor, State, find, split_clone_suffix};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
@@ -405,5 +406,5 @@ const fn is_lower_hex(byte: u8) -> bool {
 /// its configured budget to the dispatch parse.
 #[must_use]
 pub fn is_ocaml(symbol: &[u8]) -> bool {
-    super::parse_bytes_with_budget(symbol, super::DEFAULT_BUDGET).is_ok()
+    super::parse_bytes_with_budget(symbol, crate::Scheme::OCaml.default_budget()).is_ok()
 }

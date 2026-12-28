@@ -16,13 +16,14 @@
 use alloc::vec::Vec;
 
 use crate::arena::{NodeId, Range};
-use crate::parse::{Checkpoint, Cursor, State};
+use crate::budget::ParseLimits;
+use crate::parse::{Checkpoint, Cursor, Limits, State};
 use crate::{BudgetKind, ParseError};
 
 use super::arena::{Arena, Scratch, Text};
 use super::node::{
-    AdtConstKind, Builder, ConstValueKind, ImplKind, Kind, List, Namespace, NodeData, ParserLimits,
-    PatternKind, Span,
+    AdtConstKind, Builder, ConstValueKind, ImplKind, Kind, List, Namespace, NodeData, PatternKind,
+    Span,
 };
 
 /// The production a cached offset was parsed as.
@@ -65,11 +66,11 @@ pub(super) fn prefix(symbol: &[u8]) -> Option<(usize, &'static str)> {
 pub(super) fn parse(
     symbol: &[u8],
     prefix_len: usize,
-    limits: ParserLimits,
+    limits: ParseLimits,
     arena: &mut Arena,
     scratch: &mut Scratch,
 ) -> Result<Parsed, ParseError> {
-    let mut state = State::new(limits.cursor());
+    let mut state = State::new(Limits::input_only(limits.input));
     let input = Cursor::new(symbol, 0, &mut state)?;
     let mut parser = Parser::new(input, prefix_len, limits, arena, scratch)?;
     let root = parser.path()?;
@@ -346,9 +347,9 @@ struct Parser<'a, 's, 'p> {
     /// encoding, which starts just past it.
     base: usize,
     /// Current recursion depth.
-    depth: u32,
+    depth: usize,
     /// Maximum recursion depth this parse accepts.
-    max_depth: u32,
+    max_depth: usize,
     /// Node and work budget accounting.
     builder: Builder<'p>,
     /// Where `cache` has each absolute offset; see [`Scratch::cached`].
@@ -376,7 +377,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
     fn new(
         mut input: Cursor<'a, 's>,
         prefix_len: usize,
-        limits: ParserLimits,
+        limits: ParseLimits,
         arena: &'p mut Arena,
         scratch: &'p mut Scratch,
     ) -> Result<Self, ParseError> {

@@ -86,7 +86,7 @@ fn never_panics_on_arbitrary_input() {
             bytes.push(CHARSET[next() % CHARSET.len()]);
         }
         if let Ok(text) = core::str::from_utf8(&bytes) {
-            let _ = parse_bytes_with_budget(text.as_bytes(), DEFAULT_BUDGET);
+            let _ = parse_bytes_with_budget(text.as_bytes(), crate::Scheme::Go.default_budget());
             let _ = is_go(text.as_bytes());
         }
     }
@@ -107,14 +107,15 @@ fn never_panics_on_truncated_names() {
     ] {
         for end in 0..=name.len() {
             if let Some(prefix) = name.get(..end) {
-                let _ = parse_bytes_with_budget(prefix.as_bytes(), DEFAULT_BUDGET);
+                let _ =
+                    parse_bytes_with_budget(prefix.as_bytes(), crate::Scheme::Go.default_budget());
             }
         }
     }
 }
 
 fn print(name: &str) -> alloc::string::String {
-    parse_bytes_with_budget(name.as_bytes(), DEFAULT_BUDGET)
+    parse_bytes_with_budget(name.as_bytes(), crate::Scheme::Go.default_budget())
         .map_or_else(|error| alloc::format!("{error:?}"), |ast| ast.to_string())
 }
 
@@ -162,7 +163,7 @@ fn reads_names_of_gccs_compiler() {
         "a.b..",
     ] {
         assert!(
-            parse_bytes_with_budget(name.as_bytes(), DEFAULT_BUDGET).is_err(),
+            parse_bytes_with_budget(name.as_bytes(), crate::Scheme::Go.default_budget()).is_err(),
             "{name}"
         );
     }
@@ -205,14 +206,16 @@ fn reads_hashed_types_and_unicode_names() {
         assert!(is_go(name.as_bytes()), "{name}");
         assert_eq!(print(name), name);
     }
-    assert!(parse_bytes_with_budget(b"type:.6C8muNx", DEFAULT_BUDGET).is_err());
-    assert!(parse_bytes_with_budget("a.۰b".as_bytes(), DEFAULT_BUDGET).is_err());
+    assert!(parse_bytes_with_budget(b"type:.6C8muNx", crate::Scheme::Go.default_budget()).is_err());
+    assert!(
+        parse_bytes_with_budget("a.۰b".as_bytes(), crate::Scheme::Go.default_budget()).is_err()
+    );
 }
 
 #[test]
 fn parse_is_display() {
     assert_eq!(
-        parse_bytes_with_budget(b"fmt.Println", DEFAULT_BUDGET)
+        parse_bytes_with_budget(b"fmt.Println", crate::Scheme::Go.default_budget())
             .unwrap()
             .to_string(),
         "fmt.Println"
@@ -221,17 +224,20 @@ fn parse_is_display() {
 
 #[test]
 fn parse_errors_carry_the_offset() {
-    let error = parse_bytes_with_budget(b"fmt.(*T.M", DEFAULT_BUDGET).unwrap_err();
+    let error =
+        parse_bytes_with_budget(b"fmt.(*T.M", crate::Scheme::Go.default_budget()).unwrap_err();
     assert_eq!(error.kind(), crate::ParseErrorKind::UnexpectedEnd);
     assert_eq!(error.offset(), Some(9), "{error}");
-    let error = parse_bytes_with_budget(b"fmt.(*T].M", DEFAULT_BUDGET).unwrap_err();
+    let error =
+        parse_bytes_with_budget(b"fmt.(*T].M", crate::Scheme::Go.default_budget()).unwrap_err();
     assert_eq!(error.kind(), crate::ParseErrorKind::Invalid);
     assert_eq!(error.offset(), Some(7), "{error}");
 }
 
 #[test]
 fn ast_exposes_structure() {
-    let ast = parse_bytes_with_budget(b"runtime.memmove.abi0", DEFAULT_BUDGET).unwrap();
+    let ast = parse_bytes_with_budget(b"runtime.memmove.abi0", crate::Scheme::Go.default_budget())
+        .unwrap();
     assert_eq!(ast.abi(), Some(Abi::Abi0));
     let root = ast.root();
     assert_eq!(root.kind(), Kind::Function);

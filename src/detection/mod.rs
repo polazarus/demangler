@@ -122,11 +122,9 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
 
     #[cfg(feature = "d")]
     if crate::d::has_prefix(parse_symbol)
-        && let Some(ast) = probe(
-            budget.effective(Scheme::D),
-            crate::d::DEFAULT_BUDGET,
-            |limits| crate::d::parse_pooled(parse_symbol, limits, pools.d.get().as_ref()).ok(),
-        )
+        && let Some(ast) = probe(budget, Scheme::D, |limits| {
+            crate::d::parse_pooled(parse_symbol, limits, pools.d.get().as_ref()).ok()
+        })
     {
         return with_parsed(plain(Scheme::D, name, parse_symbol), Parsed::D(ast));
     }
@@ -177,11 +175,9 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
     }
 
     #[cfg(feature = "delphi")]
-    if let Some(ast) = probe(
-        budget.effective(Scheme::Delphi),
-        crate::delphi::DEFAULT_BUDGET,
-        |limits| crate::delphi::parse_bytes_with_budget(parse_symbol, limits).ok(),
-    ) {
+    if let Some(ast) = probe(budget, Scheme::Delphi, |limits| {
+        crate::delphi::parse_bytes_with_budget(parse_symbol, limits).ok()
+    }) {
         let mut detection = plain(Scheme::Delphi, name, parse_symbol);
         // Dispatch parses the decorated spelling; only reuse the tree when
         // detection parsed exactly those bytes.
@@ -192,11 +188,9 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
     }
 
     #[cfg(feature = "ocaml")]
-    if let Some(ast) = probe(
-        budget.effective(Scheme::OCaml),
-        crate::ocaml::DEFAULT_BUDGET,
-        |limits| crate::ocaml::parse_bytes_with_budget(parse_symbol, limits).ok(),
-    ) {
+    if let Some(ast) = probe(budget, Scheme::OCaml, |limits| {
+        crate::ocaml::parse_bytes_with_budget(parse_symbol, limits).ok()
+    }) {
         let mut detection = plain(Scheme::OCaml, name, parse_symbol);
         if name == parse_symbol {
             detection.parsed = Some(Parsed::OCaml(ast));
@@ -210,44 +204,34 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
     }
 
     #[cfg(feature = "jni")]
-    if let Some(ast) = probe(
-        budget.effective(Scheme::Jni),
-        crate::jni::DEFAULT_BUDGET,
-        |limits| crate::jni::parse_bytes_with_budget(parse_symbol, limits).ok(),
-    ) {
+    if let Some(ast) = probe(budget, Scheme::Jni, |limits| {
+        crate::jni::parse_bytes_with_budget(parse_symbol, limits).ok()
+    }) {
         return with_parsed(plain(Scheme::Jni, name, parse_symbol), Parsed::Jni(ast));
     }
 
     #[cfg(feature = "ada")]
-    if probe(
-        budget.effective(Scheme::Ada),
-        crate::ada::DEFAULT_BUDGET,
-        |limits| crate::ada::is_ada_with_budget(parse_symbol, limits).then_some(()),
-    )
+    if probe(budget, Scheme::Ada, |limits| {
+        crate::ada::is_ada_with_budget(parse_symbol, limits).then_some(())
+    })
     .is_some()
     {
         return plain(Scheme::Ada, name, parse_symbol);
     }
 
     #[cfg(feature = "fortran")]
-    if probe(
-        budget.effective(Scheme::Fortran),
-        crate::fortran::DEFAULT_BUDGET,
-        |limits| crate::fortran::is_fortran_with_budget(parse_symbol, limits).then_some(()),
-    )
+    if probe(budget, Scheme::Fortran, |limits| {
+        crate::fortran::is_fortran_with_budget(parse_symbol, limits).then_some(())
+    })
     .is_some()
     {
         return plain(Scheme::Fortran, name, parse_symbol);
     }
 
     #[cfg(feature = "cpp-gnu-v2")]
-    if let Some(ast) = probe(
-        budget.effective(Scheme::CppGnuV2),
-        Budget::default().effective(Scheme::CppGnuV2),
-        |limits| {
-            crate::cpp::legacy::parse_if_legacy_with(parse_symbol, limits, pools.cpp.get().as_ref())
-        },
-    ) {
+    if let Some(ast) = probe(budget, Scheme::CppGnuV2, |limits| {
+        crate::cpp::legacy::parse_if_legacy_with(parse_symbol, limits, pools.cpp.get().as_ref())
+    }) {
         let scheme = scheme_for_cpp_dialect(ast.dialect());
         return with_parsed(plain(scheme, name, parse_symbol), Parsed::Cpp(ast));
     }
@@ -277,10 +261,12 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
     feature = "fortran"
 ))]
 fn probe<T>(
-    configured: EffectiveBudget,
-    default: EffectiveBudget,
+    budget: Budget,
+    scheme: Scheme,
     parse: impl Fn(EffectiveBudget) -> Option<T>,
 ) -> Option<T> {
+    let configured = budget.effective(scheme);
+    let default = scheme.default_budget();
     parse(configured).or_else(|| {
         if configured == default {
             None
@@ -325,11 +311,9 @@ fn swift_scheme_bytes<'a>(
         return None;
     }
     if prefix == 2 && name.starts_with(b"_T") {
-        if let Some(ast) = probe(
-            budget.effective(Scheme::SwiftLegacy),
-            crate::swift::DEFAULT_BUDGET,
-            |limits| crate::swift::parse_legacy_if_with(name, limits, pools.swift.get().as_ref()),
-        ) {
+        if let Some(ast) = probe(budget, Scheme::SwiftLegacy, |limits| {
+            crate::swift::parse_legacy_if_with(name, limits, pools.swift.get().as_ref())
+        }) {
             return Some((Scheme::SwiftLegacy, Some(Parsed::Swift(ast))));
         }
         return crate::swift::legacy_claimed_bytes(name).then_some((Scheme::SwiftLegacy, None));

@@ -1,9 +1,14 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::super::{DEFAULT_BUDGET, Kind, MAX_INPUT_LEN, NodeRef, itanium_state};
+use super::super::{DEFAULT_BUDGET, Kind, NodeRef};
 use super::*;
 use crate::cpp::parse_bytes_with_budget;
+
+/// A cursor state that bounds the input alone, as the parser makes it.
+fn input_state(input: usize) -> State {
+    State::new(crate::parse::Limits::input_only(input))
+}
 
 fn root_kind(symbol: &str) -> Kind {
     parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
@@ -295,7 +300,7 @@ fn itanium_parser<'a, 's>(bytes: &'a [u8], prefix: usize, state: &'s mut State) 
         bytes,
         prefix,
         state,
-        ParseLimits::itanium(DEFAULT_BUDGET),
+        ParseLimits::new(DEFAULT_BUDGET, crate::Scheme::CppItanium),
         None,
     )
     .unwrap()
@@ -305,7 +310,7 @@ fn itanium_parser<'a, 's>(bytes: &'a [u8], prefix: usize, state: &'s mut State) 
 fn operator_lookup_reads_two_bytes_at_the_cursor() {
     for (code, spelling) in OPERATOR_SPELLINGS {
         // A code at the very end of the input is still a complete code.
-        let mut state = itanium_state(code.len());
+        let mut state = input_state(code.len());
         let parser = itanium_parser(*code, 0, &mut state);
         assert_eq!(parser.operator_spelling(), Some(*spelling));
 
@@ -313,7 +318,7 @@ fn operator_lookup_reads_two_bytes_at_the_cursor() {
         // advances exactly two bytes, leaving a following name in place.
         let mut bytes = code.to_vec();
         bytes.extend_from_slice(b"3foo");
-        let mut state = itanium_state(bytes.len());
+        let mut state = input_state(bytes.len());
         let mut parser = itanium_parser(&bytes, 0, &mut state);
         assert_eq!(parser.operator_spelling(), Some(*spelling));
         assert_eq!(parser.input.pos(), 0, "lookup consumed input");
@@ -327,13 +332,13 @@ fn operator_lookup_reads_two_bytes_at_the_cursor() {
 #[test]
 fn operator_lookup_rejects_truncated_and_unknown_codes() {
     // Empty input has no code at all.
-    let mut state = itanium_state(0);
+    let mut state = input_state(0);
     let parser = itanium_parser(b"", 0, &mut state);
     assert_eq!(parser.operator_spelling(), None);
 
     // One byte of a real code is a truncated code, not a match.
     for (code, _) in OPERATOR_SPELLINGS {
-        let mut state = itanium_state(1);
+        let mut state = input_state(1);
         let parser = itanium_parser(&code[..1], 0, &mut state);
         assert_eq!(parser.operator_spelling(), None, "truncated {code:?}");
     }
@@ -341,22 +346,22 @@ fn operator_lookup_rejects_truncated_and_unknown_codes() {
     // Two bytes that are not a code are rejected, including codes spelled
     // with the wrong case and bytes outside ASCII.
     for code in [b"zz", b"nW", b"NN", b"a ", b" w", b"\xff\xff"] {
-        let mut state = itanium_state(code.len());
+        let mut state = input_state(code.len());
         let parser = itanium_parser(code, 0, &mut state);
         assert_eq!(parser.operator_spelling(), None, "unknown {code:?}");
     }
 
     // A code is only recognised at the cursor: `nw` after the first byte is
     // not at the current position.
-    let mut state = itanium_state(3);
+    let mut state = input_state(3);
     let parser = itanium_parser(b"xnw", 0, &mut state);
     assert_eq!(parser.operator_spelling(), None);
-    let mut state = itanium_state(3);
+    let mut state = input_state(3);
     let parser = itanium_parser(b"xnw", 1, &mut state);
     assert_eq!(parser.operator_spelling(), Some("operator new"));
     // A truncated code at the cursor stays rejected even when an earlier
     // byte would have completed it.
-    let mut state = itanium_state(2);
+    let mut state = input_state(2);
     let parser = itanium_parser(b"xn", 1, &mut state);
     assert_eq!(parser.operator_spelling(), None);
 }
@@ -693,7 +698,7 @@ fn rejects_symbols_that_are_not_encodings() {
 #[test]
 fn input_budget_is_enforced() {
     let mut symbol = String::from("_Z");
-    symbol.push_str(&"1".repeat(MAX_INPUT_LEN));
+    symbol.push_str(&"1".repeat(crate::budget::DEFAULT_INPUT));
     let error = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap_err();
     assert_eq!(error.kind(), ParseErrorKind::Budget(BudgetKind::Input));
 }

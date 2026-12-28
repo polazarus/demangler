@@ -1,10 +1,10 @@
 use alloc::string::ToString;
 
 use crate::go::node::{ConstantClass, TypeKind};
-use crate::go::{DEFAULT_BUDGET, parse_bytes_with_budget};
+use crate::go::parse_bytes_with_budget;
 
 fn text(name: &str) -> alloc::string::String {
-    parse_bytes_with_budget(name.as_bytes(), DEFAULT_BUDGET)
+    parse_bytes_with_budget(name.as_bytes(), crate::Scheme::Go.default_budget())
         .unwrap()
         .to_string()
 }

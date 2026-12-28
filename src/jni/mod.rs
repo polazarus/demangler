@@ -62,22 +62,15 @@
 //!
 //! # Budgets
 //!
-//! Untrusted input stays bounded by
-//! `MAX_INPUT_LEN`,
-//! `MAX_DEPTH` and
-//! `MAX_WORK`. Exceeding a budget is an
-//! error, never a partial result.
+//! Untrusted input stays bounded by the input, depth and work budgets. Exceeding a
+//! budget is an error, never a partial result.
 //!
-//! The input, depth and work limits are runtime-configurable.
-//! [`crate::jni::parse`] keeps the compiled-in defaults, and a
-//! [`crate::Demangler`] passes the configured budget, clamped to the hard
-//! ceilings of 16 MiB input, 1024 array dimensions and 64M work units. A parsed
-//! argument stores its dimension count in a `u16`, comfortably
-//! above the parser ceiling.
-//! Input and work are independent: raising the input limit alone keeps the
-//! default work allowance, so a caller that raises the input for a long symbol
-//! must raise [`crate::Budget::work`] as well when the scan exceeds it. One
-//! name holds one argument list, so there is no node dimension to configure.
+//! A [`crate::Budget`] sets them, up to [`crate::Scheme::hard_budget`]. A parsed
+//! argument stores its dimension count in a `u16`, comfortably above the parser
+//! ceiling. Input and work are independent: raising the input limit alone keeps the
+//! default work allowance, so a caller that raises the input for a long symbol must
+//! raise [`crate::Budget::work`] as well when the scan exceeds it. One name holds
+//! one argument list, so there is no node dimension to configure.
 //!
 //! Printing is not a budget: the printer walks each node once and the output
 //! is linear in the parsed name, so `Display` is total except for a failing
@@ -104,10 +97,9 @@ mod printer;
 use crate::flat::flat_ast;
 use alloc::string::String;
 
-use crate::budget::{EffectiveBudget, Limit};
+use crate::budget::{EffectiveBudget, ParseLimits};
+use node::Tree;
 pub use node::{ChildIter, Children, Kind, NodeData, NodeRef, Primitive};
-pub(crate) use node::{MAX_DEPTH, MAX_INPUT_LEN, MAX_WORK};
-use node::{ParseLimits, Tree};
 
 flat_ast! {
     /// A parsed JNI native-method name.
@@ -152,39 +144,19 @@ impl Ast<'_> {
 /// Returns [`ParseErrorKind::Invalid`](crate::ParseErrorKind::Invalid) when the prefix is missing, an escape is
 /// truncated or malformed, a surrogate is unpaired, or a descriptor byte is
 /// unknown; a [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) error of kind [`BudgetKind::ParseDepth`](crate::BudgetKind::ParseDepth) when a descriptor nests arrays
-/// deeper than `MAX_DEPTH`; and [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) when the input
+/// too deeply; and [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) when the input
 /// or work budget is exceeded.
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, crate::ParseError> {
     let symbol = crate::scheme::strip_linker_suffixes(symbol, crate::Scheme::Jni);
     parse_bytes_with_budget(symbol, budget.effective(crate::Scheme::Jni))
 }
 
-/// The budget the public entry point starts from.
-///
-/// [`parse`] uses it, so it keeps exactly the compiled-in limits; a
-/// [`crate::Demangler`] resolves its configured [`crate::Budget`] for
-/// [`Scheme::Jni`](crate::Scheme::Jni) instead.
-pub(crate) const DEFAULT_BUDGET: EffectiveBudget = EffectiveBudget {
-    input_bytes: Some(Limit::Bounded(MAX_INPUT_LEN)),
-    parse_depth: Some(Limit::Bounded(MAX_DEPTH)),
-    work: Some(Limit::Bounded(MAX_WORK)),
-    nodes: Some(Limit::Unbounded),
-    expansion_visits: None,
-    expansion_bytes: None,
-};
-
 /// Parse a JNI native-method name with one scheme's resolved budget.
-///
-/// [`parse`] wraps this with [`DEFAULT_BUDGET`]; a [`crate::Demangler`]
-/// passes [`Demangler::effective_budget`](crate::Demangler::effective_budget)
-/// for [`Scheme::Jni`](crate::Scheme::Jni), so a caller's overrides reach the
-/// parser. The input, depth and work values are clamped to this module's hard
-/// ceilings, and the grammar has no node dimension to resolve.
 pub(crate) fn parse_bytes_with_budget(
     symbol: &[u8],
     budget: EffectiveBudget,
 ) -> Result<Ast<'_>, crate::ParseError> {
-    parser::parse_bytes(symbol, ParseLimits::from_effective(budget))
+    parser::parse_bytes(symbol, ParseLimits::new(budget, crate::Scheme::Jni))
 }
 
 /// True when `symbol` is a fully valid JNI native-method name.
@@ -194,7 +166,7 @@ pub(crate) fn parse_bytes_with_budget(
 /// not JNI and stays [`crate::Scheme::C`].
 #[must_use]
 pub fn is_jni(symbol: &[u8]) -> bool {
-    parse_bytes_with_budget(symbol, DEFAULT_BUDGET).is_ok()
+    parse_bytes_with_budget(symbol, crate::Scheme::Jni.default_budget()).is_ok()
 }
 
 #[cfg(test)]

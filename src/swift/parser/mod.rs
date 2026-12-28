@@ -8,8 +8,8 @@
 
 use crate::BudgetKind;
 use crate::arena::NodeId;
+use crate::budget::ParseLimits;
 use crate::parse::{Cursor, Escape};
-use crate::swift::ParseLimits;
 use crate::swift::graph::{Builder, Context, List, Param, Pool};
 use crate::swift::node::{
     Accessor, AttributeKind, AutoDiffCode, DeinitializerKind, GenericSpecializationKind, Global,
@@ -60,9 +60,9 @@ pub struct Parser<'a, 's> {
     /// labels are embedded in tuple elements and no label list is popped.
     old_function_type: bool,
     /// Number of `Sg` optional layers built so far.
-    optional_layers: u16,
+    optional_layers: usize,
     /// Number of iterative shared/owned/inout type wrappers built so far.
-    wrapper_layers: u16,
+    wrapper_layers: usize,
 }
 
 impl<'a, 's> Parser<'a, 's> {
@@ -77,7 +77,7 @@ impl<'a, 's> Parser<'a, 's> {
     ) -> Self {
         Self {
             input,
-            context: Context::new(rest, limits.nodes(), pool),
+            context: Context::new(rest, limits.nodes, pool),
             limits,
             fail_pos: None,
             old_function_type,
@@ -905,7 +905,7 @@ impl<'a, 's> Parser<'a, 's> {
                 // `Sg` layers so a long chain cannot build a tree deep enough
                 // to overflow the stack while it is printed.
                 self.optional_layers = self.optional_layers.saturating_add(1);
-                if self.optional_layers > self.limits.depth() {
+                if self.optional_layers > self.limits.depth {
                     self.input.exhaust(BudgetKind::ParseDepth);
                     return Err(Failure);
                 }
@@ -1532,7 +1532,7 @@ impl<'a, 's> Parser<'a, 's> {
         // not grow. Count them explicitly: a rejected tree must not be deep
         // enough to overflow the stack while it is printed.
         self.wrapper_layers = self.wrapper_layers.saturating_add(1);
-        if self.wrapper_layers > self.limits.depth() {
+        if self.wrapper_layers > self.limits.depth {
             self.input.exhaust(BudgetKind::ParseDepth);
             return Err(Failure);
         }

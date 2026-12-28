@@ -54,22 +54,15 @@
 //!
 //! # Budgets
 //!
-//! Untrusted input stays bounded by `MAX_INPUT_LEN`,
-//! `MAX_DEPTH`, `MAX_WORK`,
-//! `MAX_NODES` and
-//! the parser limits. Back references re-scan
-//! earlier input, so work is metered separately from input length. Exceeding a
-//! budget is an error, never a partial result.
+//! Untrusted input stays bounded by the input, depth, work and node budgets. Back
+//! references re-scan earlier input, so work is metered separately from input
+//! length. Exceeding a budget is an error, never a partial result.
 //!
-//! The input, depth, work and node limits are runtime-configurable.
-//! [`crate::d::parse`] keeps the compiled-in defaults, and a
-//! [`crate::Demangler`] passes the configured budget, clamped to the hard
-//! ceilings of 16 MiB input, 1024 nesting levels, 64M work units and 1M
-//! nodes. The four dimensions are independent: raising the input limit alone
-//! keeps the default work allowance and the default node allowance, so a caller
-//! that raises the input for a long symbol must raise [`crate::Budget::work`]
-//! and [`crate::Budget::nodes`] as well when the parse needs more than they
-//! allow.
+//! A [`crate::Budget`] sets them, up to [`crate::Scheme::hard_budget`]. The four
+//! dimensions are independent: raising the input limit alone keeps the default work
+//! allowance and the default node allowance, so a caller that raises the input for
+//! a long symbol must raise [`crate::Budget::work`] and [`crate::Budget::nodes`] as
+//! well when the parse needs more than they allow.
 //!
 //! Printing is not a budget. The printer walks each node once and has no
 //! output cap. The spelling is not linear in the input — an `immutable`
@@ -98,13 +91,12 @@ use crate::role::Sink;
 use core::fmt;
 
 use crate::arena::NodeId;
-use crate::budget::{EffectiveBudget, Limit};
+use crate::budget::{EffectiveBudget, ParseLimits};
+use node::Tree;
 pub use node::{
     Attribute, CharWidth, ChildIter, Children, Convention, IntegerSuffix, Kind, Modifier, NodeData,
     NodeRef, ParameterKind, ParameterPrefix, Primitive, StringWidth, Variadic,
 };
-pub(crate) use node::{MAX_DEPTH, MAX_INPUT_LEN, MAX_NODES, MAX_WORK};
-use node::{ParseLimits, Tree};
 pub(crate) use node::{Pool, Storage};
 
 /// A parsed D symbol.
@@ -156,36 +148,13 @@ impl Ast<'_> {
 /// # Errors
 ///
 /// Returns [`ParseErrorKind::Invalid`](crate::ParseErrorKind::Invalid) when the symbol does not match the D ABI
-/// grammar, a [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) error of kind [`BudgetKind::ParseDepth`](crate::BudgetKind::ParseDepth) when nesting exceeds
-/// `MAX_DEPTH`, and [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) when an input, work or
+/// grammar, a [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) error of kind [`BudgetKind::ParseDepth`](crate::BudgetKind::ParseDepth) when nesting is too deep, and [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) when an input, work or
 /// node budget is exceeded.
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, crate::ParseError> {
     parse_bytes_with_budget(symbol, budget.effective(crate::Scheme::D))
 }
 
-/// The budget the public entry point starts from.
-///
-/// [`parse`] uses it, so it keeps exactly the compiled-in limits; a
-/// [`crate::Demangler`] resolves its configured [`crate::Budget`] for
-/// [`Scheme::D`](crate::Scheme::D) instead.
-pub(crate) const DEFAULT_BUDGET: EffectiveBudget = EffectiveBudget {
-    input_bytes: Some(Limit::Bounded(MAX_INPUT_LEN)),
-    parse_depth: Some(Limit::Bounded(MAX_DEPTH)),
-    work: Some(Limit::Bounded(MAX_WORK)),
-    nodes: Some(Limit::Bounded(MAX_NODES)),
-    // The policy-table expansion gates; no parser reads them yet.
-    expansion_visits: Some(Limit::Bounded(1 << 18)),
-    expansion_bytes: Some(Limit::Bounded(1 << 18)),
-};
-
 /// Parse a D symbol with one scheme's resolved budget.
-///
-/// The public [`parse`] wraps this with [`DEFAULT_BUDGET`]; a
-/// [`crate::Demangler`] passes
-/// [`Demangler::effective_budget`](crate::Demangler::effective_budget) for
-/// [`Scheme::D`](crate::Scheme::D), so a caller's overrides reach the parser.
-/// Every dimension is clamped to this module's hard ceiling and the input,
-/// depth, work and node limits are independent of each other.
 pub(crate) fn parse_bytes_with_budget(
     symbol: &[u8],
     budget: EffectiveBudget,
@@ -202,7 +171,7 @@ pub(crate) fn parse_pooled<'a>(
 ) -> Result<Ast<'a>, crate::ParseError> {
     parser::parse_bytes(
         crate::scheme::strip_decorations_bytes(symbol),
-        ParseLimits::from_effective(budget),
+        ParseLimits::new(budget, crate::Scheme::D),
         pool,
     )
 }
@@ -223,7 +192,7 @@ pub(crate) fn has_prefix(symbol: &[u8]) -> bool {
 /// budget instead of reusing this tree.
 #[must_use]
 pub fn is_d(symbol: &[u8]) -> bool {
-    parse_bytes_with_budget(symbol, DEFAULT_BUDGET).is_ok()
+    parse_bytes_with_budget(symbol, crate::Scheme::D.default_budget()).is_ok()
 }
 
 #[cfg(test)]

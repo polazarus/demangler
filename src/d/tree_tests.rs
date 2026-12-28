@@ -15,11 +15,15 @@ const SYMBOLS: &[&str] = &[
 ];
 
 fn parse_in<'a>(symbol: &'a str, pool: &Pool) -> Result<Ast<'a>, crate::ParseError> {
-    parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, Some(pool))
+    parse_pooled(
+        symbol.as_bytes(),
+        crate::Scheme::D.default_budget(),
+        Some(pool),
+    )
 }
 
 fn parsed(symbol: &str) -> Ast<'_> {
-    parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET).unwrap()
+    parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::D.default_budget()).unwrap()
 }
 
 /// A tree as `Kind text (children)`.
@@ -71,7 +75,8 @@ fn trees_are_inspectable() {
              Primitive, Parameter(Primitive), Attribute, Attribute, Modifier))))",
         ),
     ] {
-        let Ok(ast) = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET) else {
+        let Ok(ast) = parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::D.default_budget())
+        else {
             panic!("{symbol} does not parse");
         };
         let mut text = String::new();
@@ -179,7 +184,9 @@ fn corpus_trees_have_no_waste() {
     };
     let (mut stored, mut reached) = (0, 0);
     for symbol in rows.split(['\t', '\n']) {
-        if let Ok(ast) = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET) {
+        if let Ok(ast) =
+            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::D.default_budget())
+        {
             stored += ast.tree.arena().len();
             reached += reachable(ast.root());
         }
