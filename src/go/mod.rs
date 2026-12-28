@@ -103,8 +103,7 @@ mod parser;
 mod printer;
 mod text;
 
-use crate::role::Sink;
-use core::fmt;
+use crate::flat::flat_ast;
 
 use crate::budget::{EffectiveBudget, Limit};
 use node::{ParseLimits, Tree};
@@ -112,32 +111,12 @@ use node::{ParseLimits, Tree};
 pub use node::{Abi, ChildIter, Children, ConstantClass, Kind, NodeData, NodeRef, TypeKind};
 pub(crate) use node::{MAX_DEPTH, MAX_INPUT_LEN, MAX_WORK};
 
-/// A parsed Go symbol name.
-#[derive(Clone, Debug)]
-pub struct Ast<'a> {
-    tree: Tree<'a>,
-}
-
-impl fmt::Display for Ast<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.print(f)
-    }
+flat_ast! {
+    /// A parsed Go symbol name.
+    Go
 }
 
 impl Ast<'_> {
-    /// Render the parsed name into `out`.
-    pub(crate) fn print<W: Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
-        printer::print(self.root(), out)
-    }
-}
-
-impl Ast<'_> {
-    /// The root node.
-    #[must_use]
-    pub fn root(&self) -> NodeRef<'_> {
-        NodeRef::root(&self.tree.root, self.tree.parts())
-    }
-
     /// The ABI marker removed from the symbol, if it had one.
     ///
     /// ABI markers (`.abi0`, `.abiinternal`, `.abiwrap`) are linker plumbing
@@ -161,12 +140,6 @@ impl Ast<'_> {
         let last = self.root().children().last()?;
         let version = last.text().filter(|_| last.kind() == Kind::Version)?;
         core::str::from_utf8(version).ok()
-    }
-
-    /// The scheme this tree was parsed from: always [`crate::Scheme::Go`].
-    #[must_use]
-    pub const fn scheme(&self) -> crate::Scheme {
-        crate::Scheme::Go
     }
 }
 

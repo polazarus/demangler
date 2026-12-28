@@ -114,56 +114,16 @@ mod node;
 mod parser;
 mod printer;
 
-use crate::role::Sink;
-use core::fmt;
+use crate::flat::flat_ast;
 
 use crate::budget::{EffectiveBudget, Limit};
 pub use node::{ChildIter, Children, Kind, MetadataKind, MethodKind, NodeData, NodeRef};
 pub(crate) use node::{MAX_DEPTH, MAX_INPUT_LEN, MAX_WORK};
 use node::{ParseLimits, Tree};
 
-/// A parsed Objective-C symbol.
-#[derive(Clone, Debug)]
-pub struct Ast<'a> {
-    tree: Tree<'a>,
-    suffix: &'a str,
-}
-
-impl fmt::Display for Ast<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.print(f)
-    }
-}
-
-impl Ast<'_> {
-    /// Render the parsed symbol into `out`.
-    pub(crate) fn print<W: Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
-        printer::print(self.root(), out)?;
-        crate::parse::write_clone_suffix(out, self.suffix)
-    }
-}
-
-impl<'a> Ast<'a> {
-    /// The root node.
-    #[must_use]
-    pub fn root(&self) -> NodeRef<'_> {
-        NodeRef::root(&self.tree.root, self.tree.parts())
-    }
-
-    /// What GCC or LLVM added to the name of a copy or part of a function, such as
-    /// `.cold` or `.part.0`. It is printed in parentheses.
-    ///
-    /// Empty for most symbols.
-    #[must_use]
-    pub const fn suffix(&self) -> &'a str {
-        self.suffix
-    }
-
-    /// The scheme this tree was parsed from: always [`crate::Scheme::ObjC`].
-    #[must_use]
-    pub const fn scheme(&self) -> crate::Scheme {
-        crate::Scheme::ObjC
-    }
+flat_ast! {
+    /// A parsed Objective-C symbol.
+    ObjC with suffix
 }
 
 /// Parse an Objective-C symbol name into a reusable [`Ast`].

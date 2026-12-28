@@ -317,7 +317,77 @@ macro_rules! flat_nodes {
     };
 }
 
-pub(crate) use flat_nodes;
+/// Define the public `Ast` of a backend, whose module has `Tree`, `NodeRef` and
+/// `printer` in scope. `with suffix` is for one that keeps the suffix which
+/// [`split_clone_suffix`](crate::parse::split_clone_suffix) finds.
+macro_rules! flat_ast {
+    (@common $scheme:ident) => {
+        impl core::fmt::Display for Ast<'_> {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                self.print(f)
+            }
+        }
+
+        impl Ast<'_> {
+            /// The root node.
+            #[must_use]
+            pub fn root(&self) -> NodeRef<'_> {
+                NodeRef::root(&self.tree.root, self.tree.parts())
+            }
+
+            #[doc = concat!("The scheme this tree was parsed from: always [`crate::Scheme::", stringify!($scheme), "`].")]
+            #[must_use]
+            pub const fn scheme(&self) -> $crate::Scheme {
+                $crate::Scheme::$scheme
+            }
+        }
+    };
+    ($(#[$doc:meta])* $scheme:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, Debug)]
+        pub struct Ast<'a> {
+            tree: Tree<'a>,
+        }
+
+        impl Ast<'_> {
+            /// Write the text into `out`, without a print cap.
+            pub(crate) fn print<W: $crate::role::Sink + ?Sized>(&self, out: &mut W) -> core::fmt::Result {
+                printer::print(self.root(), out)
+            }
+        }
+
+        $crate::flat::flat_ast!(@common $scheme);
+    };
+    ($(#[$doc:meta])* $scheme:ident with suffix) => {
+        $(#[$doc])*
+        #[derive(Clone, Debug)]
+        pub struct Ast<'a> {
+            tree: Tree<'a>,
+            suffix: &'a str,
+        }
+
+        impl<'a> Ast<'a> {
+            /// Write the text into `out`, without a print cap.
+            pub(crate) fn print<W: $crate::role::Sink + ?Sized>(&self, out: &mut W) -> core::fmt::Result {
+                printer::print(self.root(), out)?;
+                $crate::parse::write_clone_suffix(out, self.suffix)
+            }
+
+            /// What GCC or LLVM added to the name of a copy or part of a function, such as
+            /// `.cold` or `.part.0`. It is printed in parentheses.
+            ///
+            /// Empty for most symbols.
+            #[must_use]
+            pub const fn suffix(&self) -> &'a str {
+                self.suffix
+            }
+        }
+
+        $crate::flat::flat_ast!(@common $scheme);
+    };
+}
+
+pub(crate) use {flat_ast, flat_nodes};
 
 #[cfg(all(
     test,

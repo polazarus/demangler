@@ -154,8 +154,7 @@ mod node;
 mod parser;
 mod printer;
 
-use crate::role::Sink;
-use core::fmt;
+use crate::flat::flat_ast;
 
 use crate::budget::{EffectiveBudget, Limit};
 pub use node::{ChildIter, Children, Kind, NodeData, NodeRef};
@@ -164,48 +163,9 @@ use node::{ParseLimits, Tree};
 pub use parser::is_delphi;
 pub(crate) use parser::is_local_data;
 
-/// A parsed Free Pascal linker name.
-#[derive(Clone, Debug)]
-pub struct Ast<'a> {
-    tree: Tree<'a>,
-    suffix: &'a str,
-}
-
-impl fmt::Display for Ast<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.print(f)
-    }
-}
-
-impl Ast<'_> {
-    /// Render the parsed name into `out`, without a print cap
-    pub(crate) fn print<W: Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
-        printer::print(self.root(), out)?;
-        crate::parse::write_clone_suffix(out, self.suffix)
-    }
-}
-
-impl<'a> Ast<'a> {
-    /// The root node.
-    #[must_use]
-    pub fn root(&self) -> NodeRef<'_> {
-        NodeRef::root(&self.tree.root, self.tree.parts())
-    }
-
-    /// What GCC or LLVM added to the name of a copy or part of a function, such as
-    /// `.cold` or `.part.0`. It is printed in parentheses.
-    ///
-    /// Empty for most symbols.
-    #[must_use]
-    pub const fn suffix(&self) -> &'a str {
-        self.suffix
-    }
-
-    /// The scheme this tree was parsed from: always [`crate::Scheme::Delphi`].
-    #[must_use]
-    pub const fn scheme(&self) -> crate::Scheme {
-        crate::Scheme::Delphi
-    }
+flat_ast! {
+    /// A parsed Free Pascal linker name.
+    Delphi with suffix
 }
 
 /// The budget the public entry point starts from.

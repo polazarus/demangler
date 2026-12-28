@@ -117,8 +117,7 @@ mod node;
 mod parser;
 mod printer;
 
-use crate::role::Sink;
-use core::fmt;
+use crate::flat::flat_ast;
 
 use crate::budget::{EffectiveBudget, Limit};
 pub use node::{ChildIter, Children, Kind, NodeData, NodeRef, Suffix, TypeSupport};
@@ -126,37 +125,9 @@ pub(crate) use node::{MAX_INPUT_LEN, MAX_WORK};
 use node::{ParseLimits, Tree};
 pub use parser::is_ada;
 
-/// A parsed Ada/GNAT external name.
-#[derive(Clone, Debug)]
-pub struct Ast<'a> {
-    tree: Tree<'a>,
-}
-
-impl fmt::Display for Ast<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.print(f)
-    }
-}
-
-impl Ast<'_> {
-    /// Render the parsed name into `out`, without a print cap.
-    pub(crate) fn print<W: Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
-        printer::print(self.root(), out)
-    }
-}
-
-impl Ast<'_> {
-    /// The root node.
-    #[must_use]
-    pub fn root(&self) -> NodeRef<'_> {
-        NodeRef::root(&self.tree.root, self.tree.parts())
-    }
-
-    /// The scheme this tree was parsed from: always [`crate::Scheme::Ada`].
-    #[must_use]
-    pub const fn scheme(&self) -> crate::Scheme {
-        crate::Scheme::Ada
-    }
+flat_ast! {
+    /// A parsed Ada/GNAT external name.
+    Ada
 }
 
 /// The budget the public entry point starts from.
