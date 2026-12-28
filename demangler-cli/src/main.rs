@@ -45,7 +45,7 @@ const WIDTH: usize = 80;
     disable_help_subcommand = true,
     infer_long_args = true,
     args_override_self = true,
-    args_conflicts_with_subcommands = true,
+    override_usage = "demangler [OPTIONS] [SYMBOL]...\n       demangler [OPTIONS] <COMMAND>",
     after_help = SCHEMES
 )]
 struct Command {
@@ -53,11 +53,21 @@ struct Command {
     mode: Option<Mode>,
 
     #[command(flatten)]
+    options: Options,
+
+    /// Without a subcommand, those of `demangle`.
+    #[command(flatten)]
     names: Names,
 }
 
 #[derive(Debug, Subcommand)]
 enum Mode {
+    /// Demangle names (the default)
+    ///
+    /// A name that is not mangled, or cannot be demangled, is printed as it is.
+    #[command(after_help = SCHEMES)]
+    Demangle(Names),
+
     /// Demangle the names in any text, like `c++filt`
     ///
     /// Copies standard input with its names demangled, or prints the given names. What
@@ -73,9 +83,6 @@ enum Mode {
 /// Names, and what to do with them.
 #[derive(Debug, Args)]
 struct Names {
-    #[command(flatten)]
-    options: Options,
-
     /// Names to demangle; without any, or with `-`, one per line of standard input
     #[arg(value_name = "SYMBOL")]
     symbols: Vec<OsString>,
@@ -84,9 +91,6 @@ struct Names {
 /// What `c++filt` accepts.
 #[derive(Debug, Args)]
 struct Filter {
-    #[command(flatten)]
-    options: Options,
-
     // The parsers always have limits, so these two change nothing.
     /// Accepted for `c++filt`: there are always limits
     #[arg(short = 'R', long, hide = true, overrides_with = "no_recurse_limit")]
@@ -105,19 +109,8 @@ struct Filter {
     symbols: Vec<OsString>,
 }
 
-impl Command {
-    /// The options of the subcommand.
-    const fn options(&self) -> &Options {
-        match &self.mode {
-            None => &self.names.options,
-            Some(Mode::Filter(filter)) => &filter.options,
-            Some(Mode::Explain(names)) => &names.options,
-        }
-    }
-}
-
 fn main() -> ExitCode {
-    let (command, reader) = match parse(std::env::args_os()) {
+    let (mode, options, reader) = match parse(std::env::args_os()) {
         Ok(parsed) => parsed,
         Err(error) => {
             // The help and the version are here too. Nothing is left if this fails.
@@ -127,7 +120,7 @@ fn main() -> ExitCode {
     };
     let stdout = io::stdout();
     let has_no_color = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
-    let color = match command.options().color {
+    let color = match options.color {
         When::Auto => stdout.is_terminal() && !has_no_color,
         When::Always => true,
         When::Never => false,
@@ -138,7 +131,7 @@ fn main() -> ExitCode {
         .unwrap_or(WIDTH);
     let style = explain::Style { color, width };
     let mut out = io::BufWriter::new(stdout.lock());
-    let result = run(&command, &reader, &mut io::stdin().lock(), &mut out, style);
+    let result = run(&mode, &reader, &mut io::stdin().lock(), &mut out, style);
     if result.and_then(|()| out.flush()).is_err() {
         return ExitCode::FAILURE;
     }
@@ -149,55 +142,46 @@ fn main() -> ExitCode {
 ///
 /// An Objective-C method, `-[Foo bar]`, is a symbol and not options: it and what
 /// follows it are taken as if after `--`.
-fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(Command, Reader), clap::Error> {
+fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(Mode, Options, Reader), clap::Error> {
     let mut args: Vec<OsString> = args.into_iter().collect();
     let first = args
         .iter()
         .position(|arg| arg == "--" || arg.as_encoded_bytes().starts_with(b"-["));
-    let mut has_end = false;
-    if let Some(at) = first {
-        has_end = args.get(at).is_some_and(|arg| arg == "--");
-        if !has_end {
-            args.insert(at, "--".into());
-        }
+    if let Some(at) = first
+        && args.get(at).is_some_and(|arg| arg != "--")
+    {
+        args.insert(at, "--".into());
     }
     let command = Command::try_parse_from(args)?;
-    // After an option, a subcommand is taken for a symbol.
-    if command.mode.is_none()
-        && !has_end
-        && let Some(name) = command.names.symbols.first()
-        && let Some(mode) = Command::command().find_subcommand(name)
-    {
-        let mode = mode.get_name();
+    // `main -p filter`: only the first word can be a subcommand.
+    if command.mode.is_some() && !command.names.symbols.is_empty() {
         return Err(Command::command().error(
             ErrorKind::ArgumentConflict,
-            format!(
-                "options go after the subcommand: `demangler {mode} [OPTIONS]`\n\n  \
-                 tip: to demangle the name `{mode}`, use `-- {mode}`"
-            ),
+            "a subcommand cannot be after a symbol; put `--` before the symbols",
         ));
     }
-    let Some(reader) = Reader::new(command.options()) else {
+    let Some(reader) = Reader::new(&command.options) else {
         return Err(Command::command().error(
             ErrorKind::ArgumentConflict,
             "the schemes `auto` and `none` cannot be combined with others",
         ));
     };
-    Ok((command, reader))
+    let mode = command.mode.unwrap_or(Mode::Demangle(command.names));
+    Ok((mode, command.options, reader))
 }
 
 fn run(
-    command: &Command,
+    mode: &Mode,
     reader: &Reader,
     input: &mut impl BufRead,
     out: &mut impl Write,
     style: explain::Style,
 ) -> io::Result<()> {
-    match &command.mode {
-        None => each(&command.names.symbols, input, |symbol| {
+    match mode {
+        Mode::Demangle(names) => each(&names.symbols, input, |symbol| {
             write_symbol(reader, out, style.color, symbol)
         }),
-        Some(Mode::Explain(names)) => {
+        Mode::Explain(names) => {
             let mut is_first = true;
             each(&names.symbols, input, |symbol| {
                 // An empty line separates explanations.
@@ -208,10 +192,10 @@ fn run(
                 explain::run(out, reader, style, symbol)
             })
         }
-        Some(Mode::Filter(filter)) if filter.symbols.is_empty() => {
+        Mode::Filter(filter) if filter.symbols.is_empty() => {
             filter::run(input, out, reader, style.color)
         }
-        Some(Mode::Filter(filter)) => filter.symbols.iter().try_for_each(|symbol| {
+        Mode::Filter(filter) => filter.symbols.iter().try_for_each(|symbol| {
             filter::write_symbol(out, reader, style.color, symbol.as_encoded_bytes())?;
             out.write_all(b"\n")
         }),

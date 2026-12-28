@@ -1,7 +1,7 @@
 use super::*;
 use std::io::Cursor;
 
-fn try_parse(args: &[&str]) -> Result<(Command, Reader), clap::Error> {
+fn try_parse(args: &[&str]) -> Result<(Mode, Options, Reader), clap::Error> {
     parse(
         std::iter::once(&"demangler")
             .chain(args)
@@ -10,13 +10,13 @@ fn try_parse(args: &[&str]) -> Result<(Command, Reader), clap::Error> {
 }
 
 fn invoke(args: &[&str], input: &[u8]) -> String {
-    let (command, reader) = try_parse(args).unwrap();
+    let (mode, options, reader) = try_parse(args).unwrap();
     let style = explain::Style {
-        color: command.options().color == When::Always,
+        color: options.color == When::Always,
         width: 80,
     };
     let mut out = Vec::new();
-    run(&command, &reader, &mut Cursor::new(input), &mut out, style).unwrap();
+    run(&mode, &reader, &mut Cursor::new(input), &mut out, style).unwrap();
     String::from_utf8(out).unwrap()
 }
 
@@ -138,11 +138,42 @@ fn a_subcommand_comes_first() {
     assert_eq!(invoke(&["filter", "filter"], b""), "filter\n");
     assert_eq!(invoke(&["help"], b""), "help\n");
     assert_eq!(invoke(&["filt"], b""), "filt\n");
-    for args in [&["-p", "filter"][..], &["-s", "rust", "explain", "_Z1fv"]] {
-        let error = try_parse(args).unwrap_err();
-        assert_eq!(error.exit_code(), 2);
-        assert!(error.to_string().contains("after the subcommand"));
+    assert_eq!(invoke(&["-p", "main", "filter"], b""), "main\nfilter\n");
+    assert_eq!(invoke(&["-p", "-[A b]", "filter"], b""), "-[A b]\nfilter\n");
+    let error = try_parse(&["main", "-p", "filter"]).unwrap_err();
+    assert_eq!(error.exit_code(), 2);
+    assert!(error.to_string().contains("after a symbol"));
+}
+
+#[test]
+fn demangle_is_the_default() {
+    for args in [&["-p", "_Z1fi", "main"][..], &["-p"], &["-p", "-"]] {
+        let named: Vec<_> = std::iter::once(&"demangle").chain(args).copied().collect();
+        let input = b"_Z1fi\nmain\n";
+        assert_eq!(invoke(args, input), "f\nmain\n", "{args:?}");
+        assert_eq!(invoke(&named, input), "f\nmain\n", "{args:?}");
     }
+    // Its symbols can have the name of a subcommand.
+    assert_eq!(invoke(&["demangle", "filter"], b""), "filter\n");
+    assert_eq!(invoke(&["--", "demangle"], b""), "demangle\n");
+}
+
+#[test]
+fn options_are_before_or_after_the_subcommand() {
+    for args in [
+        &["filter", "-p", "-s", "rust,c++"][..],
+        &["-p", "filter", "-s", "rust,c++"],
+        &["-ps", "rust,c++", "filter"],
+        &["-s", "go", "filter", "-p", "--format=rust,c++"],
+    ] {
+        assert_eq!(invoke(args, b"<_Z1fi> _RNvC1a1b"), "<f> a::b", "{args:?}");
+    }
+    let explained = invoke(&["explain", "--no-hash", "_RNvCs1234_1a1b"], b"");
+    let before = invoke(&["--no-hash", "explain", "_RNvCs1234_1a1b"], b"");
+    assert_eq!(before, explained);
+    // What only `filter` has is after it.
+    assert_eq!(invoke(&["-p", "filter", "-r"], b"_Z1fi"), "f");
+    assert!(try_parse(&["-r", "filter"]).is_err());
 }
 
 fn filter(args: &[&str], input: &str) -> String {

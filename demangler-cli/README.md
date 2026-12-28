@@ -19,8 +19,9 @@ void __cdecl f(void)
 ```
 
 Without names, it reads them from standard input, one per line. A name that is not
-mangled, or cannot be demangled, is printed as it is. For a symbol named `filter` or
-`explain`, put `--` before it.
+mangled, or cannot be demangled, is printed as it is. This is
+`demangler demangle`, the default subcommand: write it, or `--`, before a symbol named
+`demangle`, `filter` or `explain`.
 
 ## Demangle a text
 
@@ -46,7 +47,7 @@ words such as `a__b` for them. In a text, they are only replaced with a scheme t
 
 ## Options
 
-These are for names, `filter` and `explain`, and go after the subcommand:
+Every subcommand has these. They can be before or after its name:
 
 | Option | Meaning |
 |---|---|

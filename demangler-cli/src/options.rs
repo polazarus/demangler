@@ -3,7 +3,7 @@
 use clap::{Args, ValueEnum};
 use demangler::{Demangled, Demangler, Language, Scheme, Selector};
 
-/// The options of every subcommand.
+/// The options of every subcommand, which can be before or after its name.
 #[derive(Debug, Args)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -12,6 +12,7 @@ use demangler::{Demangled, Demangler, Language, Scheme, Selector};
 pub struct Options {
     /// Demangle only names of these languages or schemes
     #[arg(
+        global = true,
         short = 's',
         long = "scheme",
         visible_alias = "format",
@@ -26,15 +27,16 @@ pub struct Options {
     pub schemes: Vec<Format>,
 
     /// Print functions without parameters, result and qualifiers
-    #[arg(short = 'p', long = "no-params")]
+    #[arg(global = true, short = 'p', long = "no-params")]
     pub no_params: bool,
 
     /// Omit the hash of Rust names
-    #[arg(long)]
+    #[arg(global = true, long)]
     pub no_hash: bool,
 
     /// Ignore one leading underscore
     #[arg(
+        global = true,
         short = '_',
         long = "strip-underscore",
         overrides_with = "no_strip_underscore"
@@ -42,11 +44,12 @@ pub struct Options {
     pub strip_underscore: bool,
 
     /// Do not ignore a leading underscore (the default)
-    #[arg(short = 'n', long = "no-strip-underscore")]
+    #[arg(global = true, short = 'n', long = "no-strip-underscore")]
     pub no_strip_underscore: bool,
 
     /// Use colors: `auto` (in a terminal), `always` or `never`
     #[arg(
+        global = true,
         long,
         value_enum,
         value_name = "WHEN",
@@ -61,7 +64,7 @@ pub struct Options {
 
     // `-v` is what `c++filt` has.
     /// Print the version
-    #[arg(short = 'V', long, visible_short_alias = 'v', action = clap::ArgAction::Version)]
+    #[arg(global = true, short = 'V', long, visible_short_alias = 'v', action = clap::ArgAction::Version)]
     version: Option<bool>,
 }
 

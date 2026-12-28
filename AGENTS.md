@@ -163,7 +163,7 @@ src/
                          one backend each (parser, AST, printer)
   coff/, encoding/       PE/COFF decorations; optional escape decoding
   role.rs                what each part of a demangled text is, for colours
-demangler-cli/           the `demangler` command: names, `filter` (any text), `explain`
+demangler-cli/           the `demangler` command: `demangle` (default), `filter`, `explain`
 refs/                    reference material; README.md indexes it
 tests/                   integration and corpus tests
 docs/                    user documentation (usage, coverage, validation, ...)

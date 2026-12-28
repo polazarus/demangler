@@ -64,8 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** the `demangle` command is now `demangler`, in a crate of its own: install
   it with `cargo install demangler-cli` instead of `cargo install demangler`. An argument
   that starts with `-` and is not an option is an error, unless it is an Objective-C
-  method (`-[Foo bar]`), and `filter` and `explain` are subcommands: put `--` before such
-  a symbol.
+  method (`-[Foo bar]`), and `demangle` (the default), `filter` and `explain` are
+  subcommands: put `--` before such a symbol.
 - **Breaking:** Rust 1.100 is needed to build, instead of 1.88.
 - **Breaking:** a `Demangler` reuses the memory of dropped C++, Rust, Swift,
   Kotlin/Native and D results, so a warm one demangles their symbols without
