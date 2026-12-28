@@ -138,7 +138,8 @@ use super::names::role;
 use crate::role::{Role, Sink};
 use core::fmt::{self, Write};
 
-use super::graph::{ChildIds, Graph, List, Pool, Text};
+use super::base::{Base, deref_to_base};
+use super::graph::{List, Pool, Text};
 use super::node::{Kind, NodeRef};
 use super::print_buffer::PrintBuffer;
 use super::{Ast, BudgetKind, Dialect, ParseError, ParseErrorKind, decode};
@@ -287,7 +288,7 @@ pub fn parse_pooled<'a>(
     };
     let mut first_error = None;
     for dialect in candidates {
-        match Parser::new(symbol, dialect, limits, pool).parse_ast(suffix) {
+        match Parser::new(symbol, dialect, limits, pool)?.parse_ast(suffix) {
             Ok(ast) => return Ok(ast),
             Err(error) => {
                 if is_fatal(error.kind()) {
@@ -321,18 +322,10 @@ fn has_edg_marker(symbol: &[u8]) -> bool {
 
 /// Recursive-descent parser over one legacy symbol.
 struct Parser<'a> {
-    bytes: &'a [u8],
+    /// The back-reference table of its graph holds the types remembered for
+    /// `T<n>`/`N<count><n>`, in the order the demangler records them.
+    base: Base<'a>,
     dialect: Dialect,
-    pos: usize,
-    limits: ParseLimits,
-    depth: usize,
-    nodes: usize,
-    work: usize,
-    work_limit: usize,
-    /// The graph under construction. Its back-reference table holds the types
-    /// remembered for `T<n>`/`N<count><n>`, in the order the demangler records
-    /// them.
-    graph: Graph<'a>,
     /// Non-zero inside a nested parameter list, where types are not
     /// remembered.
     forgetting: u32,
@@ -342,30 +335,22 @@ struct Parser<'a> {
     expanded_bytes: usize,
 }
 
+deref_to_base!(Parser);
+
 impl<'a> Parser<'a> {
-    fn new(bytes: &'a [u8], dialect: Dialect, limits: ParseLimits, pool: Option<&Pool>) -> Self {
-        // The allowance is derived from the symbol length and capped by the
-        // resolved work budget, so raising the input budget alone does not
-        // raise the work allowance.
-        let work_limit = bytes
-            .len()
-            .saturating_mul(crate::budget::CPP_WORK_PER_BYTE)
-            .saturating_add(crate::budget::CPP_MIN_WORK)
-            .min(limits.work);
-        Self {
-            bytes,
+    fn new(
+        bytes: &'a [u8],
+        dialect: Dialect,
+        limits: ParseLimits,
+        pool: Option<&Pool>,
+    ) -> Result<Self, ParseError> {
+        Ok(Self {
+            base: Base::new(bytes, limits, pool)?,
             dialect,
-            pos: 0,
-            limits,
-            depth: 0,
-            nodes: 0,
-            work: 0,
-            work_limit,
-            graph: Graph::new(bytes, pool),
             forgetting: 0,
             expanded_visits: 0,
             expanded_bytes: 0,
-        }
+        })
     }
 
     /// True for the cfront-derived dialects (ARM, EDG and HP aCC).
@@ -380,14 +365,6 @@ impl<'a> Parser<'a> {
 
     // -- parser plumbing ---------------------------------------------------
 
-    const fn error(&self, kind: ParseErrorKind) -> ParseError {
-        ParseError::at(kind, self.pos)
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
     fn at(&self, index: usize) -> Option<u8> {
         self.bytes.get(index).copied()
     }
@@ -398,25 +375,6 @@ impl<'a> Parser<'a> {
             .is_some_and(|rest| rest.starts_with(text))
     }
 
-    fn eat(&mut self, byte: u8) -> bool {
-        if self.peek() == Some(byte) {
-            self.pos += 1;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn expect(&mut self, byte: u8) -> Result<(), ParseError> {
-        if self.eat(byte) {
-            Ok(())
-        } else if self.peek().is_none() {
-            Err(self.error(ParseErrorKind::UnexpectedEnd))
-        } else {
-            Err(self.error(ParseErrorKind::Invalid))
-        }
-    }
-
     fn eat_marker(&mut self) -> bool {
         match self.peek() {
             Some(byte) if MARKERS.contains(&byte) => {
@@ -425,53 +383,6 @@ impl<'a> Parser<'a> {
             }
             _ => false,
         }
-    }
-
-    const fn tick(&mut self) -> Result<(), ParseError> {
-        self.work += 1;
-        if self.work > self.work_limit {
-            return Err(self.error(ParseErrorKind::Budget(BudgetKind::Work)));
-        }
-        Ok(())
-    }
-
-    fn enter(&mut self) -> Result<(), ParseError> {
-        self.tick()?;
-        if self.depth >= self.limits.depth {
-            return Err(self.error(ParseErrorKind::Budget(BudgetKind::ParseDepth)));
-        }
-        self.depth += 1;
-        Ok(())
-    }
-
-    const fn leave(&mut self) {
-        self.depth -= 1;
-    }
-
-    fn make(
-        &mut self,
-        kind: Kind,
-        text: Option<Text<'_>>,
-        start: usize,
-        children: impl ChildIds,
-    ) -> Result<NodeId, ParseError> {
-        self.nodes = self
-            .nodes
-            .checked_add(1)
-            .ok_or_else(|| self.error(ParseErrorKind::Budget(BudgetKind::Nodes)))?;
-        if self.nodes > self.limits.nodes {
-            return Err(self.error(ParseErrorKind::Budget(BudgetKind::Nodes)));
-        }
-        let end = self.pos;
-        let span = if start <= end && end <= self.bytes.len() {
-            u32::try_from(start)
-                .ok()
-                .zip(u32::try_from(end).ok())
-                .map(|(start, end)| start..end)
-        } else {
-            None
-        };
-        Ok(self.graph.push(kind, text, span, children, false))
     }
 
     fn make_parameter(&mut self, ty: NodeId) -> Result<NodeId, ParseError> {
@@ -500,7 +411,7 @@ impl<'a> Parser<'a> {
 
     fn parse_ast(mut self, suffix: &str) -> Result<Ast<'a>, ParseError> {
         let root = self.parse_root(suffix)?;
-        Ok(Ast::from_graph(self.dialect, self.graph, root))
+        Ok(Ast::from_graph(self.dialect, self.base.graph, root))
     }
 
     /// Parse the whole input into its root [`Kind::Encoding`] node, with the
@@ -1024,7 +935,7 @@ impl<'a> Parser<'a> {
     /// symbol; a payload that is not a symbol prints verbatim.
     fn make_hp_literal(&mut self, payload: &'a [u8], start: usize) -> Result<NodeId, ParseError> {
         self.enter()?;
-        let mut nested = Parser::new(payload, self.dialect, self.limits, None);
+        let mut nested = Parser::new(payload, self.dialect, self.limits, None)?;
         nested.depth = self.depth;
         nested.work = self.work;
         nested.work_limit = self.work_limit;
@@ -1039,7 +950,7 @@ impl<'a> Parser<'a> {
         self.leave();
         match parsed {
             Ok(root) => {
-                let ast = Ast::from_graph(self.dialect, nested.graph, root);
+                let ast = Ast::from_graph(self.dialect, nested.base.graph, root);
                 self.charge_expansion(&ast)?;
                 if !ast.renders() {
                     return self.hp_verbatim_literal(payload, start);

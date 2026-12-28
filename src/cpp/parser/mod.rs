@@ -6,9 +6,9 @@
 use core::fmt;
 
 use crate::budget::ParseLimits;
-use crate::parse::{Cursor, State};
 
-use super::graph::{ChildIds, Graph, List, Pool, Text};
+use super::base::{Base, deref_to_base};
+use super::graph::{ChildIds, List, Pool, Text};
 use super::node::{Kind, NodeRef};
 use super::{Ast, BudgetKind, Dialect, ParseError, ParseErrorKind, decode};
 use crate::arena::NodeId;
@@ -18,15 +18,8 @@ use crate::arena::NodeId;
     clippy::struct_excessive_bools,
     reason = "independent grammar context flags of the Itanium parser"
 )]
-pub struct Parser<'a, 's> {
-    input: Cursor<'a, 's>,
-    bytes: &'a [u8],
-    graph: Graph<'a>,
-    limits: ParseLimits,
-    depth: usize,
-    nodes: usize,
-    work: usize,
-    work_limit: usize,
+pub struct Parser<'a> {
+    base: Base<'a>,
     /// Depth of the enclosing `Z <encoding> E` forms.
     ///
     /// A nested encoding ends at the closing `E` instead of at the end of the
@@ -65,37 +58,20 @@ pub struct Parser<'a, 's> {
     has_template_param: bool,
 }
 
-impl<'a, 's> Parser<'a, 's> {
+deref_to_base!(Parser);
+
+impl<'a> Parser<'a> {
     /// Create a parser positioned after the mangling prefix.
     pub(crate) fn new(
         bytes: &'a [u8],
         prefix: usize,
-        state: &'s mut State,
         limits: ParseLimits,
         pool: Option<&Pool>,
     ) -> Result<Self, ParseError> {
-        if bytes.len() > limits.input {
-            return Err(ParseError::budget(BudgetKind::Input));
-        }
-        // The allowance is derived from the symbol length and capped by the
-        // resolved work budget, so raising the input budget alone does not
-        // raise the work allowance.
-        let work_limit = bytes
-            .len()
-            .saturating_mul(crate::budget::CPP_WORK_PER_BYTE)
-            .saturating_add(crate::budget::CPP_MIN_WORK)
-            .min(limits.work);
-        let mut input = Cursor::new(bytes, 0, state)?;
-        let _ = input.advance(prefix)?;
+        let mut base = Base::new(bytes, limits, pool)?;
+        base.bump(prefix)?;
         Ok(Self {
-            input,
-            bytes,
-            graph: Graph::new(bytes, pool),
-            limits,
-            depth: 0,
-            nodes: 0,
-            work: 0,
-            work_limit,
+            base,
             nested_encoding: 0,
             try_parse_template_args: true,
             incomplete_template_params: false,
@@ -112,11 +88,10 @@ impl<'a, 's> Parser<'a, 's> {
     pub(crate) fn new_alloc_token(
         bytes: &'a [u8],
         prefix: usize,
-        state: &'s mut State,
         limits: ParseLimits,
         pool: Option<&Pool>,
     ) -> Result<Self, ParseError> {
-        let mut parser = Self::new(bytes, prefix, state, limits, pool)?;
+        let mut parser = Self::new(bytes, prefix, limits, pool)?;
         parser.alloc_token = true;
         Ok(parser)
     }
@@ -130,7 +105,7 @@ impl<'a, 's> Parser<'a, 's> {
     /// A symbol that GCC and the ABI write differently gets a second reading, GCC's,
     /// when the ABI's fails. Both use the same work and node budgets.
     pub(crate) fn parse(mut self) -> Result<Ast<'a>, ParseError> {
-        let start = self.input.checkpoint();
+        let start = self.pos;
         let mut root = self.parse_symbol();
         if self.may_be_gcc
             && !self.gcc_types
@@ -138,7 +113,7 @@ impl<'a, 's> Parser<'a, 's> {
                 .as_ref()
                 .is_err_and(|error| error.budget_kind().is_none())
         {
-            self.input.reset(start);
+            self.pos = start;
             self.graph.backrefs().clear();
             self.depth = 0;
             self.nested_encoding = 0;
@@ -148,15 +123,15 @@ impl<'a, 's> Parser<'a, 's> {
             self.gcc_types = true;
             root = self.parse_symbol();
         }
-        let ast = Ast::from_graph(Dialect::Itanium, self.graph, root?);
+        let ast = Ast::from_graph(Dialect::Itanium, self.base.graph, root?);
         Ok(ast.with_template_param(self.has_template_param))
     }
 
     fn parse_symbol(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         // Only the three- and four-underscore prefixes introduce a block
         // invocation.
-        let block_prefix = self.input.pos() >= 4;
+        let block_prefix = self.pos >= 4;
         let mut encoding = self.parse_encoding()?;
         if block_prefix && self.starts_with(b"_block_invoke") {
             self.bump("_block_invoke".len())?;
@@ -178,15 +153,15 @@ impl<'a, 's> Parser<'a, 's> {
             }
             encoding = self.make(Kind::BlockInvoke, None, start, [encoding])?;
         } else if self.peek() == Some(b'.') {
-            let suffix_start = self.input.pos();
+            let suffix_start = self.pos;
             while self.peek().is_some() {
                 self.bump(1)?;
                 self.tick()?;
             }
-            let text = self.consumed(suffix_start, self.input.pos());
+            let text = self.consumed(suffix_start, self.pos);
             encoding = self.make(Kind::DotSuffix, Some(Text::Bytes(text)), start, [encoding])?;
         }
-        if self.input.pos() != self.bytes.len() {
+        if self.pos != self.bytes.len() {
             return Err(self.error(ParseErrorKind::Invalid));
         }
         if self.alloc_token {
@@ -200,78 +175,6 @@ impl<'a, 's> Parser<'a, 's> {
         self.make(Kind::Encoding, None, start, [encoding])
     }
 
-    const fn error(&self, kind: ParseErrorKind) -> ParseError {
-        ParseError::at(kind, self.input.pos())
-    }
-
-    /// Borrow input bytes the cursor has already consumed.
-    ///
-    /// Both ends come from cursor positions, so the range is always in bounds;
-    /// an out-of-range request yields an empty slice rather than a panic.
-    fn consumed(&self, start: usize, end: usize) -> &'a [u8] {
-        self.bytes.get(start..end).unwrap_or_default()
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.input.peek()
-    }
-
-    fn peek_at(&self, offset: usize) -> Option<u8> {
-        self.input.peek_at(offset)
-    }
-
-    fn starts_with(&self, tag: &[u8]) -> bool {
-        self.input.starts_with(tag)
-    }
-
-    /// Advance past `count` bytes, preserving the parser's own work budget.
-    fn bump(&mut self, count: usize) -> Result<(), ParseError> {
-        self.input
-            .advance(count)
-            .map(|_| ())
-            .map_err(ParseError::from)
-    }
-
-    fn eat(&mut self, byte: u8) -> bool {
-        if self.peek() == Some(byte) {
-            let _ = self.input.advance(1);
-            true
-        } else {
-            false
-        }
-    }
-
-    fn expect(&mut self, byte: u8) -> Result<(), ParseError> {
-        if self.eat(byte) {
-            Ok(())
-        } else if self.peek().is_none() {
-            Err(self.error(ParseErrorKind::UnexpectedEnd))
-        } else {
-            Err(self.error(ParseErrorKind::Invalid))
-        }
-    }
-
-    const fn tick(&mut self) -> Result<(), ParseError> {
-        self.work += 1;
-        if self.work > self.work_limit {
-            return Err(self.error(ParseErrorKind::Budget(BudgetKind::Work)));
-        }
-        Ok(())
-    }
-
-    fn enter(&mut self) -> Result<(), ParseError> {
-        self.tick()?;
-        if self.depth >= self.limits.depth {
-            return Err(self.error(ParseErrorKind::Budget(BudgetKind::ParseDepth)));
-        }
-        self.depth += 1;
-        Ok(())
-    }
-
-    const fn leave(&mut self) {
-        self.depth -= 1;
-    }
-
     fn make(
         &mut self,
         kind: Kind,
@@ -282,23 +185,7 @@ impl<'a, 's> Parser<'a, 's> {
         if kind == Kind::TemplateParam {
             self.has_template_param = true;
         }
-        self.nodes = self
-            .nodes
-            .checked_add(1)
-            .ok_or_else(|| self.error(ParseErrorKind::Budget(BudgetKind::Nodes)))?;
-        if self.nodes > self.limits.nodes {
-            return Err(self.error(ParseErrorKind::Budget(BudgetKind::Nodes)));
-        }
-        let end = self.input.pos();
-        let span = if start <= end && end <= self.bytes.len() {
-            u32::try_from(start)
-                .ok()
-                .zip(u32::try_from(end).ok())
-                .map(|(start, end)| start..end)
-        } else {
-            None
-        };
-        Ok(self.graph.push(kind, text, span, children, false))
+        self.base.make(kind, text, start, children)
     }
 
     fn span_start(&self, node: NodeId) -> Option<usize> {
@@ -323,7 +210,7 @@ impl<'a, 's> Parser<'a, 's> {
 
     fn parse_encoding_inner(&mut self) -> Result<NodeId, ParseError> {
         self.tick()?;
-        let start = self.input.pos();
+        let start = self.pos;
         if matches!(self.peek(), Some(b'T' | b'G')) {
             return self.parse_special_name(start);
         }
@@ -367,7 +254,7 @@ impl<'a, 's> Parser<'a, 's> {
         if self.peek() != Some(b'Q') {
             return Ok(None);
         }
-        let start = self.input.pos();
+        let start = self.pos;
         self.bump(1)?;
         self.tick()?;
         let saved = core::mem::replace(&mut self.incomplete_template_params, true);
@@ -384,7 +271,7 @@ impl<'a, 's> Parser<'a, 's> {
 
     /// Parse an optional `Ua9enable_ifI <template-arg>* E` function attribute.
     fn parse_function_attributes(&mut self) -> Result<Option<NodeId>, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         if !self.starts_with(b"Ua9enable_ifI") {
             return Ok(None);
         }
@@ -411,7 +298,7 @@ impl<'a, 's> Parser<'a, 's> {
     /// `explicit_object` marks an encoding whose name carried the `H` marker:
     /// its first parameter is the explicit object parameter.
     fn parse_bare_function_type(&mut self, explicit_object: bool) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let mut parameters = List::new();
         if self.peek() == Some(b'v') && self.ends_bare_function_type(1) {
             self.bump(1)?;
@@ -420,7 +307,7 @@ impl<'a, 's> Parser<'a, 's> {
             while !self.at_encoding_end() {
                 let ty = self.parse_type()?;
                 let ty = if explicit_object && parameters.is_empty() {
-                    let ty_start = self.span_start(ty).unwrap_or_else(|| self.input.pos());
+                    let ty_start = self.span_start(ty).unwrap_or_else(|| self.pos);
                     self.make(Kind::ExplicitObjectParameter, None, ty_start, [ty])?
                 } else {
                     ty
@@ -453,7 +340,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn make_parameter(&mut self, ty: NodeId) -> Result<NodeId, ParseError> {
-        let start = self.span_start(ty).unwrap_or_else(|| self.input.pos());
+        let start = self.span_start(ty).unwrap_or_else(|| self.pos);
         self.make(Kind::Parameter, None, start, [ty])
     }
 
@@ -633,7 +520,7 @@ impl<'a, 's> Parser<'a, 's> {
     /// The `Es` form names a string literal and the `Ed` form carries the
     /// number of the enclosing function parameter the local name belongs to.
     fn parse_local_name(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.expect(b'Z')?;
         self.nested_encoding += 1;
         let encoding = self.parse_encoding();
@@ -678,38 +565,38 @@ impl<'a, 's> Parser<'a, 's> {
         match (self.peek(), self.peek_at(1)) {
             (Some(b'_'), Some(b'_')) => {
                 self.bump(2)?;
-                let digits_start = self.input.pos();
+                let digits_start = self.pos;
                 while matches!(self.peek(), Some(b'0'..=b'9')) {
                     self.bump(1)?;
                     self.tick()?;
                 }
-                let digits_end = self.input.pos();
+                let digits_end = self.pos;
                 self.expect(b'_')?;
                 let digits = self.consumed(digits_start, digits_end);
                 Ok(Some(Text::Bytes(digits)))
             }
             (Some(b'_'), Some(b'0'..=b'9')) => {
                 self.bump(1)?;
-                let digits_start = self.input.pos();
+                let digits_start = self.pos;
                 self.bump(1)?;
                 self.tick()?;
-                let digits = self.consumed(digits_start, self.input.pos());
+                let digits = self.consumed(digits_start, self.pos);
                 Ok(Some(Text::Bytes(digits)))
             }
             (Some(b'0'..=b'9'), _) => {
                 // Bare digits are only a discriminator when nothing follows:
                 // a leading digit otherwise starts a source-name length.
-                let start = self.input.pos();
-                let checkpoint = self.input.checkpoint();
+                let start = self.pos;
+                let checkpoint = self.pos;
                 while matches!(self.peek(), Some(b'0'..=b'9')) {
                     self.bump(1)?;
                     self.tick()?;
                 }
-                if self.input.pos() != self.bytes.len() {
-                    self.input.reset(checkpoint);
+                if self.pos != self.bytes.len() {
+                    self.pos = checkpoint;
                     return Ok(None);
                 }
-                let digits = self.consumed(start, self.input.pos());
+                let digits = self.consumed(start, self.pos);
                 Ok(Some(Text::Bytes(digits)))
             }
             _ => Ok(None),
@@ -717,7 +604,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_unscoped_name(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         if self.starts_with(b"St") {
             self.bump(2)?;
             self.tick()?;
@@ -782,7 +669,7 @@ impl<'a, 's> Parser<'a, 's> {
         reason = "one match arm per grammar production"
     )]
     fn parse_nested_name_inner(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.expect(b'N')?;
         let mut restrict = false;
         let mut volatile = false;
@@ -841,7 +728,7 @@ impl<'a, 's> Parser<'a, 's> {
                         if so_far.is_some() {
                             return Err(self.error(ParseErrorKind::Invalid));
                         }
-                        let std_start = self.input.pos();
+                        let std_start = self.pos;
                         self.bump(2)?;
                         self.tick()?;
                         so_far = Some(self.make(
@@ -930,7 +817,7 @@ impl<'a, 's> Parser<'a, 's> {
         reason = "one match arm per grammar production"
     )]
     fn parse_unqualified_name_leaf(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.tick()?;
         if self.eat(b'F') {
             // `F <source-name>` or `F <operator-name>`: a friend function
@@ -1030,7 +917,7 @@ impl<'a, 's> Parser<'a, 's> {
         if self.starts_with(b"li") {
             self.bump(2)?;
             self.tick()?;
-            let name_start = self.input.pos();
+            let name_start = self.pos;
             let name = self.parse_source_name_text()?;
             let suffix = self.make(Kind::Identifier, Some(Text::Bytes(name)), name_start, [])?;
             let text = ["operator\"\" ", &decode(name), "", ""];
@@ -1067,7 +954,7 @@ impl<'a, 's> Parser<'a, 's> {
 
     /// Parse `W <source-name>`, the MIPS vendor extended qualifier.
     fn parse_vendor_qualifier(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.expect(b'W')?;
         self.tick()?;
         let text = self.parse_source_name_text()?;
@@ -1081,7 +968,7 @@ impl<'a, 's> Parser<'a, 's> {
     /// with `Foo.Bar`. The number of entries pushed is returned so a caller can
     /// drop them when the chain turns out not to be substitutable after all.
     fn parse_vendor_chain(&mut self) -> Result<(NodeId, usize), ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let mut chain = self.parse_vendor_qualifier()?;
         self.push_sub(chain);
         let mut entries = 1;
@@ -1143,7 +1030,7 @@ impl<'a, 's> Parser<'a, 's> {
     /// A lambda signature is a list of template parameter declarations
     /// followed by the parameter types.
     fn parse_lambda(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.expect(b'U')?;
         self.expect(b'l')?;
         let mut children = List::new();
@@ -1197,7 +1084,7 @@ impl<'a, 's> Parser<'a, 's> {
             self.bump(1)?;
             self.tick()?;
             let text = self.parse_source_name_text()?;
-            let start = self.span_start(name).unwrap_or_else(|| self.input.pos());
+            let start = self.span_start(name).unwrap_or_else(|| self.pos);
             name = self.make(Kind::AbiTag, Some(Text::Bytes(text)), start, [name])?;
         }
         Ok(name)
@@ -1224,7 +1111,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_source_name(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let text = self.parse_source_name_text()?;
         self.make(Kind::Identifier, Some(Text::Bytes(text)), start, [])
     }
@@ -1235,7 +1122,7 @@ impl<'a, 's> Parser<'a, 's> {
         if length == 0 {
             return Err(self.error(ParseErrorKind::Invalid));
         }
-        let text_start = self.input.pos();
+        let text_start = self.pos;
         let text_end = text_start
             .checked_add(length)
             .ok_or_else(|| self.error(ParseErrorKind::Invalid))?;
@@ -1254,7 +1141,7 @@ impl<'a, 's> Parser<'a, 's> {
     // -- substitutions -----------------------------------------------------
 
     fn parse_substitution(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.expect(b'S')?;
         let well_known = match self.peek() {
             Some(b't') => Some("std"),
@@ -1328,7 +1215,7 @@ impl<'a, 's> Parser<'a, 's> {
     /// The chain is not added to the substitution table: the only caller is the
     /// `GI` special name, whose module name is not referenced again.
     fn parse_module_name(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let mut children = List::new();
         let mut partitions = alloc::string::String::new();
         while self.eat(b'W') {
@@ -1361,7 +1248,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_template_args_inner(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.expect(b'I')?;
         let mut arguments = List::new();
         // A `<template-param-decl>` qualifies the argument that follows it,
@@ -1407,7 +1294,7 @@ impl<'a, 's> Parser<'a, 's> {
         match self.peek() {
             // GCC wrote `I` until its ABI version 6; nothing else starts with it here.
             Some(b'I' | b'J') => {
-                let start = self.input.pos();
+                let start = self.pos;
                 self.bump(1)?;
                 self.tick()?;
                 let mut elements = List::new();
@@ -1437,7 +1324,7 @@ impl<'a, 's> Parser<'a, 's> {
     /// Parse a `<template-param-decl>`: `Ty`, `Tn <type>`, `Tk <name>
     /// [<template-args>]`, `Tt <decl>* E` or `Tp <decl>`.
     fn parse_template_param_decl(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.expect(b'T')?;
         self.tick()?;
         let keyword = match self.peek() {
@@ -1526,7 +1413,7 @@ impl<'a, 's> Parser<'a, 's> {
     /// `L Z <encoding> E` names an unnamed local entity, which prints as the
     /// entity's own name.
     fn parse_literal(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.expect(b'L')?;
         if self.peek() == Some(b'Z') {
             self.bump(1)?;
@@ -1557,12 +1444,12 @@ impl<'a, 's> Parser<'a, 's> {
             return self.make(Kind::Literal, None, start, [encoding]);
         }
         let ty = self.parse_type()?;
-        let value_start = self.input.pos();
+        let value_start = self.pos;
         while self.peek().is_some_and(|byte| byte != b'E') {
             self.bump(1)?;
             self.tick()?;
         }
-        let value_end = self.input.pos();
+        let value_end = self.pos;
         self.expect(b'E')?;
         let text = if value_start == value_end {
             None
@@ -1593,7 +1480,7 @@ impl<'a, 's> Parser<'a, 's> {
 
     fn parse_expression_inner(&mut self) -> Result<NodeId, ParseError> {
         self.tick()?;
-        let start = self.input.pos();
+        let start = self.pos;
         // A leading `gs` puts the name that follows in the global namespace.
         let global = self.starts_with(b"gs");
         if global {
@@ -1717,7 +1604,7 @@ impl<'a, 's> Parser<'a, 's> {
     /// The parameter prints as `this` for `fpT` and as `fp` followed by the
     /// encoded index otherwise.
     fn parse_function_param(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.expect(b'f')?;
         self.tick()?;
         if self.eat(b'p') {
@@ -1759,7 +1646,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.tick()?;
         let mut children = List::new();
         if with_parameters {
-            let list_start = self.input.pos();
+            let list_start = self.pos;
             let mut parameters = List::new();
             while !self.eat(b'_') {
                 if self.peek().is_none() {
@@ -1793,7 +1680,7 @@ impl<'a, 's> Parser<'a, 's> {
     /// `T <type>` or `Q <expression>`.
     fn parse_requirement_inner(&mut self) -> Result<NodeId, ParseError> {
         self.tick()?;
-        let start = self.input.pos();
+        let start = self.pos;
         match self.peek() {
             Some(b'T') => {
                 self.bump(1)?;
@@ -1919,7 +1806,7 @@ impl<'a, 's> Parser<'a, 's> {
         {
             return Err(self.error(ParseErrorKind::Unsupported));
         }
-        let operator_start = self.input.pos();
+        let operator_start = self.pos;
         self.bump(2)?;
         self.tick()?;
         let operator = self.make(
@@ -2112,7 +1999,7 @@ impl<'a, 's> Parser<'a, 's> {
                     self.parse_expression_list(b'E')?
                 } else {
                     self.expect(b'E')?;
-                    self.make(Kind::ParameterList, None, self.input.pos(), [])?
+                    self.make(Kind::ParameterList, None, self.pos, [])?
                 };
                 let text = new_expression_text("new", array, global);
                 return self.make(
@@ -2143,7 +2030,7 @@ impl<'a, 's> Parser<'a, 's> {
 
     /// Parse a `terminator`-delimited list of expressions.
     fn parse_expression_list(&mut self, terminator: u8) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let mut operands = List::new();
         while !self.eat(terminator) {
             if self.peek().is_none() {
@@ -2158,12 +2045,12 @@ impl<'a, 's> Parser<'a, 's> {
     /// Parse a subobject's byte offset and render it.
     fn parse_offset(&mut self) -> Result<[&'a [u8]; 2], ParseError> {
         let negative = self.eat(b'n');
-        let start = self.input.pos();
+        let start = self.pos;
         if !matches!(self.peek(), Some(b'0'..=b'9')) {
             return Ok([b"", b"0"]);
         }
         let _ = self.parse_number()?;
-        let digits = self.consumed(start, self.input.pos());
+        let digits = self.consumed(start, self.pos);
         Ok([if negative { b"-" } else { b"" }, digits])
     }
 
@@ -2178,7 +2065,7 @@ impl<'a, 's> Parser<'a, 's> {
 
     fn parse_braced_expression_inner(&mut self) -> Result<NodeId, ParseError> {
         if self.peek() == Some(b'd') {
-            let start = self.input.pos();
+            let start = self.pos;
             match self.peek_at(1) {
                 Some(b'i') => {
                     self.bump(2)?;
@@ -2231,7 +2118,7 @@ impl<'a, 's> Parser<'a, 's> {
     /// `global` records a `gs` prefix, which only the `sr <level>+ E` form and
     /// the bare base form print.
     fn parse_unresolved_name(&mut self, global: bool) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         if self.at_gcc_scope() {
             return self.parse_gcc_scoped_name(start);
         }
@@ -2260,7 +2147,7 @@ impl<'a, 's> Parser<'a, 's> {
             }
             return Ok(base);
         }
-        let scope = self.input.checkpoint();
+        let scope = self.pos;
         self.bump(2)?;
         self.tick()?;
         let so_far = if matches!(self.peek(), Some(b'0'..=b'9')) {
@@ -2278,7 +2165,7 @@ impl<'a, 's> Parser<'a, 's> {
                 if self.peek() == Some(b'E') {
                     // `sr 1C 5value` in GCC's form: the `E` closes what encloses it.
                     if levels == 2 && !global && !self.at_base_unresolved_name(1) {
-                        self.input.reset(scope);
+                        self.pos = scope;
                         self.graph.backrefs().truncate(subs);
                         return self.parse_gcc_scoped_name(start);
                     }
@@ -2379,7 +2266,7 @@ impl<'a, 's> Parser<'a, 's> {
                 Ok(parameter)
             }
             Some(b'D') if matches!(self.peek_at(1), Some(b't' | b'T')) => {
-                let start = self.input.pos();
+                let start = self.pos;
                 self.bump(2)?;
                 self.tick()?;
                 let expression = self.parse_expression()?;
@@ -2395,7 +2282,7 @@ impl<'a, 's> Parser<'a, 's> {
 
     /// Parse a `<simple-id>`: a source name with optional template arguments.
     fn parse_simple_id(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let identifier = self.parse_source_name()?;
         let base = self.make(Kind::UnqualifiedName, None, start, [identifier])?;
         if self.peek() == Some(b'I') {
@@ -2408,7 +2295,7 @@ impl<'a, 's> Parser<'a, 's> {
     /// Parse a `<base-unresolved-name>`: a simple-id, a destructor name or an
     /// operator-function-id.
     fn parse_base_unresolved_name(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         if matches!(self.peek(), Some(b'0'..=b'9')) {
             return self.parse_simple_id();
         }
@@ -2449,7 +2336,7 @@ impl<'a, 's> Parser<'a, 's> {
     )]
     fn parse_type_inner(&mut self) -> Result<NodeId, ParseError> {
         self.tick()?;
-        let start = self.input.pos();
+        let start = self.pos;
         let Some(byte) = self.peek() else {
             return Err(self.error(ParseErrorKind::UnexpectedEnd));
         };
@@ -2637,9 +2524,9 @@ impl<'a, 's> Parser<'a, 's> {
             b'F' => {
                 self.bump(1)?;
                 self.tick()?;
-                let digits_start = self.input.pos();
+                let digits_start = self.pos;
                 let _width = self.parse_number()?;
-                let digits_end = self.input.pos();
+                let digits_end = self.pos;
                 let digits = self.consumed(digits_start, digits_end);
                 let spelled = decode(digits);
                 let text = if self.eat(b'b') {
@@ -2671,9 +2558,9 @@ impl<'a, 's> Parser<'a, 's> {
                     self.push_sub(node);
                     return Ok(node);
                 }
-                let digits_start = self.input.pos();
+                let digits_start = self.pos;
                 let _bits = self.parse_number()?;
-                let digits_end = self.input.pos();
+                let digits_end = self.pos;
                 self.expect(b'_')?;
                 let digits = self.consumed(digits_start, digits_end);
                 let digits = decode(digits);
@@ -2808,13 +2695,13 @@ impl<'a, 's> Parser<'a, 's> {
     fn parse_vendor_extended_qualifier_target(&mut self) -> Result<NodeId, ParseError> {
         match self.peek() {
             Some(b'K' | b'V' | b'r') => {
-                let start = self.input.pos();
+                let start = self.pos;
                 if self.qualifiers_start_function_type() {
                     return self.parse_qualified_function_type(start);
                 }
                 self.parse_qualified_type_node(start)
             }
-            Some(b'U') => self.parse_vendor_extended_qualifier(self.input.pos()),
+            Some(b'U') => self.parse_vendor_extended_qualifier(self.pos),
             _ => self.parse_type(),
         }
     }
@@ -3063,7 +2950,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_function_parameters(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let mut parameters = List::new();
         if self.peek() == Some(b'v') && self.void_parameter_ends_function_type() {
             self.bump(1)?;
@@ -3102,7 +2989,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_template_param(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.expect(b'T')?;
         if self.eat(b'L') {
             // `TL <level> _ <index> _`: the level is not modelled, only kept in
@@ -3118,10 +3005,10 @@ impl<'a, 's> Parser<'a, 's> {
         if self.incomplete_template_params {
             // Print the encoded numbering without its trailing `_`, matching
             // the reference demangler's placeholder for an untracked level.
-            let text = self.consumed(start, self.input.pos() - 1);
+            let text = self.consumed(start, self.pos - 1);
             return self.make(Kind::Identifier, Some(Text::Bytes(text)), start, []);
         }
-        let text = self.consumed(start, self.input.pos());
+        let text = self.consumed(start, self.pos);
         self.make(Kind::TemplateParam, Some(Text::Bytes(text)), start, [])
     }
 
@@ -3147,9 +3034,9 @@ impl<'a, 's> Parser<'a, 's> {
 
     /// Parse a decimal number and return its digits as written.
     fn parse_digits(&mut self) -> Result<&'a [u8], ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let _ = self.parse_number()?;
-        Ok(self.consumed(start, self.input.pos()))
+        Ok(self.consumed(start, self.pos))
     }
 }
 

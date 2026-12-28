@@ -18,9 +18,9 @@ use alloc::string::String;
 use core::fmt;
 
 use crate::budget::ParseLimits;
-use crate::parse::{Cursor, Limits, State};
 
-use super::graph::{ChildIds, Graph, List, Pool, Text};
+use super::base::{Base, deref_to_base};
+use super::graph::{ChildIds, List, Pool, Text};
 use super::node::{Kind, NodeRef};
 use super::{Ast, BudgetKind, Dialect, ParseError, ParseErrorKind, decode, decode_payload};
 use crate::arena::NodeId;
@@ -48,8 +48,7 @@ pub fn parse_msvc_bytes_with_budget<'a>(
         return Err(ParseError::at(ParseErrorKind::Invalid, 0));
     }
     let limits = ParseLimits::new(budget, crate::Scheme::CppMsvc);
-    let mut state = State::new(Limits::input_only(limits.input));
-    Parser::new(symbol, &mut state, limits, pool)?.parse()
+    Parser::new(symbol, limits, pool)?.parse()
 }
 
 /// CV, extension and calling-convention qualifiers attached to a type.
@@ -271,63 +270,35 @@ impl Slots {
 }
 
 /// Recursive-descent parser over one Microsoft mangled symbol.
-struct Parser<'a, 's> {
-    input: Cursor<'a, 's>,
-    bytes: &'a [u8],
-    graph: Graph<'a>,
+struct Parser<'a> {
+    base: Base<'a>,
     names: Slots,
     types: Slots,
     /// True until the function that a funclet is part of has been parsed.
     in_funclet: bool,
-    limits: ParseLimits,
-    depth: usize,
-    nodes: usize,
-    work: usize,
-    work_limit: usize,
 }
 
-impl<'a, 's> Parser<'a, 's> {
-    fn new(
-        bytes: &'a [u8],
-        state: &'s mut State,
-        limits: ParseLimits,
-        pool: Option<&Pool>,
-    ) -> Result<Self, ParseError> {
-        if bytes.len() > limits.input {
-            return Err(ParseError::budget(BudgetKind::Input));
-        }
-        // The allowance is derived from the symbol length and capped by the
-        // resolved work budget, so raising the input budget alone does not
-        // raise the work allowance.
-        let work_limit = bytes
-            .len()
-            .saturating_mul(crate::budget::CPP_WORK_PER_BYTE)
-            .saturating_add(crate::budget::CPP_MIN_WORK)
-            .min(limits.work);
+deref_to_base!(Parser);
+
+impl<'a> Parser<'a> {
+    fn new(bytes: &'a [u8], limits: ParseLimits, pool: Option<&Pool>) -> Result<Self, ParseError> {
         Ok(Self {
-            input: Cursor::new(bytes, 0, state)?,
-            bytes,
-            graph: Graph::new(bytes, pool),
+            base: Base::new(bytes, limits, pool)?,
             names: Slots::default(),
             types: Slots::default(),
             in_funclet: false,
-            limits,
-            depth: 0,
-            nodes: 0,
-            work: 0,
-            work_limit,
         })
     }
 
     fn parse(mut self) -> Result<Ast<'a>, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let table = msvc_table::split(self.bytes);
         let mut shape = match table {
             Some(table) => self.parse_table_name(table)?,
             None => self.parse_symbol_shape()?,
         };
         // A suffix from the compiler or linker, such as `.cold`, as in Itanium names.
-        let rest = self.input.remaining();
+        let rest = self.remaining();
         if rest.starts_with(b".") {
             let suffix = Some(Text::Bytes(rest));
             shape = self.make(Kind::DotSuffix, suffix, start, [shape])?;
@@ -338,12 +309,12 @@ impl<'a, 's> Parser<'a, 's> {
         // encoding. The RTTI type descriptor and typeinfo name parsers keep
         // their own exact end-of-input check, which rejects trailing text.
         let root = self.make(Kind::Encoding, None, start, [shape])?;
-        Ok(Ast::from_graph(Dialect::Msvc, self.graph, root))
+        Ok(Ast::from_graph(Dialect::Msvc, self.base.graph, root))
     }
 
     /// Parse the name of a table made for exceptions.
     fn parse_table_name(&mut self, table: MsvcTable<'a>) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.bump(table.len)?;
         let words = table.words;
         match table.subject {
@@ -404,70 +375,19 @@ impl<'a, 's> Parser<'a, 's> {
 
     /// Consume the digits at the cursor.
     fn digits(&mut self) -> Result<&'a [u8], ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         while self.peek().is_some_and(|byte| byte.is_ascii_digit()) {
             self.tick()?;
             self.bump(1)?;
         }
-        Ok(self.consumed(start, self.input.pos()))
+        Ok(self.consumed(start, self.pos))
     }
 
     // -- primitives --------------------------------------------------------
 
-    const fn error(&self, kind: ParseErrorKind) -> ParseError {
-        ParseError::at(kind, self.input.pos())
-    }
-
-    /// Borrow input bytes between two positions the parser has validated.
-    ///
-    /// Callers check the range against the input first, so it is always in
-    /// bounds; an out-of-range request yields an empty slice, not a panic.
-    fn consumed(&self, start: usize, end: usize) -> &'a [u8] {
-        self.bytes.get(start..end).unwrap_or_default()
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.input.peek()
-    }
-
-    fn peek_at(&self, offset: usize) -> Option<u8> {
-        self.input.peek_at(offset)
-    }
-
-    fn starts_with(&self, tag: &[u8]) -> bool {
-        self.input.starts_with(tag)
-    }
-
-    /// Advance past `count` bytes, preserving the parser's own work budget.
-    fn bump(&mut self, count: usize) -> Result<(), ParseError> {
-        self.input
-            .advance(count)
-            .map(|_| ())
-            .map_err(ParseError::from)
-    }
-
-    fn eat(&mut self, byte: u8) -> bool {
-        if self.peek() == Some(byte) {
-            let _ = self.input.advance(1);
-            true
-        } else {
-            false
-        }
-    }
-
-    fn expect(&mut self, byte: u8) -> Result<(), ParseError> {
-        if self.eat(byte) {
-            Ok(())
-        } else if self.peek().is_none() {
-            Err(self.error(ParseErrorKind::UnexpectedEnd))
-        } else {
-            Err(self.error(ParseErrorKind::Invalid))
-        }
-    }
-
     fn consume(&mut self, text: &[u8]) -> bool {
         if self.starts_with(text) {
-            let _ = self.input.advance(text.len());
+            self.pos += text.len();
             self.tick_n(text.len());
             true
         } else {
@@ -478,36 +398,15 @@ impl<'a, 's> Parser<'a, 's> {
     fn expect_text(&mut self, text: &[u8]) -> Result<(), ParseError> {
         if self.consume(text) {
             Ok(())
-        } else if self.input.pos() + text.len() > self.bytes.len() {
+        } else if self.pos + text.len() > self.bytes.len() {
             Err(self.error(ParseErrorKind::UnexpectedEnd))
         } else {
             Err(self.error(ParseErrorKind::Invalid))
         }
     }
 
-    const fn tick_n(&mut self, count: usize) {
+    fn tick_n(&mut self, count: usize) {
         self.work = self.work.saturating_add(count);
-    }
-
-    const fn tick(&mut self) -> Result<(), ParseError> {
-        self.tick_n(1);
-        if self.work > self.work_limit {
-            return Err(self.error(ParseErrorKind::Budget(BudgetKind::Work)));
-        }
-        Ok(())
-    }
-
-    fn enter(&mut self) -> Result<(), ParseError> {
-        self.tick()?;
-        if self.depth >= self.limits.depth {
-            return Err(self.error(ParseErrorKind::Budget(BudgetKind::ParseDepth)));
-        }
-        self.depth += 1;
-        Ok(())
-    }
-
-    const fn leave(&mut self) {
-        self.depth -= 1;
     }
 
     fn make(
@@ -517,33 +416,18 @@ impl<'a, 's> Parser<'a, 's> {
         start: usize,
         children: impl ChildIds,
     ) -> Result<NodeId, ParseError> {
-        self.nodes = self
-            .nodes
-            .checked_add(1)
-            .ok_or_else(|| self.error(ParseErrorKind::Budget(BudgetKind::Nodes)))?;
-        if self.nodes > self.limits.nodes {
-            return Err(self.error(ParseErrorKind::Budget(BudgetKind::Nodes)));
-        }
-        let end = self.input.pos();
-        let span = if start <= end && end <= self.bytes.len() {
-            u32::try_from(start)
-                .ok()
-                .zip(u32::try_from(end).ok())
-                .map(|(start, end)| start..end)
-        } else {
-            None
-        };
         // The printer walks a scope chain's prefix in a loop, so only the
         // innermost component deepens its stack.
         let flat_prefix = kind == Kind::NestedName;
-        Ok(self.graph.push(kind, text, span, children, flat_prefix))
+        self.base
+            .make_prefixed(kind, text, start, children, flat_prefix)
     }
 
     fn node_start(&self, node: NodeId) -> usize {
         self.graph
             .node(node)
             .span()
-            .map_or_else(|| self.input.pos(), |range| range.start as usize)
+            .map_or_else(|| self.pos, |range| range.start as usize)
     }
 
     // -- budgets and back-references --------------------------------------
@@ -683,7 +567,7 @@ impl<'a, 's> Parser<'a, 's> {
 
     /// Read a name component up to the next `@`.
     fn read_simple_string(&mut self) -> Result<&'a [u8], ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let Some(length) = self
             .bytes
             .get(start..)
@@ -711,7 +595,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_symbol_inner(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         if self.starts_with(b".?") {
             return self.parse_typeinfo_name(start);
         }
@@ -725,7 +609,7 @@ impl<'a, 's> Parser<'a, 's> {
         if self.consume(b"$TSS") {
             return self.parse_thread_safe_guard(start);
         }
-        self.in_funclet = is_funclet(self.input.remaining());
+        self.in_funclet = is_funclet(self.remaining());
         self.parse_declarator(start)
     }
 
@@ -767,8 +651,7 @@ impl<'a, 's> Parser<'a, 's> {
     /// True for `?<name>$initializer$@`, the pointer to the initializer of a static
     /// member. `?` does not start an operator there.
     fn starts_initializer_name(&self) -> bool {
-        self.input
-            .remaining()
+        self.remaining()
             .split(|&byte| byte == b'@')
             .next()
             .is_some_and(|name| name.ends_with(b"$initializer$"))
@@ -786,7 +669,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_simple_name(&mut self, backref: NameBackref) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let text = self.read_simple_string()?;
         let leaf = if let Some(inner) = unnamed_type_text(text) {
             self.make(Kind::UnnamedType, Some(Text::Bytes(inner)), start, [])?
@@ -833,9 +716,9 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_anonymous_namespace(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.expect_text(b"?A")?;
-        let key_start = self.input.pos();
+        let key_start = self.pos;
         let Some(length) = self
             .bytes
             .get(key_start..)
@@ -863,7 +746,7 @@ impl<'a, 's> Parser<'a, 's> {
 
     /// True for the `?<number>?<symbol>` local-scope form.
     fn is_local_scope_pattern(&self) -> bool {
-        let rest = self.input.remaining();
+        let rest = self.remaining();
         if rest.first() != Some(&b'?') {
             return false;
         }
@@ -887,7 +770,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_local_scope_piece(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.expect(b'?')?;
         let (discriminator, negative) = self.read_number()?;
         if negative {
@@ -914,7 +797,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_template_instantiation(&mut self, backref: NameBackref) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.expect_text(b"?$")?;
         let saved_names = core::mem::take(&mut self.names);
         let saved_types = core::mem::take(&mut self.types);
@@ -933,7 +816,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_special_name(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.expect(b'?')?;
         let leaf = if self.eat(b'_') {
             if self.eat(b'_') {
@@ -987,7 +870,7 @@ impl<'a, 's> Parser<'a, 's> {
         self.bump(1)?;
         self.tick()?;
         if code == b'K' {
-            let suffix_start = self.input.pos();
+            let suffix_start = self.pos;
             let suffix = self.read_simple_string()?;
             let suffix = decode(suffix);
             let text = Text::Join(["operator \"\"", &suffix, "", ""]);
@@ -1026,7 +909,7 @@ impl<'a, 's> Parser<'a, 's> {
     // -- template arguments -----------------------------------------------
 
     fn parse_template_args(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let mut args = List::new();
         loop {
             if self.eat(b'@') {
@@ -1090,7 +973,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_member_pointer_arg(&mut self, auto_nttp: bool) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         if !auto_nttp {
             self.expect(b'$')?;
         }
@@ -1136,7 +1019,7 @@ impl<'a, 's> Parser<'a, 's> {
         offsets: &mut List,
     ) -> Result<(), ParseError> {
         for _ in 0..count {
-            let start = self.input.pos();
+            let start = self.pos;
             let offset = self.read_signed()?;
             let item = self.make(
                 Kind::Literal,
@@ -1158,7 +1041,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_data_member_pointer_arg(&mut self, auto_nttp: bool) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         if !auto_nttp {
             self.expect(b'$')?;
         }
@@ -1191,7 +1074,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_integral_arg(&mut self, auto_nttp: bool) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         if auto_nttp {
             self.expect(b'0')?;
         } else {
@@ -1269,7 +1152,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_thread_safe_guard(&mut self, start: usize) -> Result<NodeId, ParseError> {
-        let name_start = self.input.pos() - 4;
+        let name_start = self.pos - 4;
         let mut index = 0_u64;
         let mut any = false;
         while let Some(byte @ b'0'..=b'9') = self.peek() {
@@ -1285,7 +1168,7 @@ impl<'a, 's> Parser<'a, 's> {
             return Err(self.error(ParseErrorKind::Invalid));
         }
         // `$TSS<n>` is a name like another, so it takes a back-reference number.
-        let text = self.consumed(name_start, self.input.pos());
+        let text = self.consumed(name_start, self.pos);
         self.expect(b'@')?;
         let leaf = self.make(Kind::Identifier, Some(Text::Bytes(text)), name_start, [])?;
         let own = self.make(Kind::UnqualifiedName, None, name_start, [leaf])?;
@@ -1430,7 +1313,7 @@ impl<'a, 's> Parser<'a, 's> {
             return Err(self.error(ParseErrorKind::Invalid));
         }
         // The CRC is always eight hexadecimal characters plus a terminator.
-        let crc_start = self.input.pos();
+        let crc_start = self.pos;
         let Some(crc_len) = self
             .bytes
             .get(crc_start..)
@@ -1533,7 +1416,7 @@ impl<'a, 's> Parser<'a, 's> {
     fn parse_rtti_type_descriptor(&mut self, start: usize) -> Result<NodeId, ParseError> {
         let ty = self.parse_type(TypeMode::Result)?;
         self.expect_text(b"@8")?;
-        if self.input.pos() != self.bytes.len() {
+        if self.pos != self.bytes.len() {
             return Err(self.error(ParseErrorKind::Invalid));
         }
         self.make(
@@ -1614,7 +1497,7 @@ impl<'a, 's> Parser<'a, 's> {
 
     fn parse_md5_name(&mut self, start: usize) -> Result<NodeId, ParseError> {
         self.expect_text(b"??@")?;
-        let digest_start = self.input.pos();
+        let digest_start = self.pos;
         let mut length = 0_usize;
         while let Some(byte) = self.peek() {
             if byte == b'@' {
@@ -1639,7 +1522,7 @@ impl<'a, 's> Parser<'a, 's> {
     fn parse_typeinfo_name(&mut self, start: usize) -> Result<NodeId, ParseError> {
         self.expect(b'.')?;
         let ty = self.parse_type(TypeMode::Result)?;
-        if self.input.pos() != self.bytes.len() {
+        if self.pos != self.bytes.len() {
             return Err(self.error(ParseErrorKind::Invalid));
         }
         self.make(
@@ -1881,7 +1764,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_function_params(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let mut params = List::new();
         if self.eat(b'X') {
             return self.make(Kind::ParameterList, None, start, params);
@@ -1895,9 +1778,9 @@ impl<'a, 's> Parser<'a, 's> {
                     self.graph.append(&mut params, item);
                 }
                 Some(_) => {
-                    let before = self.input.pos();
+                    let before = self.pos;
                     let ty = self.parse_type(TypeMode::Drop)?;
-                    let consumed = self.input.pos() - before;
+                    let consumed = self.pos - before;
                     let item = self.make_parameter(ty)?;
                     self.graph.append(&mut params, item);
                     if consumed > 1 {
@@ -1914,7 +1797,7 @@ impl<'a, 's> Parser<'a, 's> {
             return Err(self.error(ParseErrorKind::UnexpectedEnd));
         };
         if variadic {
-            let start = self.input.pos();
+            let start = self.pos;
             let ellipsis = self.make(Kind::BuiltinType, Some(Text::Plain("...")), start, [])?;
             let item = self.make_parameter(ellipsis)?;
             self.graph.append(&mut params, item);
@@ -1923,7 +1806,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn empty_parameter_list(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         self.make(Kind::ParameterList, None, start, [])
     }
 
@@ -2200,7 +2083,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_tagged_type(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let tag = match self.peek() {
             Some(b'T') => "union",
             Some(b'U') => "struct",
@@ -2235,7 +2118,7 @@ impl<'a, 's> Parser<'a, 's> {
         if !matches!(byte, b'P'..=b'S') {
             return false;
         }
-        let mut index = self.input.pos() + 1;
+        let mut index = self.pos + 1;
         if let Some(next) = self.bytes.get(index).copied()
             && next.is_ascii_digit()
         {
@@ -2252,7 +2135,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_pointer_type(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let (pointer_quals, affinity) = self.read_pointer_cv_qualifiers()?;
         if self.eat(b'6') {
             let signature = self.parse_function_type(false)?;
@@ -2290,7 +2173,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_member_pointer_type(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let (pointer_quals, _affinity) = self.read_pointer_cv_qualifiers()?;
         let ext = self.read_pointer_ext_qualifiers();
         let pointer_quals = pointer_quals.union(ext);
@@ -2384,7 +2267,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_function_type_node(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         let has_this = if self.consume(b"$$A8@@") {
             true
         } else {
@@ -2418,7 +2301,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn parse_primitive_type(&mut self) -> Result<NodeId, ParseError> {
-        let start = self.input.pos();
+        let start = self.pos;
         if self.consume(b"$$T") {
             return self.make(
                 Kind::BuiltinType,

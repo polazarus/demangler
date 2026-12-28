@@ -88,6 +88,8 @@
 //! assert!(cpp::is_itanium(b"_ZN3Foo3barEv"));
 //! ```
 
+#[cfg(feature = "_cpp")]
+mod base;
 mod graph;
 #[cfg(feature = "cpp-gnu-v2")]
 pub(crate) mod legacy;
@@ -123,8 +125,6 @@ use print_buffer::PrintLimits;
 #[cfg(feature = "cpp-msvc")]
 use msvc_printer::print_msvc;
 
-#[cfg(feature = "cpp-itanium")]
-use crate::parse::{Limits, State};
 #[cfg(feature = "_cpp")]
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 #[cfg(feature = "cpp-itanium")]
@@ -547,8 +547,7 @@ pub(crate) fn parse_pooled<'a>(
     #[cfg(feature = "cpp-itanium")]
     if let Some(prefix) = prefix_len_bytes(symbol) {
         let limits = ParseLimits::new(budget, Scheme::CppItanium);
-        let mut state = State::new(Limits::input_only(limits.input));
-        return Parser::new(symbol, prefix, &mut state, limits, pool)?.parse();
+        return Parser::new(symbol, prefix, limits, pool)?.parse();
     }
     #[cfg(feature = "cpp-itanium")]
     if let Some(offset) = alloc_token_name_offset_bytes(symbol) {
@@ -558,8 +557,7 @@ pub(crate) fn parse_pooled<'a>(
             .and_then(prefix_len_bytes)
             .ok_or(ParseError::new(ParseErrorKind::NotThisScheme))?;
         let limits = ParseLimits::new(budget, Scheme::CppItanium);
-        let mut state = State::new(Limits::input_only(limits.input));
-        return Parser::new_alloc_token(symbol, offset + prefix, &mut state, limits, pool)?.parse();
+        return Parser::new_alloc_token(symbol, offset + prefix, limits, pool)?.parse();
     }
     #[cfg(feature = "cpp-msvc")]
     if is_msvc(symbol) {

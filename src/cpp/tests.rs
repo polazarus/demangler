@@ -506,3 +506,15 @@ fn demangler_raising_the_input_budget_accepts_longer_symbols() {
         Demangler::with_budget(Budget::new().with_input_bytes(2 * crate::budget::DEFAULT_INPUT));
     assert!(raised.demangle(&symbol).is_ok());
 }
+
+/// The printer walks the scopes of a Microsoft name in a loop, so their number is
+/// not a depth.
+#[test]
+#[cfg(feature = "cpp-msvc")]
+fn many_microsoft_scopes_are_not_deep() {
+    let scopes = 1_000;
+    let symbol = format!("?f@{}@YAXXZ", "n@".repeat(scopes));
+    let ast = parse(symbol.as_bytes(), Budget::default()).unwrap();
+    let text = format!("{ast}");
+    assert_eq!(text.matches("n::").count(), scopes, "{text}");
+}
