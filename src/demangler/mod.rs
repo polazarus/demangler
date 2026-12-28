@@ -65,9 +65,8 @@ impl Demangler {
     /// The budget is resolved per scheme: an override is clamped to the hard
     /// cap of the scheme being demangled, and an unset dimension keeps that
     /// scheme's default. Every backend enforces the resolved values, so a
-    /// configured budget is never bypassed by the detected path: detection
-    /// stays default-only and a tree it retained is re-parsed with the
-    /// configured budget.
+    /// configured budget is never bypassed by the detected path: a tree that
+    /// detection kept is parsed again unless the budget is the default one.
     #[must_use]
     pub const fn with_budget(budget: Budget) -> Self {
         Self {
@@ -340,12 +339,19 @@ impl Demangler {
         } = detection;
         let result = match parsed {
             // Detection parsed the symbol with both linker suffixes stripped.
-            Some(parsed) => self
-                .dispatch_parsed(parsed, parse_symbol, allow_rust_fallback)?
-                .with_linker_split(crate::scheme::split_linker_suffixes(
+            Some(parsed) => {
+                // Detection may have found this tree with the default budget, so
+                // it is kept only when that is the configured one.
+                let result = if self.budget == Budget::default() {
+                    self.dispatch_parsed(scheme, parsed, parse_symbol, allow_rust_fallback)?
+                } else {
+                    self.dispatch_stripped(scheme, parse_symbol, allow_rust_fallback)?
+                };
+                result.with_linker_split(crate::scheme::split_linker_suffixes(
                     symbol,
                     crate::scheme::SuffixRule::Both,
-                )),
+                ))
+            }
             None => self.dispatch_bytes(scheme, symbol, allow_rust_fallback)?,
         };
         #[cfg(feature = "coff")]
@@ -355,180 +361,43 @@ impl Demangler {
         Ok(result)
     }
 
-    /// Dispatch a tree already parsed during detection.
+    /// Dispatch a tree that detection parsed with the budget of this demangler.
     ///
     /// The legacy C++/Swift parses and the D/OCaml/Delphi/JNI prefilters
-    /// retain their trees, so the detected path parses each symbol once. The
-    /// AST is consumed without cloning; a failed C++ render keeps the
-    /// detected-path Rust fallback on the same stripped byte view. Detection
-    /// parses with the compiled-in budget, so a configured budget re-parses
-    /// the retained bytes instead of reusing a tree that may exceed it. Go,
-    /// Objective-C and Kotlin/Native detection is shape-only, so it retains no
-    /// tree to re-parse.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per scheme the dispatch routes"
-    )]
+    /// retain their trees, so the detected path parses each symbol once. Go,
+    /// Objective-C and Kotlin/Native detection is shape-only and retains none.
     #[cfg_attr(
-        not(any(
-            feature = "cpp-gnu-v2",
-            feature = "swift",
-            feature = "d",
-            feature = "ocaml",
-            feature = "delphi",
-            feature = "jni"
-        )),
-        expect(
+        not(feature = "cpp-gnu-v2"),
+        allow(
+            unused_variables,
             clippy::unused_self,
             clippy::needless_pass_by_value,
             clippy::missing_const_for_fn,
-            reason = "no backend in this build retains a detection tree"
+            reason = "most are for the C++ arm, and some builds keep no tree at all"
         )
     )]
     fn dispatch_parsed<'a>(
         &self,
+        scheme: Scheme,
         parsed: crate::detection::Parsed<'a>,
         parse_symbol: &'a [u8],
         allow_rust_fallback: bool,
     ) -> Result<Demangled<'a>, Error> {
-        // Each is used only by some backend arms.
-        let _ = (parse_symbol, allow_rust_fallback);
         match parsed {
             #[cfg(feature = "cpp-gnu-v2")]
             crate::detection::Parsed::Cpp(parsed) => {
-                let scheme = crate::scheme::scheme_for_cpp_dialect(parsed.dialect());
-                // Detection parses legacy names with the compiled-in budget,
-                // so a configured budget re-parses the retained bytes instead
-                // of reusing a tree that may exceed it.
-                let parsed = if self.budget == Budget::default() {
-                    Ok(parsed)
-                } else {
-                    crate::cpp::parse_pooled(
-                        parse_symbol,
-                        self.effective_budget(scheme),
-                        self.pools.cpp.get().as_ref(),
-                    )
-                    .and_then(|parsed| {
-                        if crate::scheme::scheme_for_cpp_dialect(parsed.dialect()) == scheme {
-                            Ok(parsed)
-                        } else {
-                            Err(crate::ParseError::new(crate::ParseErrorKind::NotThisScheme))
-                        }
-                    })
-                };
-                // The retained tree must fit the resolved expansion gates and
-                // the printer stack bound derived from the hard depth ceiling,
-                // and it must render.
-                let error = match parsed.and_then(|parsed| {
-                    parsed.printable(self.effective_budget(scheme))?;
-                    Ok(parsed)
-                }) {
-                    Ok(parsed) => return Ok(Demangled::parsed(scheme, parsed)),
-                    Err(error) => error,
-                };
-                #[cfg(feature = "rust")]
-                if allow_rust_fallback
-                    && let Ok(parsed) =
-                        self.parse_rust(parse_symbol, self.rust_fallback_budget(parse_symbol))
-                {
-                    let scheme = crate::scheme::scheme_for_rust_encoding(parsed.encoding());
-                    return Ok(Demangled::parsed(scheme, parsed));
-                }
-                Err(parse_error(scheme, error))
+                self.finish_cpp(scheme, Ok(parsed), parse_symbol, allow_rust_fallback)
             }
             #[cfg(feature = "swift")]
-            crate::detection::Parsed::Swift(parsed) => {
-                let scheme = crate::scheme::scheme_for_swift_encoding(parsed.encoding());
-                // Detection parses legacy `_T` names with the compiled-in
-                // budget, so a configured budget re-parses the retained bytes
-                // instead of reusing a tree that may exceed it.
-                if self.budget == Budget::default() {
-                    return Ok(Demangled::parsed(scheme, parsed));
-                }
-                match crate::swift::parse_pooled(
-                    parse_symbol,
-                    self.effective_budget(scheme),
-                    self.pools.swift.get().as_ref(),
-                ) {
-                    Ok(parsed)
-                        if crate::scheme::scheme_for_swift_encoding(parsed.encoding())
-                            == scheme =>
-                    {
-                        Ok(Demangled::parsed(scheme, parsed))
-                    }
-                    Ok(_) => Err(Error::parse(scheme, crate::ParseErrorKind::NotThisScheme)),
-                    Err(error) => Err(parse_error(scheme, error)),
-                }
-            }
+            crate::detection::Parsed::Swift(parsed) => Ok(Demangled::parsed(scheme, parsed)),
             #[cfg(feature = "d")]
-            crate::detection::Parsed::D(parsed) => {
-                // Detection parses D names with the compiled-in budget, so a
-                // configured budget re-parses the retained bytes instead of
-                // reusing a tree that may exceed it.
-                let parsed = if self.budget == Budget::default() {
-                    parsed
-                } else {
-                    crate::d::parse_pooled(
-                        parse_symbol,
-                        self.effective_budget(Scheme::D),
-                        self.pools.d.get().as_ref(),
-                    )
-                    .map_err(|error| parse_error(Scheme::D, error))?
-                };
-                // The printer has no output cap (the parse already charged
-                // back-reference expansion to the expansion gates); a dry
-                // render keeps the "parsed => prints" guarantee.
-                if renders(&parsed) {
-                    Ok(Demangled::parsed(Scheme::D, parsed))
-                } else {
-                    Err(Error::parse(Scheme::D, crate::ParseErrorKind::Invalid))
-                }
-            }
+            crate::detection::Parsed::D(parsed) => finish_d(parsed),
             #[cfg(feature = "ocaml")]
-            crate::detection::Parsed::OCaml(parsed) => {
-                // Detection parses `caml` names with the compiled-in budget, so
-                // a configured budget re-parses the retained bytes instead of
-                // reusing a tree that may exceed it.
-                if self.budget == Budget::default() {
-                    return Ok(Demangled::parsed(Scheme::OCaml, parsed));
-                }
-                crate::ocaml::parse_bytes_with_budget(
-                    parse_symbol,
-                    self.effective_budget(Scheme::OCaml),
-                )
-                .map(|parsed| Demangled::parsed(Scheme::OCaml, parsed))
-                .map_err(|error| parse_error(Scheme::OCaml, error))
-            }
+            crate::detection::Parsed::OCaml(parsed) => Ok(Demangled::parsed(scheme, parsed)),
             #[cfg(feature = "delphi")]
-            crate::detection::Parsed::Delphi(parsed) => {
-                // Detection parses Free Pascal names with the compiled-in
-                // budget, so a configured budget re-parses the retained bytes
-                // instead of reusing a tree that may exceed it.
-                if self.budget == Budget::default() {
-                    return Ok(Demangled::parsed(Scheme::Delphi, parsed));
-                }
-                crate::delphi::parse_bytes_with_budget(
-                    parse_symbol,
-                    self.effective_budget(Scheme::Delphi),
-                )
-                .map(|parsed| Demangled::parsed(Scheme::Delphi, parsed))
-                .map_err(|error| parse_error(Scheme::Delphi, error))
-            }
+            crate::detection::Parsed::Delphi(parsed) => Ok(Demangled::parsed(scheme, parsed)),
             #[cfg(feature = "jni")]
-            crate::detection::Parsed::Jni(parsed) => {
-                // Detection parses JNI names with the compiled-in budget, so a
-                // configured budget re-parses the retained bytes instead of
-                // reusing a tree that may exceed it.
-                if self.budget == Budget::default() {
-                    return Ok(Demangled::parsed(Scheme::Jni, parsed));
-                }
-                crate::jni::parse_bytes_with_budget(
-                    parse_symbol,
-                    self.effective_budget(Scheme::Jni),
-                )
-                .map(|parsed| Demangled::parsed(Scheme::Jni, parsed))
-                .map_err(|error| parse_error(Scheme::Jni, error))
-            }
+            crate::detection::Parsed::Jni(parsed) => Ok(Demangled::parsed(scheme, parsed)),
             #[allow(
                 unreachable_patterns,
                 reason = "reachable when a backend feature is disabled"
@@ -538,6 +407,47 @@ impl Demangler {
                 crate::ParseErrorKind::Invalid,
             )),
         }
+    }
+
+    /// Turn a C++ parse of `symbol` into the result for `scheme`.
+    ///
+    /// The tree must be the scheme's own and fit the resolved expansion gates and
+    /// the printer stack bound derived from the hard depth ceiling. If not, the
+    /// detected path (`allow_rust_fallback`) tries the bytes as a rustc symbol.
+    #[cfg(feature = "_cpp")]
+    fn finish_cpp<'a>(
+        &self,
+        scheme: Scheme,
+        parsed: Result<crate::cpp::Ast<'a>, crate::ParseError>,
+        symbol: &'a [u8],
+        allow_rust_fallback: bool,
+    ) -> Result<Demangled<'a>, Error> {
+        #[cfg(not(feature = "rust"))]
+        let _ = allow_rust_fallback;
+        let cpp_error = match parsed {
+            Ok(parsed) if crate::scheme::scheme_for_cpp_dialect(parsed.dialect()) == scheme => {
+                match parsed.printable(self.effective_budget(scheme)) {
+                    Ok(()) => return Ok(Demangled::parsed(scheme, parsed)),
+                    Err(error) => Some(error),
+                }
+            }
+            Ok(_) => None,
+            Err(error) => Some(error),
+        };
+        #[cfg(feature = "rust")]
+        if allow_rust_fallback
+            && let Ok(parsed) = self.parse_rust(symbol, self.rust_fallback_budget(symbol))
+        {
+            let scheme = crate::scheme::scheme_for_rust_encoding(parsed.encoding());
+            return Ok(Demangled::parsed(scheme, parsed));
+        }
+        Err(match cpp_error {
+            // The parser that the prefix selects may be another scheme's.
+            Some(error) if error.budget_kind().is_some() || crate::cpp::may_be(symbol, scheme) => {
+                parse_error(scheme, error)
+            }
+            _ => Error::parse(scheme, crate::ParseErrorKind::NotThisScheme),
+        })
     }
 
     /// The Rust budget the C++ fallback parses with.
@@ -638,40 +548,12 @@ impl Demangler {
             | Scheme::CppArm
             | Scheme::CppEdg
             | Scheme::CppHp => {
-                let cpp_error = match crate::cpp::parse_pooled(
+                let parsed = crate::cpp::parse_pooled(
                     stripped,
                     self.effective_budget(scheme),
                     self.pools.cpp.get().as_ref(),
-                ) {
-                    Ok(parsed)
-                        if crate::scheme::scheme_for_cpp_dialect(parsed.dialect()) == scheme =>
-                    {
-                        match parsed.printable(self.effective_budget(scheme)) {
-                            Ok(()) => return Ok(Demangled::parsed(scheme, parsed)),
-                            Err(error) => Some(error),
-                        }
-                    }
-                    Ok(_) => None,
-                    Err(error) => Some(error),
-                };
-                #[cfg(feature = "rust")]
-                if allow_rust_fallback
-                    && let Ok(parsed) =
-                        self.parse_rust(stripped, self.rust_fallback_budget(stripped))
-                {
-                    let scheme = crate::scheme::scheme_for_rust_encoding(parsed.encoding());
-                    return Ok(Demangled::parsed(scheme, parsed));
-                }
-                Err(match cpp_error {
-                    // The parser that the prefix selects may be another scheme's.
-                    Some(error)
-                        if error.budget_kind().is_some()
-                            || crate::cpp::may_be(stripped, scheme) =>
-                    {
-                        parse_error(scheme, error)
-                    }
-                    _ => Error::parse(scheme, crate::ParseErrorKind::NotThisScheme),
-                })
+                );
+                self.finish_cpp(scheme, parsed, stripped, allow_rust_fallback)
             }
             #[cfg(feature = "swift")]
             Scheme::SwiftStable | Scheme::SwiftLegacy => {
@@ -708,19 +590,13 @@ impl Demangler {
             .map(|parsed| Demangled::parsed(scheme, parsed))
             .map_err(|error| parse_error(scheme, error)),
             #[cfg(feature = "d")]
-            Scheme::D => {
-                let parsed = crate::d::parse_pooled(
-                    symbol,
-                    self.effective_budget(scheme),
-                    self.pools.d.get().as_ref(),
-                )
-                .map_err(|error| parse_error(scheme, error))?;
-                // A dry render keeps the "parsed => prints" guarantee.
-                if !renders(&parsed) {
-                    return Err(Error::parse(scheme, crate::ParseErrorKind::Invalid));
-                }
-                Ok(Demangled::parsed(scheme, parsed))
-            }
+            Scheme::D => crate::d::parse_pooled(
+                symbol,
+                self.effective_budget(scheme),
+                self.pools.d.get().as_ref(),
+            )
+            .map_err(|error| parse_error(scheme, error))
+            .and_then(finish_d),
             #[cfg(feature = "jni")]
             Scheme::Jni => {
                 crate::jni::parse_bytes_with_budget(stripped, self.effective_budget(scheme))
@@ -769,9 +645,13 @@ impl Demangler {
 #[cfg(test)]
 mod tests;
 
-/// Whether a D tree renders, checked without keeping the text.
+/// Turn a D tree into a result, if it renders.
+///
+/// The printer has no output cap (the parse already charged back-reference
+/// expansion to the expansion gates); a dry render, which keeps no text, keeps the
+/// "parsed => prints" guarantee.
 #[cfg(feature = "d")]
-fn renders(parsed: &crate::d::Ast<'_>) -> bool {
+fn finish_d(parsed: crate::d::Ast<'_>) -> Result<Demangled<'_>, Error> {
     /// A sink that drops its input.
     struct Discard;
     impl core::fmt::Write for Discard {
@@ -779,5 +659,9 @@ fn renders(parsed: &crate::d::Ast<'_>) -> bool {
             Ok(())
         }
     }
-    core::fmt::write(&mut Discard, format_args!("{parsed}")).is_ok()
+    if core::fmt::write(&mut Discard, format_args!("{parsed}")).is_ok() {
+        Ok(Demangled::parsed(Scheme::D, parsed))
+    } else {
+        Err(Error::parse(Scheme::D, crate::ParseErrorKind::Invalid))
+    }
 }
