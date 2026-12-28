@@ -83,6 +83,10 @@ enum Mode {
 /// Names, and what to do with them.
 #[derive(Debug, Args)]
 struct Names {
+    /// End names with NUL, not a newline: on standard input, and in the output of `demangle`
+    #[arg(short = '0', long)]
+    null: bool,
+
     /// Names to demangle; without any, or with `-`, one per line of standard input
     #[arg(value_name = "SYMBOL")]
     symbols: Vec<OsString>,
@@ -152,7 +156,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(Mode, Options, Rea
     {
         args.insert(at, "--".into());
     }
-    let command = Command::try_parse_from(args)?;
+    let mut command = Command::try_parse_from(args)?;
     // `main -p filter`: only the first word can be a subcommand.
     if command.mode.is_some() && !command.names.symbols.is_empty() {
         return Err(Command::command().error(
@@ -166,6 +170,19 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(Mode, Options, Rea
             "the schemes `auto` and `none` cannot be combined with others",
         ));
     };
+    // `-0 explain` is `explain -0`.
+    if command.names.null {
+        match &mut command.mode {
+            None => {}
+            Some(Mode::Demangle(names) | Mode::Explain(names)) => names.null = true,
+            Some(Mode::Filter(_)) => {
+                return Err(Command::command().error(
+                    ErrorKind::ArgumentConflict,
+                    "`filter` finds names in any text, and has no `--null`",
+                ));
+            }
+        }
+    }
     let mode = command.mode.unwrap_or(Mode::Demangle(command.names));
     Ok((mode, command.options, reader))
 }
@@ -178,12 +195,16 @@ fn run(
     style: explain::Style,
 ) -> io::Result<()> {
     match mode {
-        Mode::Demangle(names) => each(&names.symbols, input, |symbol| {
-            write_symbol(reader, out, style.color, symbol)
-        }),
+        Mode::Demangle(names) => {
+            let end: &[u8] = if names.null { b"\0" } else { b"\n" };
+            each(names, input, |symbol| {
+                write_symbol(reader, out, style.color, symbol)?;
+                out.write_all(end)
+            })
+        }
         Mode::Explain(names) => {
             let mut is_first = true;
-            each(&names.symbols, input, |symbol| {
+            each(names, input, |symbol| {
                 // An empty line separates explanations.
                 if !is_first {
                     out.write_all(b"\n")?;
@@ -202,26 +223,32 @@ fn run(
     }
 }
 
-/// Give each symbol to `write`: those of the command line, or each line of `input`.
+/// Give each symbol to `write`: those of the command line, or of `input`.
 fn each(
-    symbols: &[OsString],
+    names: &Names,
     input: &mut impl BufRead,
     mut write: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
-    let is_input = match symbols {
+    let is_input = match names.symbols.as_slice() {
         [] => true,
         [only] => only == "-",
         _ => false,
     };
     if !is_input {
-        return symbols
+        return names
+            .symbols
             .iter()
             .try_for_each(|symbol| write(symbol.as_encoded_bytes()));
     }
+    let end = if names.null { b'\0' } else { b'\n' };
     let mut line = Vec::new();
-    while input.read_until(b'\n', &mut line)? > 0 {
-        let symbol = line.strip_suffix(b"\n").unwrap_or(&line);
-        write(symbol.strip_suffix(b"\r").unwrap_or(symbol))?;
+    while input.read_until(end, &mut line)? > 0 {
+        let mut symbol = line.strip_suffix(&[end]).unwrap_or(&line);
+        // A line of a Windows file. After NUL, every byte is of the name.
+        if !names.null {
+            symbol = symbol.strip_suffix(b"\r").unwrap_or(symbol);
+        }
+        write(symbol)?;
         line.clear();
     }
     Ok(())
@@ -243,11 +270,10 @@ fn write_symbol(
     if let Some(Ok(result)) = reader.demangle(symbol)
         && is_kept(&result)
     {
-        color::write_demangled(out, color, &result)?;
+        color::write_demangled(out, color, &result)
     } else {
-        out.write_all(symbol)?;
+        out.write_all(symbol)
     }
-    out.write_all(b"\n")
 }
 
 #[cfg(test)]

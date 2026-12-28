@@ -23,6 +23,9 @@ mangled, or cannot be demangled, is printed as it is. This is
 `demangler demangle`, the default subcommand: write it, or `--`, before a symbol named
 `demangle`, `filter` or `explain`.
 
+With `-0` (`--null`), names end with NUL instead of a newline, on standard input and in
+the output, so that a name can have any byte. `explain -0` only reads them so.
+
 ## Demangle a text
 
 `demangler filter` copies standard input and replaces the names in it, like `c++filt`:

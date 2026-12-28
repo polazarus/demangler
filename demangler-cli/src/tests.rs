@@ -159,6 +159,33 @@ fn demangle_is_the_default() {
 }
 
 #[test]
+fn names_can_end_with_nul() {
+    // An empty name counts, the last NUL can be missing, and no byte is dropped.
+    let input = b"_Z1fv\0\0a\nb\r\0\xff\0_Z1gv";
+    for args in [
+        &["-0"][..],
+        &["--null", "-"],
+        &["demangle", "-0"],
+        &["-0", "demangle"],
+    ] {
+        let expected = "f()\0\0a\nb\r\0\\xff\0g()\0";
+        assert_eq!(invoke(args, input), expected, "{args:?}");
+    }
+    assert_eq!(invoke(&["-0"], b""), "");
+    assert_eq!(invoke(&["-0"], b"\0\0"), "\0\0");
+    assert_eq!(invoke(&["-0p", "_Z1fi", "main"], b""), "f\0main\0");
+    // Without it, NUL is a byte like others.
+    assert_eq!(invoke(&[], b"a\0b\n").lines().count(), 1);
+
+    let lines = invoke(&["explain"], b"_Z1fv\na\n");
+    assert_eq!(invoke(&["explain", "-0"], b"_Z1fv\0a\0"), lines);
+    assert_eq!(invoke(&["-0", "explain"], b"_Z1fv\0a"), lines);
+    assert!(try_parse(&["filter", "-0"]).is_err());
+    assert!(try_parse(&["-0", "filter"]).is_err());
+    assert_eq!(invoke(&["filter"], b"_Z1fv\0_Z1gv\0"), "f()\0g()\0");
+}
+
+#[test]
 fn options_are_before_or_after_the_subcommand() {
     for args in [
         &["filter", "-p", "-s", "rust,c++"][..],

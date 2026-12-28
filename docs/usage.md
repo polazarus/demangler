@@ -467,6 +467,9 @@ demangler "_ZN3Foo3barEv"
 # from stdin, one per line
 cat symbols.txt | demangler
 
+# from stdin, each ending with NUL, and so is the output
+demangler -0 < symbols.bin
+
 # every name in any text
 nm app | demangler filter
 

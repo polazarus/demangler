@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   except `-t`.
 - The command has `--scheme` (or `--format`) to choose languages and schemes
   (`c++,rust`, `gnu-v3`), `-p` to omit parameters and `-_` to ignore an underscore.
+- `demangler --null` (`-0`) reads and writes names that end with NUL.
 - `demangler explain` shows what each piece of a name means, or where a name goes wrong.
 - The command prints colors in a terminal (`--color`, `NO_COLOR`).
 - `demangler --help` and `demangler --version`.
