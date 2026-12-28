@@ -12,7 +12,7 @@ const MOST: usize = 2_000;
 
 /// Write the parts of the name, each under the one around it.
 pub fn write(
-    out: &mut impl Write,
+    out: &mut (impl Write + ?Sized),
     style: Style,
     symbol: &[u8],
     demangled: &Demangled<'_>,
@@ -44,14 +44,14 @@ pub fn write(
     }
 }
 
-struct Tree<'w, W: Write> {
+struct Tree<'w, W: Write + ?Sized> {
     out: &'w mut W,
     style: Style,
     /// The lines that may still be written.
     left: &'w mut usize,
 }
 
-impl<W: Write> Tree<'_, W> {
+impl<W: Write + ?Sized> Tree<'_, W> {
     fn node<'t>(&mut self, node: impl Node<'t>, level: usize) -> io::Result<()> {
         let mut open = vec![(node, level)];
         while let Some((node, level)) = open.pop() {

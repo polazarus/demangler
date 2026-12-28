@@ -58,7 +58,7 @@ impl From<Role> for Paint {
 
 /// Write `text` in the colour of `paint`, if `color` is on.
 pub fn write_painted(
-    out: &mut impl Write,
+    out: &mut (impl Write + ?Sized),
     color: bool,
     paint: Paint,
     text: &str,
@@ -73,7 +73,7 @@ pub fn write_painted(
 ///
 /// Its bytes are those of the library, for another program to read.
 pub fn write_demangled(
-    out: &mut impl Write,
+    out: &mut (impl Write + ?Sized),
     color: bool,
     demangled: &Demangled<'_>,
 ) -> io::Result<()> {
@@ -85,7 +85,11 @@ pub fn write_demangled(
 }
 
 /// Write the demangled text on one line that a terminal can show.
-pub fn write_shown(out: &mut impl Write, color: bool, demangled: &Demangled<'_>) -> io::Result<()> {
+pub fn write_shown(
+    out: &mut (impl Write + ?Sized),
+    color: bool,
+    demangled: &Demangled<'_>,
+) -> io::Result<()> {
     write_parts(out, color, demangled, |text| {
         if text.contains(char::is_control) {
             Cow::Owned(escaped(text.as_bytes()))
@@ -115,7 +119,7 @@ pub fn escaped(bytes: &[u8]) -> String {
 
 /// Write each part of the demangled text, as `show` gives it.
 fn write_parts(
-    out: &mut impl Write,
+    out: &mut (impl Write + ?Sized),
     color: bool,
     demangled: &Demangled<'_>,
     show: impl Fn(&str) -> Cow<'_, str>,

@@ -2,8 +2,8 @@
 
 [![crates.io](https://img.shields.io/crates/v/demangler-cli)](https://crates.io/crates/demangler-cli)
 
-The `demangle` command: symbol names of C++, Rust, Swift, Go, D and more, made
-readable. It is the command line of the [`demangler`](https://crates.io/crates/demangler)
+Two commands, `demangle` and `dfilt`, make symbol names of C++, Rust, Swift, Go, D and
+more readable. They are the command line of the [`demangler`](https://crates.io/crates/demangler)
 library, in pure Rust.
 
 ```sh
@@ -23,20 +23,55 @@ mangled, or cannot be demangled, is printed as it is.
 
 ## Demangle a text
 
-`--stream` copies standard input and replaces the names in it, like `c++filt`:
+`dfilt` copies standard input and replaces the names in it, like `c++filt`:
 
 ```sh
-$ nm app | demangle --stream
+$ nm app | dfilt
 0000000000001139 T Foo::bar()
-$ objdump -d app | demangle --stream | less
+$ objdump -d app | dfilt | less
 ```
 
-A symbol version stays (`foo()@plt`). Go names are left alone: they are written as in
-the source, like any `file.name`.
+A symbol version stays (`foo()@plt`). Plain Go names are left alone: they are written as
+in the source, like any `file.name`.
+
+It takes the options of `c++filt`, with these differences:
+
+- `--format` also takes a list, and the schemes below. `java` is for JNI names.
+- `-t` is not supported. `-i`, `-r` and `-R` are accepted and change nothing.
+- `auto` finds the names of every language, not only of C++, Rust and D.
+
+Names of old C++ compilers, such as GCC 2, have no mark, so that `auto` would take ordinary
+words such as `a__b` for them. In a text, they are only replaced with a scheme that you name.
+
+## Options
+
+Both commands have these:
+
+| Option | Meaning |
+|---|---|
+| `-s`, `--scheme`, `--format` | Demangle only these languages or schemes |
+| `-p`, `--no-params` | Print functions without parameters, result and qualifiers |
+| `-_`, `--strip-underscore` | Ignore one leading underscore |
+| `-n`, `--no-strip-underscore` | Do not (the default) |
+| `--color[=WHEN]` | Use colors: `auto`, `always` or `never` |
+
+`--scheme` takes one or more of these, separated by commas and tried in that order:
+
+| Scheme | Names |
+|---|---|
+| `auto` | Any, if clearly mangled (the default) |
+| `none` | None |
+| `c++` (`cpp`) | `itanium` (`gnu-v3`), `msvc`, `gnu-v2` (`gnu`), `arm`, `edg`, `hp` |
+| `rust` | `rust-v0`, `rust-legacy` |
+| `swift` | `swift-stable`, `swift-legacy` |
+| `ada` (`gnat`), `d` (`dlang`), `delphi`, `fortran`, `go`, `java` (`jni`), `kotlin`, `objc`, `ocaml` | That language |
+
+A scheme that you name is trusted: `dfilt -s c++` reads `foo__Fi` as `foo(int)`, but also
+`a__b`, as `a(bool)`.
 
 ## Explain a name
 
-`--explain` shows what each piece of a name means:
+`demangle --explain` shows what each piece of a name means:
 
 ```text
 $ demangle --explain _ZNK3app5Cache4findERKSsPS0_

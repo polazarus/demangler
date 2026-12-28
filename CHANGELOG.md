@@ -48,7 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Demangled::write_parts` gives the demangled text in parts, each with its `Role`:
   the symbol's name, a scope, a type, a qualifier or a suffix.
 - `Demangled::without_parameters` prints a function as its name alone.
-- `demangle --stream` replaces the names in any text, like `c++filt`.
+- `dfilt`, a second command of `demangler-cli`, replaces the names in any text. It takes
+  the options of `c++filt`, except `-t`.
+- `demangle` and `dfilt` have `--scheme` (or `--format`) to choose languages and schemes
+  (`c++,rust`, `gnu-v3`), `-p` to omit parameters and `-_` to ignore an underscore.
 - `demangle --explain` shows what each piece of a name means, or where a name goes wrong.
 - `demangle` prints colors in a terminal (`--color`, `NO_COLOR`).
 - `demangle --help` and `demangle --version`.
@@ -59,7 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** the `demangle` command is in a crate of its own: install it with
   `cargo install demangler-cli` instead of `cargo install demangler`. An argument that
-  starts with `--` and is not an option is an error; put `--` before such a symbol.
+  starts with `-` and is not an option is an error, unless it is an Objective-C method
+  (`-[Foo bar]`); put `--` before such a symbol.
 - **Breaking:** Rust 1.100 is needed to build, instead of 1.88.
 - **Breaking:** a `Demangler` reuses the memory of dropped C++, Rust, Swift,
   Kotlin/Native and D results, so a warm one demangles their symbols without

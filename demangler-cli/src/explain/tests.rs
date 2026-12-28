@@ -1,4 +1,5 @@
 use super::*;
+use demangler::Demangler;
 
 const REFS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../refs/");
 
@@ -8,7 +9,7 @@ fn explain(symbol: &[u8], width: usize) -> String {
         width,
     };
     let mut out = Vec::new();
-    run(&mut out, &Demangler::new(), style, symbol).unwrap();
+    run(&mut out, &Reader::test("auto"), style, symbol).unwrap();
     String::from_utf8(out).unwrap()
 }
 

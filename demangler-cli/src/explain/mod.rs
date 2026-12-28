@@ -7,9 +7,10 @@ mod tree;
 
 use std::io::{self, Write};
 
-use demangler::{AstRef, Demangled, Demangler, Error, Scheme, SymbolKind};
+use demangler::{AstRef, Demangled, Error, Scheme, SymbolKind};
 
 use crate::color::{Paint, escaped, write_painted, write_shown};
+use crate::options::Reader;
 use pieces::Piece;
 
 /// The longest name that is explained.
@@ -32,14 +33,18 @@ pub struct Style {
 
 /// Explain `symbol`.
 pub fn run(
-    out: &mut impl Write,
-    demangler: &Demangler,
+    out: &mut (impl Write + ?Sized),
+    reader: &Reader,
     style: Style,
     symbol: &[u8],
 ) -> io::Result<()> {
-    let result = match demangler.demangle_bytes(symbol) {
-        Ok(result) => result,
-        Err(error) => return write_error(out, style, symbol, &error),
+    let whole = symbol;
+    // The underscore to ignore is not in the pieces.
+    let symbol = reader.stripped(symbol);
+    let result = match reader.demangle(whole) {
+        None => return writeln!(out, "  {}\n  not demangled", escaped(whole)),
+        Some(Ok(result)) => result,
+        Some(Err(error)) => return write_error(out, style, symbol, &error),
     };
     out.write_all(b"  ")?;
     write_shown(out, style.color, &result)?;
@@ -119,7 +124,7 @@ fn offset_in(whole: &[u8], part: &[u8]) -> Option<(usize, usize)> {
 
 /// Write the pieces under the name, or in a table if there is no room.
 fn write_pieces(
-    out: &mut impl Write,
+    out: &mut (impl Write + ?Sized),
     style: Style,
     symbol: &[u8],
     pieces: &[Piece],
@@ -166,7 +171,12 @@ fn shown(symbol: &[u8], piece: &Piece) -> String {
 }
 
 /// Write the bytes of a piece, with the length before a name dim.
-fn write_piece(out: &mut impl Write, style: Style, symbol: &[u8], piece: &Piece) -> io::Result<()> {
+fn write_piece(
+    out: &mut (impl Write + ?Sized),
+    style: Style,
+    symbol: &[u8],
+    piece: &Piece,
+) -> io::Result<()> {
     let text = shown(symbol, piece);
     let digits = if matches!(piece.paint, Paint::Name | Paint::Scope) {
         text.bytes().take_while(u8::is_ascii_digit).count()
@@ -179,7 +189,12 @@ fn write_piece(out: &mut impl Write, style: Style, symbol: &[u8], piece: &Piece)
 }
 
 /// Point at the byte where the parser stopped.
-fn write_error(out: &mut impl Write, style: Style, symbol: &[u8], error: &Error) -> io::Result<()> {
+fn write_error(
+    out: &mut (impl Write + ?Sized),
+    style: Style,
+    symbol: &[u8],
+    error: &Error,
+) -> io::Result<()> {
     writeln!(out, "  {}", escaped(symbol))?;
     let at = if let Error::Parse { error, .. } = error {
         let start = demangler::coff::parse(symbol)

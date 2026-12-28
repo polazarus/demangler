@@ -58,8 +58,8 @@ behaviour lives in `docs/`; grammar provenance and corpora in `refs/`.
   sets `Role::Name` on the symbol's own name, omits a function's signature when
   `omits_signature()`, and the parts joined are always the text
   of `Display` (`tests/roles.rs`).
-- **The command explains, never guesses.** `demangler-cli` uses the public API only and
-  has no other dependency. Letters whose meaning it does not know are `part of the ...`.
+- **The commands explain, never guess.** `demangler-cli` uses the public API only, and
+  `clap` for its options; `dfilt` stays compatible with `c++filt`. Letters whose meaning it does not know are `part of the ...`.
   Its version is the library's.
 - **GPL references are read-only.** libiberty's demangler and test suite may
   be consulted as behaviour, never vendored or copied (see `refs/cpp.md`).
@@ -163,7 +163,7 @@ src/
                          one backend each (parser, AST, printer)
   coff/, encoding/       PE/COFF decorations; optional escape decoding
   role.rs                what each part of a demangled text is, for colours
-demangler-cli/           the `demangle` command: names, `--stream`, `--explain`
+demangler-cli/           the commands: `demangle` (names, `--explain`), `dfilt` (any text)
 refs/                    reference material; README.md indexes it
 tests/                   integration and corpus tests
 docs/                    user documentation (usage, coverage, validation, ...)

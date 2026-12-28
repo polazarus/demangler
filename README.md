@@ -37,7 +37,7 @@ On the command line, with the [`demangler-cli`](demangler-cli/README.md) crate:
 
 ```sh
 cargo install demangler-cli
-nm app | demangle --stream
+nm app | dfilt
 demangle --explain _ZN3Foo3barEv
 ```
 

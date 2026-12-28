@@ -2,7 +2,7 @@
 name = "demangler-cli"
 version = "0.5.1"
 edition = "2024"
-description = "Demangle symbol names of any language on the command line, in a stream or explained piece by piece."
+description = "Demangle symbol names of any language on the command line, in any text or explained piece by piece."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/polazarus/demangler"
 readme = "README.md"
@@ -12,10 +12,15 @@ rust-version = "1.100"
 
 [[bin]]
 name = "demangle"
-path = "src/main.rs"
+path = "src/bin/demangle.rs"
+
+[[bin]]
+name = "dfilt"
+path = "src/bin/dfilt.rs"
 
 [dependencies]
 demangler = { version = "0.5.1", path = ".." }
+clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 
 # The same as the library's: a workspace cannot share them without a publishable root.
 [lints.clippy]
