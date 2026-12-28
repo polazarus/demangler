@@ -1,13 +1,9 @@
-//! What the two commands have in common: their options, and how they demangle.
+//! What the subcommands have in common: their options, and how they demangle.
 
-use std::ffi::OsString;
-use std::io::{self, IsTerminal, Write};
-use std::process::ExitCode;
-
-use clap::{Args, Parser, ValueEnum};
+use clap::{Args, ValueEnum};
 use demangler::{Demangled, Demangler, Language, Scheme, Selector};
 
-/// The options of both commands.
+/// The options of every subcommand.
 #[derive(Debug, Args)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -80,7 +76,7 @@ pub enum When {
     Never,
 }
 
-/// The values of `--scheme`, for the help of both commands.
+/// The values of `--scheme`, for the help.
 pub const SCHEMES: &str = "\
 Schemes, separated by commas and tried in this order:
   auto                  any, if the name is clearly mangled (default)
@@ -238,72 +234,15 @@ impl Reader {
 impl Reader {
     /// The reader of `--scheme=schemes`.
     pub fn test(schemes: &str) -> Self {
+        use clap::Parser;
+
         #[derive(Debug, Parser)]
         #[command(version, disable_version_flag = true)]
         struct Command {
             #[command(flatten)]
             options: Options,
         }
-        let args = ["test".into(), "--scheme".into(), schemes.into()];
-        Self::new(&parse::<Command>(args).unwrap().options).unwrap()
+        let command = Command::try_parse_from(["test", "--scheme", schemes]).unwrap();
+        Self::new(&command.options).unwrap()
     }
-}
-
-/// Read the command line.
-///
-/// An Objective-C method, `-[Foo bar]`, is a symbol and not options: it and what
-/// follows it are taken as if after `--`.
-pub fn parse<P: Parser>(args: impl IntoIterator<Item = OsString>) -> Result<P, clap::Error> {
-    let mut args: Vec<OsString> = args.into_iter().collect();
-    let first = args
-        .iter()
-        .position(|arg| arg == "--" || arg.as_encoded_bytes().starts_with(b"-["));
-    if let Some(at) = first
-        && args.get(at).is_some_and(|arg| arg != "--")
-    {
-        args.insert(at, "--".into());
-    }
-    P::try_parse_from(args)
-}
-
-/// The error of a list with `auto` or `none` and something else.
-fn alone<P: Parser>() -> clap::Error {
-    P::command().error(
-        clap::error::ErrorKind::ArgumentConflict,
-        "the schemes `auto` and `none` cannot be combined with others",
-    )
-}
-
-/// Run a command, which `run` does with the parsed command line.
-pub fn main<P: Parser>(
-    options: impl Fn(&P) -> &Options,
-    run: impl Fn(&P, &Reader, &mut dyn Write, bool) -> io::Result<()>,
-) -> ExitCode {
-    let parsed = parse::<P>(std::env::args_os()).and_then(|command| {
-        Ok((
-            Reader::new(options(&command)).ok_or_else(alone::<P>)?,
-            command,
-        ))
-    });
-    let (reader, command) = match parsed {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            // The help and the version are here too. Nothing is left if this fails.
-            let _ = error.print();
-            return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
-        }
-    };
-    let stdout = io::stdout();
-    let has_no_color = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
-    let color = match options(&command).color {
-        When::Auto => stdout.is_terminal() && !has_no_color,
-        When::Always => true,
-        When::Never => false,
-    };
-    let mut out = io::BufWriter::new(stdout.lock());
-    let result = run(&command, &reader, &mut out, color).and_then(|()| out.flush());
-    if result.is_err() {
-        return ExitCode::FAILURE;
-    }
-    ExitCode::SUCCESS
 }

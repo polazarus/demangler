@@ -399,14 +399,14 @@ steps. Do not paste internal development history.
 ```sh
 cargo info <name>@X.Y.Z
 cargo install demangler-cli --version X.Y.Z --root /tmp/<name>-install
-/tmp/<name>-install/bin/demangle "_ZN3Foo3barEv"
+/tmp/<name>-install/bin/demangler "_ZN3Foo3barEv"
 ```
 
 Check:
 
 - crates.io page renders the README and metadata;
 - docs.rs build succeeds for `https://docs.rs/<name>/X.Y.Z`;
-- the `demangle` binary installs and runs;
+- the `demangler` binary installs and runs;
 - a temporary consumer project can add the crate and use the public API;
 - the tag points at the published commit.
 

@@ -37,8 +37,8 @@ On the command line, with the [`demangler-cli`](demangler-cli/README.md) crate:
 
 ```sh
 cargo install demangler-cli
-nm app | dfilt
-demangle --explain _ZN3Foo3barEv
+nm app | demangler filter
+demangler explain _ZN3Foo3barEv
 ```
 
 Raw bytes, exact and grouped scheme selection, `no_std` usage and the CLI are

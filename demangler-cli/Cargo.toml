@@ -11,12 +11,10 @@ categories = ["development-tools::debugging", "command-line-utilities"]
 rust-version = "1.100"
 
 [[bin]]
-name = "demangle"
-path = "src/bin/demangle.rs"
-
-[[bin]]
-name = "dfilt"
-path = "src/bin/dfilt.rs"
+name = "demangler"
+path = "src/main.rs"
+# Its page would replace the library's.
+doc = false
 
 [dependencies]
 demangler = { version = "0.5.1", path = ".." }

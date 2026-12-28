@@ -2,8 +2,8 @@
 
 [![crates.io](https://img.shields.io/crates/v/demangler-cli)](https://crates.io/crates/demangler-cli)
 
-Two commands, `demangle` and `dfilt`, make symbol names of C++, Rust, Swift, Go, D and
-more readable. They are the command line of the [`demangler`](https://crates.io/crates/demangler)
+The `demangler` command makes symbol names of C++, Rust, Swift, Go, D and more
+readable. It is the command line of the [`demangler`](https://crates.io/crates/demangler)
 library, in pure Rust.
 
 ```sh
@@ -13,22 +13,23 @@ cargo install demangler-cli
 ## Demangle names
 
 ```sh
-$ demangle _ZN3Foo3barEv '?f@@YAXXZ'
+$ demangler _ZN3Foo3barEv '?f@@YAXXZ'
 Foo::bar()
 void __cdecl f(void)
 ```
 
 Without names, it reads them from standard input, one per line. A name that is not
-mangled, or cannot be demangled, is printed as it is.
+mangled, or cannot be demangled, is printed as it is. For a symbol named `filter` or
+`explain`, put `--` before it.
 
 ## Demangle a text
 
-`dfilt` copies standard input and replaces the names in it, like `c++filt`:
+`demangler filter` copies standard input and replaces the names in it, like `c++filt`:
 
 ```sh
-$ nm app | dfilt
+$ nm app | demangler filter
 0000000000001139 T Foo::bar()
-$ objdump -d app | dfilt | less
+$ objdump -d app | demangler filter | less
 ```
 
 A symbol version stays (`foo()@plt`). Plain Go names are left alone: they are written as
@@ -45,7 +46,7 @@ words such as `a__b` for them. In a text, they are only replaced with a scheme t
 
 ## Options
 
-Both commands have these:
+These are for names, `filter` and `explain`, and go after the subcommand:
 
 | Option | Meaning |
 |---|---|
@@ -67,15 +68,15 @@ Both commands have these:
 | `swift` | `swift-stable`, `swift-legacy` |
 | `ada` (`gnat`), `d` (`dlang`), `delphi`, `fortran`, `go`, `java` (`jni`), `kotlin`, `objc`, `ocaml` | That language |
 
-A scheme that you name is trusted: `dfilt -s c++` reads `foo__Fi` as `foo(int)`, but also
+A scheme that you name is trusted: `demangler filter -s c++` reads `foo__Fi` as `foo(int)`, but also
 `a__b`, as `a(bool)`.
 
 ## Explain a name
 
-`demangle --explain` shows what each piece of a name means:
+`demangler explain` shows what each piece of a name means:
 
 ```text
-$ demangle --explain _ZNK3app5Cache4findERKSsPS0_
+$ demangler explain _ZNK3app5Cache4findERKSsPS0_
   app::Cache::find(std::string const&, app::Cache*) const
   C++ (Itanium), function
 

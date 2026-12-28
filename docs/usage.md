@@ -457,22 +457,22 @@ assert_eq!(demangled.without_parameters().to_string(), "Foo::bar");
 
 ## CLI
 
-The `demangle` and `dfilt` commands are in their own crate,
+The `demangler` command is in its own crate,
 [`demangler-cli`](../demangler-cli/README.md): `cargo install demangler-cli`.
 
 ```sh
 # names
-demangle "_ZN3Foo3barEv"
+demangler "_ZN3Foo3barEv"
 
 # from stdin, one per line
-cat symbols.txt | demangle
+cat symbols.txt | demangler
 
 # every name in any text
-nm app | dfilt
+nm app | demangler filter
 
 # what each piece of a name means
-demangle --explain "_ZN3Foo3barEv"
+demangler explain "_ZN3Foo3barEv"
 
 # only some languages or schemes, and no parameters
-nm app | dfilt --scheme=c++,rust -p
+nm app | demangler filter --scheme=c++,rust -p
 ```
