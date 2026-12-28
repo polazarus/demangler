@@ -50,7 +50,7 @@ pub fn parse_bytes<'a>(
 
     let mut state = State::new(limits.cursor());
     let mut cursor = Cursor::new(symbol, 0, &mut state)?;
-    charge(&mut cursor, symbol.len())?;
+    cursor.charge(symbol.len())?;
     // A private name has a dot before its last part, so that only what follows a
     // parameter list is a suffix. Nothing but a function is code.
     let (body, suffix) = match split_clone_suffix(body) {
@@ -98,17 +98,6 @@ impl Builder<'_, '_> {
     fn list(&mut self, kind: Kind, data: NodeData, list: List) -> NodeId {
         self.tree.parent(kind, data, self.loan.scratch.iter(list))
     }
-}
-
-/// Charge `units` of work against the shared budget without moving the cursor.
-///
-/// The shared cursor is the only work meter the combinator layer exposes, so a
-/// scan that works on a slice charges by advancing over it and rewinding.
-fn charge(cursor: &mut Cursor<'_, '_>, units: usize) -> Result<(), ParseError> {
-    let checkpoint = cursor.checkpoint();
-    let _ = cursor.advance(units)?;
-    cursor.reset(checkpoint);
-    Ok(())
 }
 
 /// True when `name` starts with a known Kotlin/Native prefix, as raw bytes.

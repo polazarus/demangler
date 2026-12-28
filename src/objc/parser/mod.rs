@@ -32,7 +32,7 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     if !has_prefix(symbol) {
         return Err(ParseError::new(ParseErrorKind::NotThisScheme));
     }
-    charge(&mut cursor, symbol.len())?;
+    cursor.charge(symbol.len())?;
     check_brackets(&mut cursor)?;
 
     if symbol.starts_with(b"-") || symbol.starts_with(b"+") {
@@ -69,17 +69,6 @@ fn has_prefix(symbol: &[u8]) -> bool {
 /// A node with text.
 const fn part(kind: Kind, text: &[u8]) -> Stored<'_> {
     Stored::new(kind, NodeData::None, Some(text))
-}
-
-/// Charge `units` of work against the shared budget without moving the cursor.
-///
-/// The shared cursor is the only work meter the combinator layer exposes, so a
-/// scan that works on a slice charges by advancing over it and rewinding.
-fn charge(cursor: &mut Cursor<'_, '_>, units: usize) -> Result<(), ParseError> {
-    let checkpoint = cursor.checkpoint();
-    let _ = cursor.advance(units)?;
-    cursor.reset(checkpoint);
-    Ok(())
 }
 
 /// Reject unbalanced or too-deep brackets before any family-specific scan.
@@ -213,7 +202,7 @@ fn parse_block_descriptor<'a>(
         return Err(cursor.invalid_in(payload, 0));
     }
     for (index, byte) in payload.iter().enumerate() {
-        charge(cursor, 1)?;
+        cursor.charge(1)?;
         // Clang encodes the block signature with a `\x01` separator, so the
         // payload is not restricted to graphic ASCII. Other control bytes and
         // DEL are rejected so a hostile symbol cannot move the terminal cursor
@@ -561,7 +550,7 @@ fn index<'a>(
     if index.is_empty() || !index.iter().all(u8::is_ascii_digit) {
         return Err(cursor.invalid_in(index, 0));
     }
-    charge(cursor, index.len())?;
+    cursor.charge(index.len())?;
     Ok(record(kind, [part(Kind::Subject, index)]))
 }
 
@@ -572,7 +561,7 @@ fn validate_name<'a>(name: &'a [u8], cursor: &mut Cursor<'_, '_>) -> Result<&'a 
         return Err(cursor.invalid_in(name, 0));
     }
     for (index, byte) in name.iter().enumerate() {
-        charge(cursor, 1)?;
+        cursor.charge(1)?;
         if !is_name_byte(*byte) {
             return Err(cursor.invalid_in(name, index));
         }

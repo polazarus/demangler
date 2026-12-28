@@ -76,18 +76,14 @@ pub const fn symbol_of<'a>(kind: Kind) -> Tree<'a> {
     Tree::new(Stored::new(kind, NodeData::None, None))
 }
 
-/// Charge `units` of work against the shared budget without moving the cursor.
-///
-/// The shared cursor is the only work meter the combinator layer exposes, so a
-/// scan that works on a slice charges by advancing over it and rewinding.
+/// Charge `units` of work for a scan that works on a slice.
 ///
 /// The cursor never moves, so its offset says nothing about the symbol and a
 /// budget error carries none.
 pub fn charge(cursor: &mut Cursor<'_, '_>, units: usize) -> Result<(), ParseError> {
-    let checkpoint = cursor.checkpoint();
-    let charged = cursor.advance(units).map(|_| ());
-    cursor.reset(checkpoint);
-    charged.map_err(|fail| ParseError::new(ParseError::from(fail).kind()))
+    cursor
+        .charge(units)
+        .map_err(|fail| ParseError::new(ParseError::from(fail).kind()))
 }
 
 /// Classify a whole name.

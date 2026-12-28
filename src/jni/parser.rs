@@ -39,7 +39,7 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
 
     let mut state = State::new(limits.cursor());
     let mut cursor = Cursor::new(symbol, 0, &mut state)?;
-    charge(&mut cursor, body.len())?;
+    cursor.charge(body.len())?;
 
     let (body, suffix) = split_clone_suffix(body);
     let body = split_body(body, PREFIX.len())?;
@@ -47,22 +47,11 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     tree.push(Stored::new(Kind::Class, NodeData::None, Some(body.class)));
     tree.push(Stored::new(Kind::Name, NodeData::None, Some(body.method)));
     if let Some(signature) = body.signature {
-        charge(&mut cursor, signature.len())?;
+        cursor.charge(signature.len())?;
         tree.root.data = NodeData::Signature;
         parse_descriptor(signature, body.signature_at, limits.depth, &mut tree)?;
     }
     Ok(Ast { tree, suffix })
-}
-
-/// Charge `units` of work against the shared budget without moving the cursor.
-///
-/// The shared cursor is the only work meter the combinator layer exposes, so a
-/// scan that works on a slice charges by advancing over it and rewinding.
-fn charge(cursor: &mut Cursor<'_, '_>, units: usize) -> Result<(), ParseError> {
-    let checkpoint = cursor.checkpoint();
-    let _ = cursor.advance(units)?;
-    cursor.reset(checkpoint);
-    Ok(())
 }
 
 /// The three parts of an encoded body.

@@ -1,12 +1,10 @@
 use core::fmt::Write as _;
 use std::string::String;
 
-use super::combinator::{decimal_length, tag};
 use super::cursor::{Cursor, Limits, State};
 use super::error::{Fail, FailKind, FailMode};
 use super::escape::{Escape, write_escaped};
 use super::output_tests::LimitedWriter;
-use super::parser::Parser;
 use super::search::{find, rfind};
 use super::span::Span;
 
@@ -22,27 +20,27 @@ fn make_state(work: u32) -> State {
 fn tag_matches_a_whole_literal_and_consumes_it() {
     let mut state = make_state(100);
     let mut cursor = Cursor::new(b"abc", 0, &mut state).unwrap();
-    assert_eq!(tag(b"ab").parse(&mut cursor).unwrap(), Span::new(0, 2));
+    assert_eq!(cursor.tag(b"ab").unwrap(), Span::new(0, 2));
     assert_eq!(cursor.pos(), 2);
-    assert!(tag(b"a").parse(&mut cursor).is_err());
+    assert!(cursor.tag(b"a").is_err());
     assert_eq!(cursor.pos(), 2, "a failed tag leaves the cursor alone");
 }
 
 #[test]
-fn decimal_length_rejects_empty_input_and_overflow() {
+fn decimal_rejects_empty_input_and_overflow() {
     let mut state = make_state(100);
     let mut cursor = Cursor::new(b"12x", 0, &mut state).unwrap();
-    assert_eq!(decimal_length().parse(&mut cursor).unwrap(), 12);
+    assert_eq!(cursor.decimal().unwrap(), 12);
     assert_eq!(cursor.pos(), 2);
 
     let mut state = make_state(100);
     let mut cursor = Cursor::new(b"x", 0, &mut state).unwrap();
-    let fail = decimal_length().parse(&mut cursor).unwrap_err();
+    let fail = cursor.decimal().unwrap_err();
     assert_eq!(fail.mode, FailMode::Backtrack);
 
     let mut state = make_state(100);
     let mut cursor = Cursor::new(b"99999999999999999999999999", 0, &mut state).unwrap();
-    let fail = decimal_length().parse(&mut cursor).unwrap_err();
+    let fail = cursor.decimal().unwrap_err();
     assert_eq!(fail.mode, FailMode::Cut);
     assert_eq!(fail.kind, FailKind::Invalid);
 }
@@ -77,7 +75,7 @@ fn spans_and_offsets_include_the_cursor_base() {
     let mut state = make_state(100);
     let mut cursor = Cursor::new(b"ab", 7, &mut state).unwrap();
     assert_eq!(cursor.offset(), 7);
-    assert_eq!(tag(b"a").parse(&mut cursor).unwrap(), Span::new(7, 8));
+    assert_eq!(cursor.tag(b"a").unwrap(), Span::new(7, 8));
     assert_eq!(cursor.offset(), 8);
 }
 
@@ -119,12 +117,9 @@ fn every_cursor_failure_carries_its_kind() {
 
     // A committed grammar failure is `Invalid`; only the budget
     // constructors introduce another kind.
-    let fail = tag(b"z").parse(&mut cursor).unwrap_err();
+    let fail = cursor.tag(b"z").unwrap_err();
     assert_eq!(fail.kind, FailKind::Invalid);
-    assert_eq!(
-        decimal_length().parse(&mut cursor).unwrap_err().kind,
-        FailKind::Invalid
-    );
+    assert_eq!(cursor.decimal().unwrap_err().kind, FailKind::Invalid);
     assert_eq!(Fail::backtrack(0).kind, FailKind::Invalid);
     assert_eq!(Fail::cut(0).kind, FailKind::Invalid);
 }

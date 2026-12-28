@@ -8,8 +8,7 @@
 
 use crate::BudgetKind;
 use crate::arena::NodeId;
-use crate::parse::Parser as _;
-use crate::parse::{Cursor, Escape, decimal_length};
+use crate::parse::{Cursor, Escape};
 use crate::swift::ParseLimits;
 use crate::swift::graph::{Builder, Context, List, Param, Pool};
 use crate::swift::node::{
@@ -266,9 +265,7 @@ impl<'a, 's> Parser<'a, 's> {
 
     /// Read a decimal number, or fail on an absent or overflowing number.
     fn decimal(&mut self) -> PResult<u32> {
-        let value = decimal_length()
-            .parse(&mut self.input)
-            .map_err(|_| Failure)?;
+        let value = self.input.decimal().map_err(|_| Failure)?;
         u32::try_from(value).map_err(|_| Failure)
     }
 

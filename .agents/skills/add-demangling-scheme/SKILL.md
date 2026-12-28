@@ -67,9 +67,7 @@ lands.
 - declare `pub mod <scheme>;` behind the feature;
 - add the feature to `extern crate alloc` **only** if the backend uses
   `alloc`;
-- use the shared parser layer in `src/parse/` (see §3) and add the feature to
-  the `many0` gate in `src/parse/mod.rs` and `src/parse/combinator.rs` if the
-  parser needs it;
+- use the shared parser layer in `src/parse/` (see §3);
 - extend the supported-language docs.
 
 ### Public result and dispatch
@@ -172,9 +170,8 @@ instead of copying a cursor:
   instead of calling `enter`/`leave`;
 - `Escape`/`write_escaped` render identifier or payload bytes reversibly
   (`\\` and `\xNN`);
-- `Parser` plus `tag`, `decimal_length` and `many0` express the remaining
-  shared productions and backtracking; `FailMode` distinguishes retryable from
-  committed failures.
+- `Cursor::tag` and `Cursor::decimal` read what several grammars share; `FailMode`
+  distinguishes retryable from committed failures.
 
 Parse from `&[u8]` through that cursor, or a cursor with equivalent
 accounting, then budget every untrusted parser axis explicitly:

@@ -1,4 +1,4 @@
-//! Shared raw-byte cursor, budget, search, escape and combinator layer.
+//! Shared raw-byte cursor, budget, search and escape layer.
 //!
 //! Every byte-native backend parses through these primitives:
 //!
@@ -16,12 +16,12 @@
 //! - [`write_escaped`] renders those bytes reversibly (`\\` for a literal
 //!   backslash, `\xNN` for an invalid byte);
 //! - [`LimitedWriter`] is a test-only sink for asserting output bounds;
-//! - [`Parser`] and the combinators carry the [`FailMode`] backtracking
-//!   (`Backtrack`) versus committed (`Cut`) failure vocabulary.
+//! - [`Fail`] says with its [`FailMode`] whether another production may still match
+//!   (`Backtrack`) or not (`Cut`).
 //!
 //! Backends keep their own grammar, public error enum, error mapping and
-//! printer; only the cursor, budgets, search, text, escaping, output cap and
-//! combinator vocabulary are shared.
+//! printer; only the cursor, budgets, search, text, escaping and output cap are
+//! shared.
 //!
 //! `write_escaped` is compiled even when every backend feature is disabled
 //! because [`crate::Demangled`] renders raw identifier bytes through it. The
@@ -46,17 +46,15 @@
         feature = "delphi",
         feature = "ocaml"
     )),
-    allow(dead_code, reason = "each backend uses a part of it")
+    allow(dead_code, unused_imports, reason = "each backend uses a part of it")
 )]
 
 mod clone;
-mod combinator;
 mod cursor;
 mod error;
 mod escape;
 #[cfg(test)]
 mod output_tests;
-mod parser;
 mod search;
 mod span;
 // The text helpers need `alloc`, which the core-only build does not link; only
@@ -70,53 +68,13 @@ mod span;
 ))]
 mod text;
 
-// Backends are feature-gated, so any given feature subset leaves some of these
-// re-exports unused; the core-only build is covered by the module attribute.
-#[allow(
-    unused_imports,
-    reason = "each backend feature uses a different subset"
-)]
 pub use clone::{split_clone_suffix, write_clone_suffix};
-#[allow(
-    unused_imports,
-    reason = "each backend feature uses a different subset"
-)]
-pub use combinator::{decimal_length, tag};
-#[allow(
-    unused_imports,
-    reason = "each backend feature uses a different subset"
-)]
 pub use cursor::{Checkpoint, Cursor, Limits, State};
-#[allow(
-    unused_imports,
-    reason = "each backend feature uses a different subset"
-)]
-pub use error::{Fail, FailKind, FailMode};
-#[allow(
-    unused_imports,
-    reason = "each backend feature uses a different subset"
-)]
+pub use error::{Fail, FailMode, PResult};
 pub use escape::{Escape, write_escaped};
-#[allow(
-    unused_imports,
-    reason = "each backend feature uses a different subset"
-)]
 #[cfg(test)]
 pub use output_tests::LimitedWriter;
-#[allow(
-    unused_imports,
-    reason = "each backend feature uses a different subset"
-)]
-pub use parser::{PResult, Parser};
-#[allow(
-    unused_imports,
-    reason = "each backend feature uses a different subset"
-)]
 pub use search::{find, rfind};
-#[allow(
-    unused_imports,
-    reason = "each backend feature uses a different subset"
-)]
 pub use span::Span;
 #[cfg(any(
     feature = "_cpp",
@@ -125,10 +83,6 @@ pub use span::Span;
     feature = "objc",
     feature = "kotlin-native"
 ))]
-#[allow(
-    unused_imports,
-    reason = "each backend feature uses a different subset"
-)]
 pub use text::{owned, text};
 
 #[cfg(test)]

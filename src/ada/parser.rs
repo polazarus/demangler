@@ -32,23 +32,12 @@ pub fn parse_bytes(symbol: &[u8], limits: ParseLimits) -> Result<Ast<'_>, ParseE
     let mut state = State::new(limits.cursor());
     let base = u32::try_from(symbol.len() - body.len()).unwrap_or(u32::MAX);
     let mut cursor = Cursor::new(body, base, &mut state)?;
-    charge(&mut cursor, body.len())?;
+    cursor.charge(body.len())?;
     let mut tree = Tree::new(Stored::new(Kind::Name, NodeData::None, None));
     if let Some(suffix) = parse_qualified(&mut cursor, &mut tree)? {
         tree.root.data = NodeData::Suffix(suffix);
     }
     Ok(Ast { tree })
-}
-
-/// Charge `units` of work against the shared budget without moving the cursor.
-///
-/// The shared cursor is the only work meter the combinator layer exposes, so a
-/// scan that works on a slice charges by advancing over it and rewinding.
-fn charge(cursor: &mut Cursor<'_, '_>, units: usize) -> Result<(), ParseError> {
-    let checkpoint = cursor.checkpoint();
-    let _ = cursor.advance(units)?;
-    cursor.reset(checkpoint);
-    Ok(())
 }
 
 /// Strip one or two leading platform underscores from a high-confidence Ada

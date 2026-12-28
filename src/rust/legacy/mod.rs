@@ -15,7 +15,7 @@
 use alloc::vec::Vec;
 
 use crate::arena::{NodeId, Range};
-use crate::parse::{Cursor, FailMode, PResult, Parser, State, decimal_length, tag};
+use crate::parse::{Cursor, FailMode, PResult, State};
 
 use super::arena::{Arena, Scratch, Text};
 use super::node::{Builder, Kind, NodeData, ParserLimits, Span};
@@ -60,7 +60,7 @@ pub(super) fn parse(
             Err(fail) => return Err(fail.into()),
         }
     }
-    let _ = tag(b"E").parse(&mut input)?;
+    let _ = input.tag(b"E")?;
     let end = input.pos();
 
     let mut builder = Builder::new(limits, arena, &mut scratch.stack);
@@ -91,7 +91,7 @@ pub(super) fn parse(
 
 /// The span of one length-prefixed path element, without the length.
 fn element(input: &mut Cursor<'_, '_>) -> PResult<Span> {
-    let len = decimal_length().parse(input)?;
+    let len = input.decimal()?;
     let start = input.checkpoint();
     let _ = input.advance(len)?;
     let span = input.span(start);

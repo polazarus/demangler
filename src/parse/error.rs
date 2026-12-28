@@ -26,6 +26,9 @@ pub enum FailKind {
     Work,
 }
 
+/// Result of one parser step.
+pub type PResult<T> = Result<T, Fail>;
+
 /// A bounded parse failure.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Fail {

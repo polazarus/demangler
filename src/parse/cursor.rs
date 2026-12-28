@@ -216,6 +216,38 @@ impl<'a, 's> Cursor<'a, 's> {
         Ok(bytes)
     }
 
+    /// Match a literal and return its span; a failure consumes nothing.
+    pub(crate) fn tag(&mut self, literal: &[u8]) -> PResult<Span> {
+        let checkpoint = self.checkpoint();
+        if !self.starts_with(literal) {
+            // Input that ends inside the literal ran out rather than mismatched.
+            if literal.starts_with(self.remaining()) {
+                return Err(Fail::end_of_input(self.offset()));
+            }
+            return Err(Fail::backtrack(self.offset()));
+        }
+        let _ = self.advance(literal.len())?;
+        Ok(self.span(checkpoint))
+    }
+
+    /// Read a decimal number: none is a mismatch, and one that does not fit commits.
+    pub(crate) fn decimal(&mut self) -> PResult<usize> {
+        let mut value = 0_usize;
+        let mut any = false;
+        while let Some(byte @ b'0'..=b'9') = self.peek() {
+            value = value
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(usize::from(byte - b'0')))
+                .ok_or_else(|| Fail::cut(self.offset()))?;
+            let _ = self.advance(1)?;
+            any = true;
+        }
+        if !any {
+            return Err(Fail::backtrack(self.offset()));
+        }
+        Ok(value)
+    }
+
     pub(crate) fn enter(&mut self) -> PResult<()> {
         self.state.charge(1, self.offset())?;
         self.state.depth = self.state.depth.saturating_add(1);
