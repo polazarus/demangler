@@ -91,70 +91,11 @@ pub struct SymbolInfo<'d> {
 }
 
 impl<'d> SymbolInfo<'d> {
-    /// Describe a C++ tree.
-    #[cfg(feature = "_cpp")]
-    pub(crate) fn cpp(ast: &'d crate::cpp::Ast<'_>) -> Self {
-        let (kind, names) = crate::cpp::names::describe(ast);
+    /// The kind and names that a backend read from its tree.
+    pub(crate) fn new((kind, names): (SymbolKind, impl Into<Names<'d>>)) -> Self {
         Self {
             kind,
-            names: Names::Cpp(names),
-        }
-    }
-
-    /// Describe a Rust tree.
-    #[cfg(feature = "rust")]
-    pub(crate) fn rust(ast: &'d crate::rust::Ast<'_>) -> Self {
-        let (kind, names) = crate::rust::names::describe(ast);
-        Self {
-            kind,
-            names: Names::Rust(names),
-        }
-    }
-
-    /// Describe a Swift tree.
-    #[cfg(feature = "swift")]
-    pub(crate) fn swift(ast: &'d crate::swift::Ast<'_>) -> Self {
-        let (kind, names) = crate::swift::names::describe(ast);
-        Self {
-            kind,
-            names: Names::Swift(names),
-        }
-    }
-
-    /// Describe a D tree.
-    #[cfg(feature = "d")]
-    pub(crate) fn d(ast: &'d crate::d::Ast<'_>) -> Self {
-        let (kind, names) = crate::d::names::describe(ast);
-        Self {
-            kind,
-            names: Names::D(names),
-        }
-    }
-
-    /// Describe a Go tree.
-    #[cfg(feature = "go")]
-    pub(crate) fn go(ast: &'d crate::go::Ast<'_>) -> Self {
-        let (kind, names) = crate::go::names::describe(ast);
-        Self {
-            kind,
-            names: Names::Go(names),
-        }
-    }
-
-    /// A symbol of a backend whose names are a flat list.
-    #[cfg(any(
-        feature = "objc",
-        feature = "kotlin-native",
-        feature = "jni",
-        feature = "ada",
-        feature = "fortran",
-        feature = "delphi",
-        feature = "ocaml"
-    ))]
-    pub(crate) const fn flat((kind, names): (SymbolKind, flat::Names<'d>)) -> Self {
-        Self {
-            kind,
-            names: Names::Flat(names),
+            names: names.into(),
         }
     }
 
@@ -197,30 +138,6 @@ impl<'d> SymbolInfo<'d> {
 #[derive(Clone, Copy)]
 pub struct Name<'d>(Repr<'d>);
 
-/// A name from one of the backends.
-#[derive(Clone, Copy)]
-enum Repr<'d> {
-    #[cfg(feature = "_cpp")]
-    Cpp(crate::cpp::names::Name<'d>),
-    #[cfg(feature = "rust")]
-    Rust(crate::rust::names::Name<'d>),
-    #[cfg(feature = "swift")]
-    Swift(crate::swift::names::Name<'d>),
-    #[cfg(feature = "d")]
-    D(crate::d::names::Name<'d>),
-    #[cfg(any(
-        feature = "go",
-        feature = "objc",
-        feature = "kotlin-native",
-        feature = "jni",
-        feature = "ada",
-        feature = "fortran",
-        feature = "delphi",
-        feature = "ocaml"
-    ))]
-    Flat(flat::Name<'d>),
-}
-
 impl<'d> Name<'d> {
     /// The name as one piece of text.
     ///
@@ -228,27 +145,7 @@ impl<'d> Name<'d> {
     /// or is not valid UTF-8; [`Display`](fmt::Display) writes every name.
     #[must_use]
     pub const fn as_str(&self) -> Option<&'d str> {
-        match &self.0 {
-            #[cfg(feature = "_cpp")]
-            Repr::Cpp(name) => name.as_str(),
-            #[cfg(feature = "rust")]
-            Repr::Rust(name) => name.as_str(),
-            #[cfg(feature = "swift")]
-            Repr::Swift(name) => name.as_str(),
-            #[cfg(feature = "d")]
-            Repr::D(name) => name.as_str(),
-            #[cfg(any(
-                feature = "go",
-                feature = "objc",
-                feature = "kotlin-native",
-                feature = "jni",
-                feature = "ada",
-                feature = "fortran",
-                feature = "delphi",
-                feature = "ocaml"
-            ))]
-            Repr::Flat(name) => name.as_str(),
-        }
+        self.0.as_str()
     }
 
     /// True when the name carries template or generic arguments.
@@ -256,53 +153,13 @@ impl<'d> Name<'d> {
     /// Legacy Rust symbols do not encode them, so it is always false there.
     #[must_use]
     pub const fn has_generic_args(&self) -> bool {
-        match &self.0 {
-            #[cfg(feature = "_cpp")]
-            Repr::Cpp(name) => name.has_args(),
-            #[cfg(feature = "rust")]
-            Repr::Rust(name) => name.has_args(),
-            #[cfg(feature = "swift")]
-            Repr::Swift(name) => name.has_args(),
-            #[cfg(feature = "d")]
-            Repr::D(name) => name.has_args(),
-            #[cfg(any(
-                feature = "go",
-                feature = "objc",
-                feature = "kotlin-native",
-                feature = "jni",
-                feature = "ada",
-                feature = "fortran",
-                feature = "delphi",
-                feature = "ocaml"
-            ))]
-            Repr::Flat(name) => name.has_args(),
-        }
+        self.0.has_args()
     }
 }
 
 impl fmt::Display for Name<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.0 {
-            #[cfg(feature = "_cpp")]
-            Repr::Cpp(name) => fmt::Display::fmt(name, f),
-            #[cfg(feature = "rust")]
-            Repr::Rust(name) => fmt::Display::fmt(name, f),
-            #[cfg(feature = "swift")]
-            Repr::Swift(name) => fmt::Display::fmt(name, f),
-            #[cfg(feature = "d")]
-            Repr::D(name) => fmt::Display::fmt(name, f),
-            #[cfg(any(
-                feature = "go",
-                feature = "objc",
-                feature = "kotlin-native",
-                feature = "jni",
-                feature = "ada",
-                feature = "fortran",
-                feature = "delphi",
-                feature = "ocaml"
-            ))]
-            Repr::Flat(name) => fmt::Display::fmt(name, f),
-        }
+        self.0.fmt(f)
     }
 }
 
@@ -328,54 +185,100 @@ impl<'d> Iterator for Scope<'d> {
 
 impl FusedIterator for Scope<'_> {}
 
-/// A symbol's names from one of the backends, innermost first.
-#[derive(Debug, Clone)]
-enum Names<'d> {
-    #[cfg(feature = "_cpp")]
-    Cpp(crate::cpp::names::Names<'d>),
-    #[cfg(feature = "rust")]
-    Rust(crate::rust::names::Names<'d>),
-    #[cfg(feature = "swift")]
-    Swift(crate::swift::names::Names<'d>),
-    #[cfg(feature = "d")]
-    D(crate::d::names::Names<'d>),
-    #[cfg(feature = "go")]
-    Go(crate::go::names::Names<'d>),
-    #[cfg(any(
-        feature = "objc",
-        feature = "kotlin-native",
-        feature = "jni",
-        feature = "ada",
-        feature = "fortran",
-        feature = "delphi",
-        feature = "ocaml"
-    ))]
-    Flat(flat::Names<'d>),
+/// Define the names of every backend.
+///
+/// `name` has one row for each type of name, and `names` for each list of them: the
+/// gate, the variant and the type.
+macro_rules! define_names {
+    (
+        name { $($gate:meta => $variant:ident($name:ty);)* }
+        names { $($list_gate:meta => $list:ident($names:ty) of $item:ident;)* }
+    ) => {
+        /// A name from one of the backends.
+        #[derive(Clone, Copy)]
+        enum Repr<'d> {
+            $(#[cfg($gate)] $variant($name),)*
+        }
+
+        impl<'d> Repr<'d> {
+            const fn as_str(&self) -> Option<&'d str> {
+                match self {
+                    $(#[cfg($gate)] Self::$variant(name) => name.as_str(),)*
+                }
+            }
+
+            const fn has_args(&self) -> bool {
+                match self {
+                    $(#[cfg($gate)] Self::$variant(name) => name.has_args(),)*
+                }
+            }
+
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self {
+                    $(#[cfg($gate)] Self::$variant(name) => fmt::Display::fmt(name, f),)*
+                }
+            }
+        }
+
+        /// A symbol's names from one of the backends, innermost first.
+        #[derive(Debug, Clone)]
+        pub enum Names<'d> {
+            $(#[cfg($list_gate)] $list($names),)*
+        }
+
+        impl<'d> Names<'d> {
+            fn next(&mut self) -> Option<Name<'d>> {
+                match self {
+                    $(
+                        #[cfg($list_gate)]
+                        Self::$list(names) => names.next().map(|name| Name(Repr::$item(name))),
+                    )*
+                }
+            }
+        }
+
+        $(
+            #[cfg($list_gate)]
+            impl<'d> From<$names> for Names<'d> {
+                fn from(names: $names) -> Self {
+                    Self::$list(names)
+                }
+            }
+        )*
+    };
 }
 
-impl<'d> Names<'d> {
-    fn next(&mut self) -> Option<Name<'d>> {
-        match self {
-            #[cfg(feature = "_cpp")]
-            Self::Cpp(names) => names.next().map(|name| Name(Repr::Cpp(name))),
-            #[cfg(feature = "rust")]
-            Self::Rust(names) => names.next().map(|name| Name(Repr::Rust(name))),
-            #[cfg(feature = "swift")]
-            Self::Swift(names) => names.next().map(|name| Name(Repr::Swift(name))),
-            #[cfg(feature = "d")]
-            Self::D(names) => names.next().map(|name| Name(Repr::D(name))),
-            #[cfg(feature = "go")]
-            Self::Go(names) => names.next().map(|name| Name(Repr::Flat(name))),
-            #[cfg(any(
-                feature = "objc",
-                feature = "kotlin-native",
-                feature = "jni",
-                feature = "ada",
-                feature = "fortran",
-                feature = "delphi",
-                feature = "ocaml"
-            ))]
-            Self::Flat(names) => names.next().map(|name| Name(Repr::Flat(name))),
-        }
+define_names! {
+    name {
+        feature = "_cpp" => Cpp(crate::cpp::names::Name<'d>);
+        feature = "rust" => Rust(crate::rust::names::Name<'d>);
+        feature = "swift" => Swift(crate::swift::names::Name<'d>);
+        feature = "d" => D(crate::d::names::Name<'d>);
+        any(
+            feature = "go",
+            feature = "objc",
+            feature = "kotlin-native",
+            feature = "jni",
+            feature = "ada",
+            feature = "fortran",
+            feature = "delphi",
+            feature = "ocaml",
+        ) => Flat(flat::Name<'d>);
+    }
+    names {
+        feature = "_cpp" => Cpp(crate::cpp::names::Names<'d>) of Cpp;
+        feature = "rust" => Rust(crate::rust::names::Names<'d>) of Rust;
+        feature = "swift" => Swift(crate::swift::names::Names<'d>) of Swift;
+        feature = "d" => D(crate::d::names::Names<'d>) of D;
+        feature = "go" => Go(crate::go::names::Names<'d>) of Flat;
+        any(
+            feature = "objc",
+            feature = "kotlin-native",
+            feature = "jni",
+            feature = "ada",
+            feature = "fortran",
+            feature = "delphi",
+            feature = "ocaml",
+        ) => Flat(flat::Names<'d>) of Flat;
     }
 }

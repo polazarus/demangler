@@ -188,13 +188,18 @@ impl fmt::Display for Ast<'_> {
         } else {
             Form::Full
         };
-        printer::print(self, f, form)
+        self.print_as(f, form)
     }
 }
 
 impl Ast<'_> {
-    /// Write the text into any sink.
-    pub(crate) fn print<W: crate::role::Sink + ?Sized>(
+    /// Write the full path into any sink.
+    pub(crate) fn print<W: crate::role::Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
+        self.print_as(out, Form::Full)
+    }
+
+    /// Write the path in one form into any sink.
+    pub(crate) fn print_as<W: crate::role::Sink + ?Sized>(
         &self,
         out: &mut W,
         form: Form,

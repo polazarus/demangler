@@ -423,7 +423,7 @@ impl Demangler {
                     parsed.printable(self.effective_budget(scheme))?;
                     Ok(parsed)
                 }) {
-                    Ok(parsed) => return Ok(Demangled::cpp(scheme, parsed)),
+                    Ok(parsed) => return Ok(Demangled::parsed(scheme, parsed)),
                     Err(error) => error,
                 };
                 #[cfg(feature = "rust")]
@@ -432,7 +432,7 @@ impl Demangler {
                         self.parse_rust(parse_symbol, self.rust_fallback_budget(parse_symbol))
                 {
                     let scheme = crate::scheme::scheme_for_rust_encoding(parsed.encoding());
-                    return Ok(Demangled::rust(scheme, parsed));
+                    return Ok(Demangled::parsed(scheme, parsed));
                 }
                 Err(parse_error(scheme, error))
             }
@@ -443,7 +443,7 @@ impl Demangler {
                 // budget, so a configured budget re-parses the retained bytes
                 // instead of reusing a tree that may exceed it.
                 if self.budget == Budget::default() {
-                    return Ok(Demangled::swift(scheme, parsed));
+                    return Ok(Demangled::parsed(scheme, parsed));
                 }
                 match crate::swift::parse_pooled(
                     parse_symbol,
@@ -454,7 +454,7 @@ impl Demangler {
                         if crate::scheme::scheme_for_swift_encoding(parsed.encoding())
                             == scheme =>
                     {
-                        Ok(Demangled::swift(scheme, parsed))
+                        Ok(Demangled::parsed(scheme, parsed))
                     }
                     Ok(_) => Err(Error::parse(scheme, crate::ParseErrorKind::NotThisScheme)),
                     Err(error) => Err(parse_error(scheme, error)),
@@ -479,7 +479,7 @@ impl Demangler {
                 // back-reference expansion to the expansion gates); a dry
                 // render keeps the "parsed => prints" guarantee.
                 if renders(&parsed) {
-                    Ok(Demangled::d(Scheme::D, parsed))
+                    Ok(Demangled::parsed(Scheme::D, parsed))
                 } else {
                     Err(Error::parse(Scheme::D, crate::ParseErrorKind::Invalid))
                 }
@@ -490,13 +490,13 @@ impl Demangler {
                 // a configured budget re-parses the retained bytes instead of
                 // reusing a tree that may exceed it.
                 if self.budget == Budget::default() {
-                    return Ok(Demangled::ocaml(Scheme::OCaml, parsed));
+                    return Ok(Demangled::parsed(Scheme::OCaml, parsed));
                 }
                 crate::ocaml::parse_bytes_with_budget(
                     parse_symbol,
                     self.effective_budget(Scheme::OCaml),
                 )
-                .map(|parsed| Demangled::ocaml(Scheme::OCaml, parsed))
+                .map(|parsed| Demangled::parsed(Scheme::OCaml, parsed))
                 .map_err(|error| parse_error(Scheme::OCaml, error))
             }
             #[cfg(feature = "delphi")]
@@ -505,13 +505,13 @@ impl Demangler {
                 // budget, so a configured budget re-parses the retained bytes
                 // instead of reusing a tree that may exceed it.
                 if self.budget == Budget::default() {
-                    return Ok(Demangled::delphi(Scheme::Delphi, parsed));
+                    return Ok(Demangled::parsed(Scheme::Delphi, parsed));
                 }
                 crate::delphi::parse_bytes_with_budget(
                     parse_symbol,
                     self.effective_budget(Scheme::Delphi),
                 )
-                .map(|parsed| Demangled::delphi(Scheme::Delphi, parsed))
+                .map(|parsed| Demangled::parsed(Scheme::Delphi, parsed))
                 .map_err(|error| parse_error(Scheme::Delphi, error))
             }
             #[cfg(feature = "jni")]
@@ -520,13 +520,13 @@ impl Demangler {
                 // configured budget re-parses the retained bytes instead of
                 // reusing a tree that may exceed it.
                 if self.budget == Budget::default() {
-                    return Ok(Demangled::jni(Scheme::Jni, parsed));
+                    return Ok(Demangled::parsed(Scheme::Jni, parsed));
                 }
                 crate::jni::parse_bytes_with_budget(
                     parse_symbol,
                     self.effective_budget(Scheme::Jni),
                 )
-                .map(|parsed| Demangled::jni(Scheme::Jni, parsed))
+                .map(|parsed| Demangled::parsed(Scheme::Jni, parsed))
                 .map_err(|error| parse_error(Scheme::Jni, error))
             }
             #[allow(
@@ -620,7 +620,7 @@ impl Demangler {
                     Ok(parsed)
                         if crate::scheme::scheme_for_rust_encoding(parsed.encoding()) == scheme =>
                     {
-                        Ok(Demangled::rust(scheme, parsed))
+                        Ok(Demangled::parsed(scheme, parsed))
                     }
                     Err(error)
                         if error.budget_kind().is_some()
@@ -647,7 +647,7 @@ impl Demangler {
                         if crate::scheme::scheme_for_cpp_dialect(parsed.dialect()) == scheme =>
                     {
                         match parsed.printable(self.effective_budget(scheme)) {
-                            Ok(()) => return Ok(Demangled::cpp(scheme, parsed)),
+                            Ok(()) => return Ok(Demangled::parsed(scheme, parsed)),
                             Err(error) => Some(error),
                         }
                     }
@@ -660,7 +660,7 @@ impl Demangler {
                         self.parse_rust(stripped, self.rust_fallback_budget(stripped))
                 {
                     let scheme = crate::scheme::scheme_for_rust_encoding(parsed.encoding());
-                    return Ok(Demangled::rust(scheme, parsed));
+                    return Ok(Demangled::parsed(scheme, parsed));
                 }
                 Err(match cpp_error {
                     // The parser that the prefix selects may be another scheme's.
@@ -684,7 +684,7 @@ impl Demangler {
                         if crate::scheme::scheme_for_swift_encoding(parsed.encoding())
                             == scheme =>
                     {
-                        Ok(Demangled::swift(scheme, parsed))
+                        Ok(Demangled::parsed(scheme, parsed))
                     }
                     Err(error)
                         if error.budget_kind().is_some()
@@ -697,7 +697,7 @@ impl Demangler {
             }
             #[cfg(feature = "go")]
             Scheme::Go => crate::go::parse_bytes_with_budget(symbol, self.effective_budget(scheme))
-                .map(|parsed| Demangled::go(scheme, parsed))
+                .map(|parsed| Demangled::parsed(scheme, parsed))
                 .map_err(|error| parse_error(scheme, error)),
             #[cfg(feature = "kotlin-native")]
             Scheme::KotlinNative => crate::kotlin_native::parse_pooled(
@@ -705,7 +705,7 @@ impl Demangler {
                 self.effective_budget(scheme),
                 self.pools.kotlin_native.get().as_ref(),
             )
-            .map(|parsed| Demangled::kotlin_native(scheme, parsed))
+            .map(|parsed| Demangled::parsed(scheme, parsed))
             .map_err(|error| parse_error(scheme, error)),
             #[cfg(feature = "d")]
             Scheme::D => {
@@ -719,42 +719,42 @@ impl Demangler {
                 if !renders(&parsed) {
                     return Err(Error::parse(scheme, crate::ParseErrorKind::Invalid));
                 }
-                Ok(Demangled::d(scheme, parsed))
+                Ok(Demangled::parsed(scheme, parsed))
             }
             #[cfg(feature = "jni")]
             Scheme::Jni => {
                 crate::jni::parse_bytes_with_budget(stripped, self.effective_budget(scheme))
-                    .map(|parsed| Demangled::jni(scheme, parsed))
+                    .map(|parsed| Demangled::parsed(scheme, parsed))
                     .map_err(|error| parse_error(scheme, error))
             }
             #[cfg(feature = "ada")]
             Scheme::Ada => {
                 crate::ada::parse_bytes_with_budget(symbol, self.effective_budget(scheme))
-                    .map(|parsed| Demangled::ada(scheme, parsed))
+                    .map(|parsed| Demangled::parsed(scheme, parsed))
                     .map_err(|error| parse_error(scheme, error))
             }
             #[cfg(feature = "fortran")]
             Scheme::Fortran => {
                 crate::fortran::parse_bytes_with_budget(symbol, self.effective_budget(scheme))
-                    .map(|parsed| Demangled::fortran(scheme, parsed))
+                    .map(|parsed| Demangled::parsed(scheme, parsed))
                     .map_err(|error| parse_error(scheme, error))
             }
             #[cfg(feature = "delphi")]
             Scheme::Delphi => {
                 crate::delphi::parse_bytes_with_budget(symbol, self.effective_budget(scheme))
-                    .map(|parsed| Demangled::delphi(scheme, parsed))
+                    .map(|parsed| Demangled::parsed(scheme, parsed))
                     .map_err(|error| parse_error(scheme, error))
             }
             #[cfg(feature = "ocaml")]
             Scheme::OCaml => {
                 crate::ocaml::parse_bytes_with_budget(symbol, self.effective_budget(scheme))
-                    .map(|parsed| Demangled::ocaml(scheme, parsed))
+                    .map(|parsed| Demangled::parsed(scheme, parsed))
                     .map_err(|error| parse_error(scheme, error))
             }
             #[cfg(feature = "objc")]
             Scheme::ObjC => {
                 crate::objc::parse_bytes_with_budget(stripped, self.effective_budget(scheme))
-                    .map(|parsed| Demangled::objc(scheme, parsed))
+                    .map(|parsed| Demangled::parsed(scheme, parsed))
                     .map_err(|error| parse_error(scheme, error))
             }
             #[allow(
