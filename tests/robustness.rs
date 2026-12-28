@@ -40,9 +40,7 @@ const ITERATIONS: usize = 3_000;
 /// Maximum generated tokens after the prefix. Only token-based fuzzing uses
 /// this; the detection fuzz is character-based.
 #[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
+    feature = "_cpp",
     feature = "rust",
     feature = "swift",
     feature = "go",
@@ -77,9 +75,7 @@ impl Rng {
     }
 
     #[cfg(any(
-        feature = "cpp-itanium",
-        feature = "cpp-msvc",
-        feature = "cpp-gnu-v2",
+        feature = "_cpp",
         feature = "rust",
         feature = "swift",
         feature = "go",
@@ -129,7 +125,7 @@ fn check_demangled(demangler: &Demangler, symbol: &str) {
 }
 
 /// Parse one C++ input directly and check the printer stays bounded.
-#[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+#[cfg(feature = "_cpp")]
 fn check_cpp(symbol: &str) {
     let Ok(ast) = demangler::cpp::parse(symbol.as_bytes(), demangler::Budget::default()) else {
         return;
@@ -1188,7 +1184,7 @@ fn swift_repeat_counts_are_charged() {
 }
 
 /// Demangle `symbol` by detection and by every C++ scheme, and print the result.
-#[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+#[cfg(feature = "_cpp")]
 fn accepted_as_cpp(symbol: &str) -> bool {
     let demangler = Demangler::new();
     let mut accepted = false;
@@ -1213,7 +1209,7 @@ fn accepted_as_cpp(symbol: &str) -> bool {
 /// A constructor or destructor is named after its class: without one it is
 /// malformed, and not a result that fails to print. So is a dynamic initializer that
 /// is a member function.
-#[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+#[cfg(feature = "_cpp")]
 #[test]
 fn structors_need_a_class() {
     for symbol in [

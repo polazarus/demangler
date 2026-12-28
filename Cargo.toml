@@ -36,22 +36,25 @@ default = ["cpp", "rust", "swift", "go", "objc", "kotlin-native", "d", "jni", "a
 # Umbrella feature: all C++ dialects. Enable a dialect directly for a lighter
 # build (for example `default-features = false, features = ["cpp-msvc"]`).
 cpp = ["cpp-itanium", "cpp-msvc", "cpp-gnu-v2"]
-cpp-itanium = []
-cpp-msvc = []
-cpp-gnu-v2 = []
-rust = []
-swift = []
-go = []
-objc = []
-kotlin-native = []
-d = []
-jni = []
-ada = []
+cpp-itanium = ["_cpp"]
+cpp-msvc = ["_cpp"]
+cpp-gnu-v2 = ["_cpp"]
+rust = ["_any"]
+swift = ["_any"]
+go = ["_any"]
+objc = ["_any"]
+kotlin-native = ["_any"]
+d = ["_any"]
+jni = ["_any"]
+ada = ["_any"]
 coff = []
-fortran = []
-delphi = []
-ocaml = []
+fortran = ["_any"]
+delphi = ["_any"]
+ocaml = ["_any"]
 encoding = []
+# Internal, never enable them directly: a backend, and a C++ dialect, is compiled in.
+_any = []
+_cpp = ["_any"]
 
 # Optional feature-combination matrix tool (not a required quality gate):
 #   cargo install cargo-all-features
@@ -62,7 +65,8 @@ encoding = []
 # Test every feature alone and every pair, not all 2^14 combinations.
 max_combination_size = 2
 # `default` enables every backend and is covered by `cargo test --all-features`.
-denylist = ["default"]
+# `_any` and `_cpp` only stand for the features that enable them.
+denylist = ["default", "_any", "_cpp"]
 # The `cpp` umbrella already enables these three; keep their individual tests
 # without duplicating the umbrella combinations.
 skip_feature_sets = [

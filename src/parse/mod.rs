@@ -62,9 +62,7 @@ mod span;
 // The text helpers need `alloc`, which the core-only build does not link; only
 // the node-building backends below ask for them.
 #[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
+    feature = "_cpp",
     feature = "swift",
     feature = "go",
     feature = "objc",
@@ -121,9 +119,7 @@ pub use search::{find, rfind};
 )]
 pub use span::Span;
 #[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
+    feature = "_cpp",
     feature = "swift",
     feature = "go",
     feature = "objc",

@@ -68,7 +68,7 @@ enum Text<'a> {
     #[cfg(feature = "d")]
     D(crate::d::Ast<'a>),
     /// A parsed C++ tree, rendered lazily.
-    #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+    #[cfg(feature = "_cpp")]
     Cpp(crate::cpp::Ast<'a>),
     /// A parsed Swift tree, rendered lazily.
     #[cfg(feature = "swift")]
@@ -137,7 +137,7 @@ impl<'a> Demangled<'a> {
     }
 
     /// A parsed C++ tree.
-    #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+    #[cfg(feature = "_cpp")]
     pub(crate) const fn cpp(scheme: Scheme, parsed: crate::cpp::Ast<'a>) -> Self {
         Self::with(scheme, Text::Cpp(parsed))
     }
@@ -330,7 +330,7 @@ impl<'a> Demangled<'a> {
             }
             #[cfg(feature = "d")]
             Text::D(parsed) => parsed.print(out),
-            #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+            #[cfg(feature = "_cpp")]
             Text::Cpp(parsed) => parsed.print(out),
             #[cfg(feature = "swift")]
             Text::Swift(parsed) => parsed.print(out),
@@ -415,27 +415,12 @@ impl<'a> Demangled<'a> {
     }
 
     /// The parsed tree, or `None` for plain C, unknown and pass-through names.
-    #[cfg(any(
-        feature = "cpp-itanium",
-        feature = "cpp-msvc",
-        feature = "cpp-gnu-v2",
-        feature = "rust",
-        feature = "swift",
-        feature = "go",
-        feature = "objc",
-        feature = "kotlin-native",
-        feature = "d",
-        feature = "jni",
-        feature = "ada",
-        feature = "fortran",
-        feature = "delphi",
-        feature = "ocaml"
-    ))]
+    #[cfg(feature = "_any")]
     #[must_use]
     pub const fn ast(&self) -> Option<AstRef<'_, 'a>> {
         match &self.text {
             Text::Plain(_) | Text::Bytes(_) => None,
-            #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+            #[cfg(feature = "_cpp")]
             Text::Cpp(ast) => Some(AstRef::Cpp(ast)),
             #[cfg(feature = "rust")]
             Text::Rust(ast) => Some(AstRef::Rust(ast)),
@@ -466,26 +451,11 @@ impl<'a> Demangled<'a> {
     ///
     /// `None` for a name with no parsed tree: plain C, unknown and pass-through
     /// names. See [`SymbolInfo`](crate::SymbolInfo).
-    #[cfg(any(
-        feature = "cpp-itanium",
-        feature = "cpp-msvc",
-        feature = "cpp-gnu-v2",
-        feature = "rust",
-        feature = "swift",
-        feature = "d",
-        feature = "go",
-        feature = "objc",
-        feature = "kotlin-native",
-        feature = "jni",
-        feature = "ada",
-        feature = "fortran",
-        feature = "delphi",
-        feature = "ocaml"
-    ))]
+    #[cfg(feature = "_any")]
     #[must_use]
     pub fn symbol(&self) -> Option<crate::SymbolInfo<'_>> {
         match &self.text {
-            #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+            #[cfg(feature = "_cpp")]
             Text::Cpp(ast) => Some(crate::SymbolInfo::cpp(ast)),
             #[cfg(feature = "rust")]
             Text::Rust(ast) => Some(crate::SymbolInfo::rust(ast)),
@@ -518,7 +488,7 @@ impl<'a> Demangled<'a> {
     }
 
     /// The C++ tree, when this is a C++ result.
-    #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+    #[cfg(feature = "_cpp")]
     #[must_use]
     pub const fn as_cpp(&self) -> Option<&crate::cpp::Ast<'a>> {
         match &self.text {
@@ -656,27 +626,12 @@ impl<'a> Demangled<'a> {
 /// }
 /// # }
 /// ```
-#[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
-    feature = "rust",
-    feature = "swift",
-    feature = "go",
-    feature = "objc",
-    feature = "kotlin-native",
-    feature = "d",
-    feature = "jni",
-    feature = "ada",
-    feature = "fortran",
-    feature = "delphi",
-    feature = "ocaml"
-))]
+#[cfg(feature = "_any")]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy)]
 pub enum AstRef<'d, 'a> {
     /// A C++ tree.
-    #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+    #[cfg(feature = "_cpp")]
     Cpp(&'d crate::cpp::Ast<'a>),
     /// A Rust tree.
     #[cfg(feature = "rust")]

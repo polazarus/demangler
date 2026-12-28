@@ -92,7 +92,7 @@ pub struct SymbolInfo<'d> {
 
 impl<'d> SymbolInfo<'d> {
     /// Describe a C++ tree.
-    #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+    #[cfg(feature = "_cpp")]
     pub(crate) fn cpp(ast: &'d crate::cpp::Ast<'_>) -> Self {
         let (kind, names) = crate::cpp::names::describe(ast);
         Self {
@@ -200,7 +200,7 @@ pub struct Name<'d>(Repr<'d>);
 /// A name from one of the backends.
 #[derive(Clone, Copy)]
 enum Repr<'d> {
-    #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+    #[cfg(feature = "_cpp")]
     Cpp(crate::cpp::names::Name<'d>),
     #[cfg(feature = "rust")]
     Rust(crate::rust::names::Name<'d>),
@@ -229,7 +229,7 @@ impl<'d> Name<'d> {
     #[must_use]
     pub const fn as_str(&self) -> Option<&'d str> {
         match &self.0 {
-            #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+            #[cfg(feature = "_cpp")]
             Repr::Cpp(name) => name.as_str(),
             #[cfg(feature = "rust")]
             Repr::Rust(name) => name.as_str(),
@@ -257,7 +257,7 @@ impl<'d> Name<'d> {
     #[must_use]
     pub const fn has_generic_args(&self) -> bool {
         match &self.0 {
-            #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+            #[cfg(feature = "_cpp")]
             Repr::Cpp(name) => name.has_args(),
             #[cfg(feature = "rust")]
             Repr::Rust(name) => name.has_args(),
@@ -283,7 +283,7 @@ impl<'d> Name<'d> {
 impl fmt::Display for Name<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
-            #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+            #[cfg(feature = "_cpp")]
             Repr::Cpp(name) => fmt::Display::fmt(name, f),
             #[cfg(feature = "rust")]
             Repr::Rust(name) => fmt::Display::fmt(name, f),
@@ -331,7 +331,7 @@ impl FusedIterator for Scope<'_> {}
 /// A symbol's names from one of the backends, innermost first.
 #[derive(Debug, Clone)]
 enum Names<'d> {
-    #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+    #[cfg(feature = "_cpp")]
     Cpp(crate::cpp::names::Names<'d>),
     #[cfg(feature = "rust")]
     Rust(crate::rust::names::Names<'d>),
@@ -356,7 +356,7 @@ enum Names<'d> {
 impl<'d> Names<'d> {
     fn next(&mut self) -> Option<Name<'d>> {
         match self {
-            #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+            #[cfg(feature = "_cpp")]
             Self::Cpp(names) => names.next().map(|name| Name(Repr::Cpp(name))),
             #[cfg(feature = "rust")]
             Self::Rust(names) => names.next().map(|name| Name(Repr::Rust(name))),

@@ -260,7 +260,7 @@ fn detects_legacy_cpp_dialects() {
     }
 }
 
-#[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+#[cfg(feature = "_cpp")]
 #[test]
 fn cpp_dialects_map_to_precise_schemes() {
     for (dialect, scheme) in [

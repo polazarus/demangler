@@ -50,8 +50,8 @@ The matrix is bounded in `Cargo.toml` under
 
 - `max_combination_size = 2` tests every feature alone and every pair, rather
   than the full 2^14 power set.
-- `denylist = ["default"]` avoids duplicating the all-feature build, which is
-  covered by `cargo test --all-features`.
+- `denylist` holds `default`, which would duplicate the all-feature build covered by
+  `cargo test --all-features`, and the internal `_any` and `_cpp`.
 - `skip_feature_sets` removes redundant `cpp` umbrella pairs, because `cpp`
   already enables `cpp-itanium`, `cpp-msvc`, and `cpp-gnu-v2`.
 

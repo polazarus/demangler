@@ -1,33 +1,11 @@
 //! `Demangled::symbol`: names, scopes and kinds, by hand-checked example and
 //! against the printed text of the reference corpora.
-#![cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
-    feature = "rust",
-    feature = "swift",
-    feature = "d",
-    feature = "go",
-    feature = "objc",
-    feature = "kotlin-native",
-    feature = "jni",
-    feature = "ada",
-    feature = "fortran",
-    feature = "delphi",
-    feature = "ocaml"
-))]
+#![cfg(feature = "_any")]
 
 use demangler::{Demangled, Demangler, Scheme, SymbolKind};
 
 /// Check a symbol's kind, name and scope, the scope written outermost first.
-#[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
-    feature = "rust",
-    feature = "swift",
-    feature = "d"
-))]
+#[cfg(any(feature = "_cpp", feature = "rust", feature = "swift", feature = "d"))]
 #[track_caller]
 fn check(symbol: &str, kind: SymbolKind, name: Option<&str>, scope: &[&str]) {
     let demangled = Demangler::new()

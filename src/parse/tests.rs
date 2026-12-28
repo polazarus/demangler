@@ -202,9 +202,7 @@ fn escape_policies_render_bytes_reversibly() {
 }
 
 #[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
+    feature = "_cpp",
     feature = "swift",
     feature = "go",
     feature = "objc",

@@ -6,22 +6,7 @@ use crate::scheme::{Language, Scheme};
 use crate::selection::Selection;
 
 /// Report a backend failure for `scheme` as the crate's error.
-#[cfg(any(
-    feature = "rust",
-    feature = "swift",
-    feature = "go",
-    feature = "objc",
-    feature = "kotlin-native",
-    feature = "d",
-    feature = "jni",
-    feature = "ada",
-    feature = "fortran",
-    feature = "delphi",
-    feature = "ocaml",
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2"
-))]
+#[cfg(feature = "_any")]
 fn parse_error(scheme: Scheme, failure: impl Into<crate::ParseError>) -> Error {
     Error::Parse {
         scheme,
@@ -560,10 +545,7 @@ impl Demangler {
     /// The fallback does not know the encoding before parsing, so it resolves
     /// the budget for the encoding the mangling prefix announces. That keeps
     /// v0's tighter input ceiling even when the failed candidate was C++.
-    #[cfg(all(
-        feature = "rust",
-        any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2")
-    ))]
+    #[cfg(all(feature = "rust", feature = "_cpp"))]
     fn rust_fallback_budget(&self, symbol: &[u8]) -> EffectiveBudget {
         let scheme = if crate::rust::is_v0_prefix_bytes(symbol) {
             Scheme::RustV0
@@ -615,22 +597,7 @@ impl Demangler {
         reason = "one arm per scheme the dispatch routes"
     )]
     #[cfg_attr(
-        not(any(
-            feature = "rust",
-            feature = "swift",
-            feature = "go",
-            feature = "objc",
-            feature = "kotlin-native",
-            feature = "d",
-            feature = "jni",
-            feature = "ada",
-            feature = "fortran",
-            feature = "delphi",
-            feature = "ocaml",
-            feature = "cpp-itanium",
-            feature = "cpp-msvc",
-            feature = "cpp-gnu-v2"
-        )),
+        not(feature = "_any"),
         expect(clippy::unused_self, reason = "no parsing backend is compiled")
     )]
     fn dispatch_stripped<'a>(
@@ -640,10 +607,7 @@ impl Demangler {
         allow_rust_fallback: bool,
     ) -> Result<Demangled<'a>, Error> {
         let symbol = stripped;
-        #[cfg(not(all(
-            feature = "rust",
-            any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2")
-        )))]
+        #[cfg(not(all(feature = "rust", feature = "_cpp")))]
         let _ = allow_rust_fallback;
         match scheme {
             Scheme::C | Scheme::Unknown => core::str::from_utf8(symbol).map_or_else(
@@ -667,7 +631,7 @@ impl Demangler {
                     _ => Err(Error::parse(scheme, crate::ParseErrorKind::NotThisScheme)),
                 }
             }
-            #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+            #[cfg(feature = "_cpp")]
             Scheme::CppItanium
             | Scheme::CppMsvc
             | Scheme::CppGnuV2

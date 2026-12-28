@@ -187,9 +187,7 @@
 )]
 
 #[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
+    feature = "_cpp",
     feature = "rust",
     feature = "swift",
     feature = "go",
@@ -210,9 +208,7 @@ extern crate std;
 mod budget;
 
 #[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
+    feature = "_cpp",
     feature = "rust",
     feature = "swift",
     feature = "kotlin-native",
@@ -224,7 +220,7 @@ mod arena;
 ///
 /// Enable all dialects with `cpp`, or select `cpp-itanium`, `cpp-msvc` and/or
 /// `cpp-gnu-v2` for a lighter build.
-#[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+#[cfg(feature = "_cpp")]
 pub mod cpp;
 
 mod demangler;
@@ -240,22 +236,7 @@ mod detection;
     feature = "ocaml"
 ))]
 mod flat;
-#[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
-    feature = "rust",
-    feature = "swift",
-    feature = "d",
-    feature = "go",
-    feature = "objc",
-    feature = "kotlin-native",
-    feature = "jni",
-    feature = "ada",
-    feature = "fortran",
-    feature = "delphi",
-    feature = "ocaml"
-))]
+#[cfg(feature = "_any")]
 mod node;
 mod parse;
 
@@ -278,22 +259,7 @@ mod scheme;
 
 mod selection;
 
-#[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
-    feature = "rust",
-    feature = "swift",
-    feature = "d",
-    feature = "go",
-    feature = "objc",
-    feature = "kotlin-native",
-    feature = "jni",
-    feature = "ada",
-    feature = "fortran",
-    feature = "delphi",
-    feature = "ocaml"
-))]
+#[cfg(feature = "_any")]
 mod symbol;
 
 /// Swift mangling parser and printer (pure Rust, `no_std` + `alloc`).
@@ -345,60 +311,15 @@ pub use demangler::Demangler;
 #[cfg(feature = "encoding")]
 pub use encoding::{Encoding, EncodingError};
 pub use error::{BudgetKind, Error, ParseError, ParseErrorKind};
-#[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
-    feature = "rust",
-    feature = "swift",
-    feature = "go",
-    feature = "objc",
-    feature = "kotlin-native",
-    feature = "d",
-    feature = "jni",
-    feature = "ada",
-    feature = "fortran",
-    feature = "delphi",
-    feature = "ocaml"
-))]
+#[cfg(feature = "_any")]
 pub use node::Node;
-#[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
-    feature = "rust",
-    feature = "swift",
-    feature = "d",
-    feature = "go",
-    feature = "objc",
-    feature = "kotlin-native",
-    feature = "jni",
-    feature = "ada",
-    feature = "fortran",
-    feature = "delphi",
-    feature = "ocaml"
-))]
+#[cfg(feature = "_any")]
 pub use result::AstRef;
 pub use result::Demangled;
 pub use role::Role;
 pub use scheme::{Language, Scheme};
 pub use selection::{Selection, Selector};
-#[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
-    feature = "rust",
-    feature = "swift",
-    feature = "d",
-    feature = "go",
-    feature = "objc",
-    feature = "kotlin-native",
-    feature = "jni",
-    feature = "ada",
-    feature = "fortran",
-    feature = "delphi",
-    feature = "ocaml"
-))]
+#[cfg(feature = "_any")]
 pub use symbol::{Name, Scope, SymbolInfo, SymbolKind};
 
 #[cfg(test)]

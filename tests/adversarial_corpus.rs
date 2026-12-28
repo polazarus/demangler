@@ -54,22 +54,7 @@ fn check(name: &str, symbol: &[u8], schemes: &[Scheme]) {
 }
 
 /// Length of every name `Demangled::symbol` gives for `demangled`.
-#[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
-    feature = "rust",
-    feature = "swift",
-    feature = "d",
-    feature = "go",
-    feature = "objc",
-    feature = "kotlin-native",
-    feature = "jni",
-    feature = "ada",
-    feature = "fortran",
-    feature = "delphi",
-    feature = "ocaml"
-))]
+#[cfg(feature = "_any")]
 fn view(demangled: &Demangled<'_>) -> usize {
     demangled.symbol().map_or(0, |symbol| {
         let scope: usize = symbol.scope().map(|name| name.to_string().len()).sum();
@@ -78,22 +63,7 @@ fn view(demangled: &Demangled<'_>) -> usize {
 }
 
 /// No enabled backend has a view.
-#[cfg(not(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
-    feature = "rust",
-    feature = "swift",
-    feature = "d",
-    feature = "go",
-    feature = "objc",
-    feature = "kotlin-native",
-    feature = "jni",
-    feature = "ada",
-    feature = "fortran",
-    feature = "delphi",
-    feature = "ocaml"
-)))]
+#[cfg(not(feature = "_any"))]
 const fn view(_: &Demangled<'_>) -> usize {
     0
 }

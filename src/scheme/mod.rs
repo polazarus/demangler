@@ -327,7 +327,7 @@ impl core::fmt::Display for Language {
 }
 
 /// The precise scheme of one C++ [`crate::cpp::Dialect`].
-#[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+#[cfg(feature = "_cpp")]
 pub const fn scheme_for_cpp_dialect(dialect: crate::cpp::Dialect) -> Scheme {
     match dialect {
         crate::cpp::Dialect::Itanium => Scheme::CppItanium,

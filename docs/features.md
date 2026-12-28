@@ -41,6 +41,9 @@ All schemes are in-tree and can be enabled individually; there are no runtime
 dependencies. The default feature set enables every backend. The crate is
 `no_std` + `alloc` when any backend is enabled.
 
+`_any` and `_cpp` are internal: the other features enable them. Do not enable them
+yourself, they can change or go away in any release.
+
 ```toml
 # only Rust, no C++/Swift/Go/Objective-C
 demangler = { version = "0.4", default-features = false, features = ["rust"] }

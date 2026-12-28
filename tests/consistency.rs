@@ -1,21 +1,6 @@
 //! What every scheme does in the same way.
 #![cfg_attr(
-    not(any(
-        feature = "rust",
-        feature = "swift",
-        feature = "go",
-        feature = "objc",
-        feature = "kotlin-native",
-        feature = "d",
-        feature = "jni",
-        feature = "ada",
-        feature = "fortran",
-        feature = "delphi",
-        feature = "ocaml",
-        feature = "cpp-itanium",
-        feature = "cpp-msvc",
-        feature = "cpp-gnu-v2"
-    )),
+    not(feature = "_any"),
     expect(unused_imports, unused_macros, reason = "no backend is compiled")
 )]
 

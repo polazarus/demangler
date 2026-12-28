@@ -3,7 +3,7 @@
 /// One pool for each backend that has one. Clones share them.
 #[derive(Debug, Clone, Default)]
 pub struct Pools {
-    #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+    #[cfg(feature = "_cpp")]
     pub(crate) cpp: crate::arena::SharedPool<crate::cpp::Storage>,
     #[cfg(feature = "rust")]
     pub(crate) rust: crate::arena::SharedPool<crate::rust::Storage>,
@@ -18,7 +18,7 @@ pub struct Pools {
 impl Pools {
     pub(crate) const fn new() -> Self {
         Self {
-            #[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+            #[cfg(feature = "_cpp")]
             cpp: crate::arena::SharedPool::new(),
             #[cfg(feature = "rust")]
             rust: crate::arena::SharedPool::new(),

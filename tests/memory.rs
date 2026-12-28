@@ -1,13 +1,11 @@
 //! A `Demangler` reuses its memory: once warm, C++, Rust, Swift,
 //! Kotlin/Native and D symbols allocate nothing.
 #![cfg(any(
+    feature = "_cpp",
     feature = "rust",
     feature = "swift",
     feature = "kotlin-native",
-    feature = "d",
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2"
+    feature = "d"
 ))]
 
 use std::alloc::{GlobalAlloc, Layout, System};

@@ -54,8 +54,9 @@ lands.
 
 ### Cargo
 
-- Add a narrow feature, e.g. `d = []`, and add it to `default` if the crate's
-  default policy includes every backend.
+- Add a narrow feature that enables the internal `_any` (`d = ["_any"]`; a C++ dialect
+  enables `_cpp`), and add it to `default` if the crate's default policy includes every
+  backend. `#[cfg(feature = "_any")]` stands for "any backend": never list them all.
 - Use an umbrella feature only when several dialects belong together.
 - `coff`-style decorations must not require `alloc`; verify the allocator gate.
 

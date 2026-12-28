@@ -171,7 +171,7 @@ fn ast_debug_is_bounded() {
 
 /// Collect the text of every node carrying `kind`, bounded by the node
 /// budget so a shared DAG cannot loop.
-#[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+#[cfg(feature = "_cpp")]
 fn texts_of(ast: &Ast<'_>, kind: Kind) -> alloc::vec::Vec<alloc::string::String> {
     let mut out = alloc::vec::Vec::new();
     let mut stack = alloc::vec![ast.root()];

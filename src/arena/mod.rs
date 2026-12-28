@@ -15,9 +15,7 @@ use core::fmt::Debug;
 use core::panic::{RefUnwindSafe, UnwindSafe};
 
 #[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
+    feature = "_cpp",
     feature = "swift",
     feature = "kotlin-native",
     feature = "d"
@@ -32,27 +30,18 @@ mod pool;
 #[cfg(not(target_has_atomic = "ptr"))]
 #[path = "no_pool.rs"]
 mod pool;
-#[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
-    feature = "swift"
-))]
+#[cfg(any(feature = "_cpp", feature = "swift"))]
 mod text;
 
 #[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
+    feature = "_cpp",
     feature = "swift",
     feature = "kotlin-native",
     feature = "d"
 ))]
 pub use list::Links;
 #[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
+    feature = "_cpp",
     feature = "swift",
     feature = "kotlin-native",
     feature = "d"
@@ -66,12 +55,7 @@ pub(crate) use plain::plain_nodes;
 pub use plain::{Plain, Vocabulary};
 use pool::Lease;
 pub use pool::{Loan, Pool, SharedPool};
-#[cfg(any(
-    feature = "cpp-itanium",
-    feature = "cpp-msvc",
-    feature = "cpp-gnu-v2",
-    feature = "swift"
-))]
+#[cfg(any(feature = "_cpp", feature = "swift"))]
 pub use text::Source;
 
 #[cfg(target_has_atomic = "ptr")]
@@ -180,12 +164,7 @@ impl Range {
         }
     }
 
-    #[cfg(any(
-        feature = "cpp-itanium",
-        feature = "cpp-msvc",
-        feature = "cpp-gnu-v2",
-        feature = "swift"
-    ))]
+    #[cfg(any(feature = "_cpp", feature = "swift"))]
     pub(crate) const fn len(self) -> usize {
         self.len as usize
     }
@@ -273,13 +252,7 @@ impl<S: Storage> Arena<S> {
     }
 
     /// Every node up to `root`, children first.
-    #[cfg(any(
-        feature = "cpp-itanium",
-        feature = "cpp-msvc",
-        feature = "cpp-gnu-v2",
-        feature = "rust",
-        feature = "swift"
-    ))]
+    #[cfg(any(feature = "_cpp", feature = "rust", feature = "swift"))]
     pub(crate) fn nodes_to(&self, root: NodeId) -> &[S::Node] {
         &self.nodes[..=root.index()]
     }
@@ -288,24 +261,12 @@ impl<S: Storage> Arena<S> {
         &self.edges[range.bounds()]
     }
 
-    #[cfg(any(
-        feature = "cpp-itanium",
-        feature = "cpp-msvc",
-        feature = "cpp-gnu-v2",
-        feature = "rust",
-        feature = "swift"
-    ))]
+    #[cfg(any(feature = "_cpp", feature = "rust", feature = "swift"))]
     pub(crate) const fn text(&self) -> &S::Text {
         &self.text
     }
 
-    #[cfg(any(
-        feature = "cpp-itanium",
-        feature = "cpp-msvc",
-        feature = "cpp-gnu-v2",
-        feature = "rust",
-        feature = "swift"
-    ))]
+    #[cfg(any(feature = "_cpp", feature = "rust", feature = "swift"))]
     pub(crate) const fn text_mut(&mut self) -> &mut S::Text {
         &mut self.text
     }

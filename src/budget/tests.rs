@@ -445,13 +445,13 @@ fn swift_defaults_mirror_the_backend_constants() {
     }
 }
 
-#[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+#[cfg(feature = "_cpp")]
 #[test]
 fn cpp_work_default_mirrors_the_backend_constant() {
     assert_eq!(CPP_DEFAULT_WORK, crate::cpp::DEFAULT_WORK);
 }
 
-#[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+#[cfg(feature = "_cpp")]
 #[test]
 fn cpp_input_default_mirrors_the_backend_constant() {
     for scheme in [

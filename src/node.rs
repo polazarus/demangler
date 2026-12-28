@@ -89,7 +89,7 @@ macro_rules! implement {
     };
 }
 
-#[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+#[cfg(feature = "_cpp")]
 implement!(cpp, (), |_node| (), str::as_bytes);
 #[cfg(feature = "rust")]
 implement!(

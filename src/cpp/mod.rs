@@ -128,7 +128,7 @@ use msvc_printer::print_msvc;
 
 #[cfg(feature = "cpp-itanium")]
 use crate::parse::{Limits, State};
-#[cfg(any(feature = "cpp-itanium", feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
+#[cfg(feature = "_cpp")]
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 #[cfg(feature = "cpp-itanium")]
 use parser::Parser;
