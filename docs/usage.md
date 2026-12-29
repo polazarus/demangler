@@ -458,7 +458,8 @@ assert_eq!(demangled.without_parameters().to_string(), "Foo::bar");
 ## CLI
 
 The `demangler` command is in its own crate,
-[`demangler-cli`](../demangler-cli/README.md): `cargo install demangler-cli`.
+[`demangler-cli`](../demangler-cli/README.md): `cargo install demangler-cli`, or a program
+ready to run from the [releases](https://github.com/polazarus/demangler/releases).
 
 ```sh
 # names

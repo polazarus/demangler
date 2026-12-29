@@ -10,6 +10,11 @@ library, in pure Rust.
 cargo install demangler-cli
 ```
 
+Programs ready to run on Linux, macOS and Windows are attached to the
+[releases](https://github.com/polazarus/demangler/releases), and
+`cargo binstall demangler-cli` installs them without compiling. They are not signed:
+macOS and Windows may warn about one that a browser downloaded.
+
 ## Demangle names
 
 ```sh

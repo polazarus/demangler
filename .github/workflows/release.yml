@@ -8,20 +8,21 @@ on:
         required: true
         type: string
       publish:
-        description: "Actually publish to crates.io and create the GitHub release"
+        description: "Actually publish to crates.io, create the GitHub release and attach the programs"
         required: true
         default: false
         type: boolean
 
-permissions:
-  contents: write
-  id-token: write
+permissions: {}
 
 jobs:
   release:
     name: Release ${{ inputs.tag }}
     runs-on: ubuntu-latest
     environment: release
+    permissions:
+      contents: write
+      id-token: write
     env:
       # Scripts read the tag from the environment, never from an expression
       # pasted into the script text.
@@ -159,3 +160,127 @@ jobs:
           else
             gh release create "$tag" --title "demangler $version" --notes-file "${notes}"
           fi
+
+  # The `demangler` command, ready to run. Every program is built and tried on the
+  # platform it is for.
+  programs:
+    name: Program for ${{ matrix.target }}
+    needs: release
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # musl: static, for any distribution.
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-26-intel
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            # No Visual C++ runtime to install.
+            rustflags: -C target-feature=+crt-static
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - name: Build
+        shell: bash
+        run: cargo build --release -p demangler-cli --target "${TARGET}"
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+          CARGO_PROFILE_RELEASE_LTO: "true"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+
+      - name: Try it
+        shell: bash
+        run: |
+          set -euo pipefail
+          program="target/${TARGET}/release/demangler"
+          test "$("$program" --version)" = "demangler ${RELEASE_TAG#v}"
+          test "$("$program" _ZN3Foo3barEv)" = "Foo::bar()"
+          test "$(echo 'at _ZN3Foo3barEv+4' | "$program" filter)" = "at Foo::bar()+4"
+
+      # `cargo binstall` finds the archives by these names.
+      - name: Archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="demangler-cli-${RELEASE_TAG}-${TARGET}"
+          mkdir -p "dist/${name}"
+          cp LICENSE-MIT LICENSE-APACHE CHANGELOG.md demangler-cli/README.md "dist/${name}/"
+          cd dist
+          case "$TARGET" in
+            *-windows-*)
+              cp "../target/${TARGET}/release/demangler.exe" "${name}/"
+              7z a "${name}.zip" "${name}"
+              ;;
+            *)
+              cp "../target/${TARGET}/release/demangler" "${name}/"
+              tar -czf "${name}.tar.gz" "${name}"
+              ;;
+          esac
+
+      - name: Keep the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  attach:
+    name: Attach the programs to the GitHub release
+    needs: programs
+    if: ${{ inputs.publish }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Get the archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: program-*
+          path: dist
+          merge-multiple: true
+
+      # The checksums go last: once they are there the release is complete, and its
+      # files never change.
+      - name: Attach
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          if gh release view "$RELEASE_TAG" --json assets -q '.assets[].name' | grep -qx SHA256SUMS; then
+            echo "The programs of $RELEASE_TAG are already attached"
+            exit 0
+          fi
+          sha256sum demangler-cli-* > SHA256SUMS
+          cat SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 5
+          gh release upload "$RELEASE_TAG" demangler-cli-* --clobber
+          gh release upload "$RELEASE_TAG" SHA256SUMS
