@@ -149,7 +149,10 @@ cargo semver-checks check-release --baseline-version <last-version>
    - do not leave an empty `## [Unreleased]` (or its compare link) in the
      release commit; the placeholder is added back by the first change after
      the release;
-   - keep entries short, imperative and user-facing;
+   - make it concise and readable, as the workflow copies it into the GitHub release:
+     start with a sentence or two on what matters most, security first; one line per
+     change, two at most; merge entries about the same thing, and drop what a user
+     would not notice. Aim for one screen, 40 lines or so;
    - call out breaking changes explicitly;
    - update the compare/release links.
 4. Update any version examples in README or docs that name the current release.

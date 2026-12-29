@@ -123,7 +123,9 @@ Read the matching skill before that work; this file keeps only the invariants.
    - `cargo build --lib --no-default-features --target thumbv7em-none-eabi`
    - `cargo build --release`
 4. Update `CHANGELOG.md` ([Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/):
-   `## [Unreleased]` first, short imperative entries) in the same commit.
+   `## [Unreleased]` first) in the same commit. It becomes the release notes, so keep it
+   concise and readable: one line per change, two at most, that says what a user gains or
+   must do. Extend an entry rather than add a similar one; details go in `docs/`.
 5. Commit each logical unit with
    [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
    (`feat(scheme): ...`, `fix(cpp): ...`, `refactor!: ...` for breaking).
