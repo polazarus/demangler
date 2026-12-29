@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-29
 
 ### Added
 
@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ada operators, homonyms, library subprograms, elaboration flags, names inside
   tasks and package bodies, and the subprograms GNAT makes for a type
   (`pkg__tSR` is `pkg.t'Read`; `ada::TypeSupport`), also in parts and copies that GCC
-  makes of them (`.cold`). `ada::Suffix` is `non_exhaustive`.
+  makes of them (`.cold`).
 - Free Pascal generics, checksums of long signatures, untyped parameters, and the names
   of string literals, typed constants, resource strings, interface identifiers and
   debug information. Those of a unit such as `STDCTRLS` were taken for Swift, and those
@@ -87,8 +87,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** the typed trees of `go`, `objc`, `kotlin_native` and `jni` are replaced
   by nodes: `Ast::root()` replaces `go::Ast::name`, `objc::Ast::item`,
   `kotlin_native::Ast::symbol` and `jni::Ast::descriptor`, and the types they
-  returned are gone. `jni::Ast::class` and `method` return a `String`, and
-  `go::Ast::version` a `&str`.
+  returned are gone, as are `metadata`, `method` and `block_descriptor` of `objc::Ast`
+  and `kotlin_native::Variance::Invariant`. `jni::Ast::class` and `method` return a
+  `String`, and `go::Ast::version` a `&str`.
+- **Breaking:** `fortran::Ast` is no longer `Copy`: clone it.
+- **Breaking:** the numeric values of `cpp::Kind`, `swift::Kind` and
+  `kotlin_native::Variance` changed (`kind as u8`).
 - Demangle Go, JNI, Ada and Delphi symbols without allocating, unless they have a
   long list of parts.
 - Print the suffix of a copy or part of a function in every language
@@ -482,6 +486,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Runtime demangler dependencies and native FFI.
 - Unreleased deprecation aliases; use the named scheme entry points.
 
+[0.6.0]: https://github.com/polazarus/demangler/releases/tag/v0.6.0
 [0.5.1]: https://github.com/polazarus/demangler/releases/tag/v0.5.1
 [0.5.0]: https://github.com/polazarus/demangler/releases/tag/v0.5.0
 [0.4.0]: https://github.com/polazarus/demangler/releases/tag/v0.4.0
