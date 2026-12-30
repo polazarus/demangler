@@ -1,0 +1,35 @@
+# The Linux packages of the `demangler` command, made by `packages.sh` with nfpm
+# (https://nfpm.goreleaser.com) in the folder of an unpacked release archive.
+name: demangler
+version: ${VERSION}
+arch: ${ARCH}
+section: devel
+maintainer: polazarus <polazarus@users.noreply.github.com>
+# One line: .apk has no place for more.
+description: Demangle symbol names of C++, Rust, Swift, Go, D and other languages
+homepage: https://github.com/polazarus/demangler
+license: MIT OR Apache-2.0
+
+contents:
+  - src: demangler
+    dst: /usr/bin/demangler
+    file_info: { mode: 0755 }
+  - src: complete/demangler.bash
+    dst: /usr/share/bash-completion/completions/demangler
+  - src: complete/demangler.fish
+    dst: /usr/share/fish/vendor_completions.d/demangler.fish
+  # Debian has its own folder for zsh.
+  - src: complete/_demangler
+    dst: /usr/share/zsh/vendor-completions/_demangler
+    packager: deb
+  - src: complete/_demangler
+    dst: /usr/share/zsh/site-functions/_demangler
+    packager: rpm
+  - src: complete/_demangler
+    dst: /usr/share/zsh/site-functions/_demangler
+    packager: apk
+  - src: README.md
+    dst: /usr/share/doc/demangler/README.md
+  # Not `type: license`, which leaves them out of the .deb.
+  - src: LICENSE-*
+    dst: /usr/share/doc/demangler

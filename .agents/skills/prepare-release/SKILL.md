@@ -275,8 +275,8 @@ and the annotated tag first, then dispatch:
 gh workflow run release.yml -f tag=vX.Y.Z -f publish=true
 ```
 
-The workflow then builds the `demangler` command for five platforms, tries each one and
-attaches the archives and `SHA256SUMS` to the GitHub release. With `publish=false` the
+The workflow then builds the `demangler` command for five platforms, tries each one, makes and tries the Linux packages (`.github/packages.sh`), and
+attaches it all with `SHA256SUMS` to the GitHub release. With `publish=false` the
 archives stay with the workflow run. A run on a tag that has them changes nothing.
 
 Use the manual path below only when the workflow cannot run (a first release,

@@ -7,7 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.6.1] - 2026-12-30
 
-Shell completion for the `demangler` command. The library is the same as in 0.6.0.
+Shell completion and Linux packages for the `demangler` command. The library is the same as
+in 0.6.0.
 
 ### Added
 
@@ -15,6 +16,7 @@ Shell completion for the `demangler` command. The library is the same as in 0.6.
   PowerShell or Elvish.
 - Each GitHub release has the command ready to run on Linux, macOS and Windows, with these
   scripts from this version on.
+- `.deb`, `.rpm` and `.apk` packages of the command, for x86-64 and ARM64.
 
 ## [0.6.0] - 2026-12-29
 

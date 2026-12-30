@@ -12,8 +12,19 @@ cargo install demangler-cli
 
 Programs ready to run on Linux, macOS and Windows are attached to the
 [releases](https://github.com/polazarus/demangler/releases), and
-`cargo binstall demangler-cli` installs them without compiling. They are not signed:
-macOS and Windows may warn about one that a browser downloaded.
+`cargo binstall demangler-cli` installs them without compiling.
+
+The releases have packages for Linux too, on x86-64 and ARM64. They have no repository, so
+that a new version is another download:
+
+```sh
+sudo apt install ./demangler_*.deb                # Debian, Ubuntu
+sudo dnf install ./demangler-*.rpm                # Fedora
+sudo apk add --allow-untrusted ./demangler_*.apk  # Alpine
+```
+
+Neither programs nor packages are signed: compare them with `SHA256SUMS`. macOS and Windows
+may warn about a program that a browser downloaded.
 
 ## Demangle names
 

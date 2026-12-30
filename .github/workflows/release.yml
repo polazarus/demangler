@@ -255,9 +255,73 @@ jobs:
             dist/*.zip
           if-no-files-found: error
 
+  # The same programs as .deb, .rpm and .apk, each one tried in its distribution.
+  packages:
+    name: Packages for ${{ matrix.target }}
+    needs: programs
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            nfpm: Linux_x86_64
+            sha256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            nfpm: Linux_arm64
+            sha256: c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      # Not the tag: packaging can be mended without a new version.
+      - name: Checkout the packaging
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get the archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: program-${{ matrix.target }}
+          path: dist
+
+      - name: Install nfpm
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o nfpm.tar.gz \
+            "https://github.com/goreleaser/nfpm/releases/download/v${VERSION}/nfpm_${VERSION}_${PLATFORM}.tar.gz"
+          echo "${SHA256}  nfpm.tar.gz" | sha256sum -c
+          mkdir nfpm
+          tar -xzf nfpm.tar.gz -C nfpm nfpm
+          echo "$PWD/nfpm" >> "$GITHUB_PATH"
+        env:
+          VERSION: 2.49.2
+          PLATFORM: ${{ matrix.nfpm }}
+          SHA256: ${{ matrix.sha256 }}
+
+      - name: Make and try the packages
+        shell: bash
+        run: |
+          .github/packages.sh "dist/demangler-cli-${RELEASE_TAG}-${TARGET}.tar.gz" \
+            "${RELEASE_TAG#v}" packages
+
+      - name: Keep the packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program-packages-${{ matrix.target }}
+          path: packages/*
+          if-no-files-found: error
+
   attach:
     name: Attach the programs to the GitHub release
-    needs: programs
+    needs: [programs, packages]
     if: ${{ inputs.publish }}
     runs-on: ubuntu-latest
     permissions:
@@ -285,8 +349,9 @@ jobs:
             echo "The programs of $RELEASE_TAG are already attached"
             exit 0
           fi
-          sha256sum demangler-cli-* > SHA256SUMS
+          # Five archives, and three packages for each of two architectures.
+          sha256sum demangler* > SHA256SUMS
           cat SHA256SUMS
-          test "$(wc -l < SHA256SUMS)" -eq 5
-          gh release upload "$RELEASE_TAG" demangler-cli-* --clobber
+          test "$(wc -l < SHA256SUMS)" -eq 11
+          gh release upload "$RELEASE_TAG" demangler* --clobber
           gh release upload "$RELEASE_TAG" SHA256SUMS
