@@ -26,6 +26,7 @@ use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap_complete::{Shell, generate};
 use demangler::{Demangled, Scheme};
 
 use options::{Options, Reader, SCHEMES, When};
@@ -58,6 +59,12 @@ struct Command {
     /// Without a subcommand, those of `demangle`.
     #[command(flatten)]
     names: Names,
+
+    // Not a subcommand: that would take one more word from the names, and have options
+    // such as `--scheme`.
+    /// Print the completion script of a shell
+    #[arg(long, value_name = "SHELL", exclusive = true)]
+    completions: Option<Shell>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -78,6 +85,10 @@ enum Mode {
     /// Show what each piece of a name means
     #[command(after_help = SCHEMES)]
     Explain(Names),
+
+    /// What `--completions` asks for.
+    #[command(skip)]
+    Completions(Shell),
 }
 
 /// Names, and what to do with them.
@@ -157,6 +168,15 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(Mode, Options, Rea
         args.insert(at, "--".into());
     }
     let mut command = Command::try_parse_from(args)?;
+    if let Some(shell) = command.completions {
+        if command.mode.is_some() {
+            return Err(Command::command().error(
+                ErrorKind::ArgumentConflict,
+                "`--completions` cannot be used with a subcommand",
+            ));
+        }
+        command.mode = Some(Mode::Completions(shell));
+    }
     // `main -p filter`: only the first word can be a subcommand.
     if command.mode.is_some() && !command.names.symbols.is_empty() {
         return Err(Command::command().error(
@@ -173,8 +193,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(Mode, Options, Rea
     // `-0 explain` is `explain -0`.
     if command.names.null {
         match &mut command.mode {
-            None => {}
             Some(Mode::Demangle(names) | Mode::Explain(names)) => names.null = true,
+            // `--completions` is alone.
+            None | Some(Mode::Completions(_)) => {}
             Some(Mode::Filter(_)) => {
                 return Err(Command::command().error(
                     ErrorKind::ArgumentConflict,
@@ -220,6 +241,12 @@ fn run(
             filter::write_symbol(out, reader, style.color, symbol.as_encoded_bytes())?;
             out.write_all(b"\n")
         }),
+        Mode::Completions(shell) => {
+            // `generate` panics when it cannot write, which it always can to memory.
+            let mut script = Vec::new();
+            generate(*shell, &mut Command::command(), "demangler", &mut script);
+            out.write_all(&script)
+        }
     }
 }
 

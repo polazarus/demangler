@@ -59,7 +59,7 @@ behaviour lives in `docs/`; grammar provenance and corpora in `refs/`.
   `omits_signature()`, and the parts joined are always the text
   of `Display` (`tests/roles.rs`).
 - **The command explains, never guesses.** `demangler-cli` uses the public API only, and
-  `clap` for its options; `demangler filter` stays compatible with `c++filt`.
+  `clap` (with `clap_complete`) for its options; `demangler filter` stays compatible with `c++filt`.
   Letters whose meaning it does not know are `part of the ...`. Its version is the library's.
 - **GPL references are read-only.** libiberty's demangler and test suite may
   be consulted as behaviour, never vendored or copied (see `refs/cpp.md`).

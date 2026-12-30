@@ -19,6 +19,7 @@ doc = false
 [dependencies]
 demangler = { version = "0.6.0", path = ".." }
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+clap_complete = "4.6"
 
 # The same as the library's: a workspace cannot share them without a publishable root.
 [lints.clippy]

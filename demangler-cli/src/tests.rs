@@ -237,3 +237,32 @@ fn it_is_like_cxxfilt() {
         assert_eq!(filter(args, ""), expected, "{args:?}");
     }
 }
+
+#[test]
+fn every_shell_has_completions() {
+    use clap::ValueEnum;
+    for shell in Shell::value_variants() {
+        let script = invoke(&["--completions", &shell.to_string()], b"");
+        for word in ["filter", "explain", "no-hash"] {
+            assert!(script.contains(word), "{shell} has no {word}");
+        }
+    }
+    // The schemes are offered too, though the help lists them in its own way.
+    for shell in ["bash", "zsh", "fish"] {
+        assert!(invoke(&["--completions", shell], b"").contains("rust-legacy"));
+    }
+}
+
+#[test]
+fn completions_are_asked_alone() {
+    for args in [
+        &["--completions", "bash", "_Z1fv"][..],
+        &["--completions", "bash", "-p"],
+        &["--completions", "bash", "filter"],
+        &["filter", "--completions", "bash"],
+        &["--completions", "tcsh"],
+        &["--completions"],
+    ] {
+        assert!(try_parse(args).is_err(), "{args:?}");
+    }
+}

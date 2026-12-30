@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Attach the `demangler` command, ready to run on Linux, macOS and Windows, to each GitHub
   release, that of 0.6.0 included.
+- `demangler --completions SHELL` prints a completion script for bash, zsh, fish,
+  PowerShell or Elvish.
 
 ## [0.6.0] - 2026-12-29
 

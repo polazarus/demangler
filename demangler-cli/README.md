@@ -126,6 +126,20 @@ demangled one and the explanation.
 
 `--color=always` and `--color=never` override this, and `NO_COLOR` turns colors off.
 
+## Completion
+
+`demangler --completions SHELL` prints the completion script for `bash`, `zsh`, `fish`,
+`powershell` or `elvish`:
+
+```sh
+demangler --completions bash > ~/.local/share/bash-completion/completions/demangler
+demangler --completions zsh > ~/.zfunc/_demangler  # a directory of your `fpath`
+demangler --completions fish > ~/.config/fish/completions/demangler.fish
+```
+
+Do it again after an upgrade. Those of PowerShell and Elvish do not offer the values of
+options, such as the schemes. The archives of the releases have the scripts in `complete/`.
+
 ## License
 
 Licensed under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

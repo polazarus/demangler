@@ -226,7 +226,13 @@ jobs:
         run: |
           set -euo pipefail
           name="demangler-cli-${RELEASE_TAG}-${TARGET}"
-          mkdir -p "dist/${name}"
+          mkdir -p "dist/${name}/complete"
+          program="target/${TARGET}/release/demangler"
+          "$program" --completions bash > "dist/${name}/complete/demangler.bash"
+          "$program" --completions zsh > "dist/${name}/complete/_demangler"
+          "$program" --completions fish > "dist/${name}/complete/demangler.fish"
+          "$program" --completions powershell > "dist/${name}/complete/_demangler.ps1"
+          "$program" --completions elvish > "dist/${name}/complete/demangler.elv"
           cp LICENSE-MIT LICENSE-APACHE CHANGELOG.md demangler-cli/README.md "dist/${name}/"
           cd dist
           case "$TARGET" in
