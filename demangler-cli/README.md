@@ -139,8 +139,9 @@ demangled one and the explanation.
 
 ## Completion
 
-`demangler --completions SHELL` prints the completion script for `bash`, `zsh`, `fish`,
-`powershell` or `elvish`:
+The Linux packages set up completion for bash (with `bash-completion`), zsh and fish.
+Otherwise, `demangler --completions SHELL` prints the completion script for `bash`, `zsh`,
+`fish`, `powershell` or `elvish`:
 
 ```sh
 demangler --completions bash > ~/.local/share/bash-completion/completions/demangler

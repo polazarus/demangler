@@ -9,6 +9,9 @@ maintainer: polazarus <polazarus@users.noreply.github.com>
 description: Demangle symbol names of C++, Rust, Swift, Go, D and other languages
 homepage: https://github.com/polazarus/demangler
 license: MIT OR Apache-2.0
+# bash completes the command only with it. .apk has no suggestions.
+suggests:
+  - bash-completion
 
 contents:
   - src: demangler

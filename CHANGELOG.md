@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The `.deb` and `.rpm` packages suggest `bash-completion`, which bash needs to complete the
+  command.
+
 ### Fixed
 
 - Completion in fish, which offered nothing in 0.6.1.
