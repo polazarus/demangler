@@ -245,6 +245,12 @@ fn run(
             // `generate` panics when it cannot write, which it always can to memory.
             let mut script = Vec::new();
             generate(*shell, &mut Command::command(), "demangler", &mut script);
+            if *shell == Shell::Fish {
+                // The `argparse` of fish refuses `_` as a short name, then nothing completes.
+                let script = String::from_utf8_lossy(&script);
+                let script = script.replace(" _/strip-underscore", " strip-underscore");
+                return out.write_all(script.as_bytes());
+            }
             out.write_all(&script)
         }
     }

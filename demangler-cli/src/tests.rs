@@ -254,6 +254,19 @@ fn every_shell_has_completions() {
 }
 
 #[test]
+fn fish_accepts_the_short_names() {
+    let script = invoke(&["--completions", "fish"], b"");
+    let line = script.lines().find(|line| line.contains("string join"));
+    let specs = line.expect("the options that `argparse` reads");
+    assert!(specs.contains(" strip-underscore "));
+    for spec in specs.split_whitespace() {
+        if let Some((short, _)) = spec.split_once('/') {
+            assert!(short.chars().all(char::is_alphanumeric), "{spec}");
+        }
+    }
+}
+
+#[test]
 fn completions_are_asked_alone() {
     for args in [
         &["--completions", "bash", "_Z1fv"][..],
