@@ -550,7 +550,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// Start a node; the caller pushes children and calls `Builder::build`.
-    fn builder(&mut self, kind: Kind) -> PResult<Builder> {
+    const fn builder(&mut self, kind: Kind) -> PResult<Builder> {
         let builder = self.context.builder(kind);
         self.check_budget(builder)
     }
@@ -586,7 +586,7 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     /// Start a global wrapper; the caller pushes children and builds it.
-    fn global_builder(&mut self, code: Global, operand: GlobalOperand) -> PResult<Builder> {
+    const fn global_builder(&mut self, code: Global, operand: GlobalOperand) -> PResult<Builder> {
         let builder = self.context.builder_global(code, operand);
         self.check_budget(builder)
     }

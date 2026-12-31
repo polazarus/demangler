@@ -194,7 +194,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     // ---- nodes ---------------------------------------------------------
 
     /// Start a node; the caller pushes children and calls `Builder::build`.
-    fn builder(&mut self, kind: Kind) -> Option<Builder> {
+    const fn builder(&mut self, kind: Kind) -> Option<Builder> {
         if self.context.failed() {
             return None;
         }
@@ -208,56 +208,56 @@ impl<'a> LegacyParser<'a, '_, '_> {
         Some(self.context.builder_text(kind, text))
     }
 
-    fn builder_value(&mut self, kind: Kind, value: u32) -> Option<Builder> {
+    const fn builder_value(&mut self, kind: Kind, value: u32) -> Option<Builder> {
         if self.context.failed() {
             return None;
         }
         Some(self.context.builder_value(kind, value))
     }
 
-    fn builder_index(&mut self, kind: Kind, index: u32) -> Option<Builder> {
+    const fn builder_index(&mut self, kind: Kind, index: u32) -> Option<Builder> {
         if self.context.failed() {
             return None;
         }
         Some(self.context.builder_index(kind, index))
     }
 
-    fn builder_accessor(&mut self, kind: Kind, code: Accessor) -> Option<Builder> {
+    const fn builder_accessor(&mut self, kind: Kind, code: Accessor) -> Option<Builder> {
         if self.context.failed() {
             return None;
         }
         Some(self.context.builder_accessor(kind, code))
     }
 
-    fn builder_impl(&mut self, kind: Kind, code: u8) -> Option<Builder> {
+    const fn builder_impl(&mut self, kind: Kind, code: u8) -> Option<Builder> {
         if self.context.failed() {
             return None;
         }
         Some(self.context.builder_impl(kind, code))
     }
 
-    fn builder_global(&mut self, code: Global, operand: GlobalOperand) -> Option<Builder> {
+    const fn builder_global(&mut self, code: Global, operand: GlobalOperand) -> Option<Builder> {
         if self.context.failed() {
             return None;
         }
         Some(self.context.builder_global(code, operand))
     }
 
-    fn builder_deinit(&mut self, kind: DeinitializerKind) -> Option<Builder> {
+    const fn builder_deinit(&mut self, kind: DeinitializerKind) -> Option<Builder> {
         if self.context.failed() {
             return None;
         }
         Some(self.context.builder_deinit(kind))
     }
 
-    fn builder_attribute(&mut self, kind: AttributeKind) -> Option<Builder> {
+    const fn builder_attribute(&mut self, kind: AttributeKind) -> Option<Builder> {
         if self.context.failed() {
             return None;
         }
         Some(self.context.builder_attribute(kind))
     }
 
-    fn builder_generic_specialization(
+    const fn builder_generic_specialization(
         &mut self,
         kind: GenericSpecializationKind,
     ) -> Option<Builder> {
@@ -268,7 +268,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// The old grammar has no `r` spec attribute, so nothing is re-abstracted.
-    fn builder_function_signature_specialization(&mut self) -> Option<Builder> {
+    const fn builder_function_signature_specialization(&mut self) -> Option<Builder> {
         if self.context.failed() {
             return None;
         }
@@ -279,7 +279,7 @@ impl<'a> LegacyParser<'a, '_, '_> {
     }
 
     /// Every old parameter is an argument; the return entry has no marker.
-    fn builder_function_spec(&mut self) -> Option<Builder> {
+    const fn builder_function_spec(&mut self) -> Option<Builder> {
         if self.context.failed() {
             return None;
         }

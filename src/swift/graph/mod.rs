@@ -288,7 +288,7 @@ impl<'a> Context<'a> {
     }
 
     /// A structural builder with the kind's default payload.
-    pub(super) fn builder(&mut self, kind: Kind) -> Builder {
+    pub(super) const fn builder(&mut self, kind: Kind) -> Builder {
         self.builder_with(kind, NodeData::default_for(kind))
     }
 
@@ -307,42 +307,42 @@ impl<'a> Context<'a> {
     }
 
     /// A numeric builder.
-    pub(super) fn builder_value(&mut self, kind: Kind, value: u32) -> Builder {
+    pub(super) const fn builder_value(&mut self, kind: Kind, value: u32) -> Builder {
         self.builder_with(kind, NodeData::Number { value, len: 0 })
     }
 
     /// An indexed-entity builder.
-    pub(super) fn builder_index(&mut self, kind: Kind, index: u32) -> Builder {
+    pub(super) const fn builder_index(&mut self, kind: Kind, index: u32) -> Builder {
         self.builder_with(kind, NodeData::Index(index))
     }
 
     /// A global wrapper builder.
-    pub(super) fn builder_global(&mut self, code: Global, operand: GlobalOperand) -> Builder {
+    pub(super) const fn builder_global(&mut self, code: Global, operand: GlobalOperand) -> Builder {
         self.builder_with(Kind::Global, NodeData::Global { code, operand })
     }
 
     /// An accessor-coded builder.
-    pub(super) fn builder_accessor(&mut self, kind: Kind, code: Accessor) -> Builder {
+    pub(super) const fn builder_accessor(&mut self, kind: Kind, code: Accessor) -> Builder {
         self.builder_with(kind, NodeData::Accessor(code))
     }
 
     /// An impl-code builder.
-    pub(super) fn builder_impl(&mut self, kind: Kind, code: u8) -> Builder {
+    pub(super) const fn builder_impl(&mut self, kind: Kind, code: u8) -> Builder {
         self.builder_with(kind, NodeData::Impl { code })
     }
 
     /// A macro-role builder.
-    pub(super) fn builder_macro_role(&mut self, kind: Kind, role: MacroRole) -> Builder {
+    pub(super) const fn builder_macro_role(&mut self, kind: Kind, role: MacroRole) -> Builder {
         self.builder_with(kind, NodeData::MacroRole(role))
     }
 
     /// An autodiff builder.
-    pub(super) fn builder_autodiff(&mut self, kind: Kind, code: AutoDiffCode) -> Builder {
+    pub(super) const fn builder_autodiff(&mut self, kind: Kind, code: AutoDiffCode) -> Builder {
         self.builder_with(kind, NodeData::AutoDiff(code))
     }
 
     /// A generic-specialization builder.
-    pub(super) fn builder_generic_specialization(
+    pub(super) const fn builder_generic_specialization(
         &mut self,
         kind: GenericSpecializationKind,
         representation_changed: bool,
@@ -357,7 +357,7 @@ impl<'a> Context<'a> {
     }
 
     /// A function-signature specialization builder.
-    pub(super) fn builder_function_signature_specialization(
+    pub(super) const fn builder_function_signature_specialization(
         &mut self,
         representation_changed: bool,
     ) -> Builder {
@@ -370,12 +370,12 @@ impl<'a> Context<'a> {
     }
 
     /// A function-spec parameter builder.
-    pub(super) fn builder_function_spec(&mut self, is_return: bool) -> Builder {
+    pub(super) const fn builder_function_spec(&mut self, is_return: bool) -> Builder {
         self.builder_with(Kind::FuncSpecParam, NodeData::FunctionSpec { is_return })
     }
 
     /// A key-path thunk builder.
-    pub(super) fn builder_keypath(&mut self, kind: KeyPathKind) -> Builder {
+    pub(super) const fn builder_keypath(&mut self, kind: KeyPathKind) -> Builder {
         self.builder_with(Kind::KeyPathThunkHelper, NodeData::KeyPathThunk(kind))
     }
 
@@ -389,12 +389,12 @@ impl<'a> Context<'a> {
     }
 
     /// A deinitializer builder.
-    pub(super) fn builder_deinit(&mut self, kind: DeinitializerKind) -> Builder {
+    pub(super) const fn builder_deinit(&mut self, kind: DeinitializerKind) -> Builder {
         self.builder_with(Kind::Deinitializer, NodeData::Deinitializer(kind))
     }
 
     /// A function-attribute builder.
-    pub(super) fn builder_attribute(&mut self, kind: AttributeKind) -> Builder {
+    pub(super) const fn builder_attribute(&mut self, kind: AttributeKind) -> Builder {
         self.builder_with(Kind::Attribute, NodeData::Attribute(kind))
     }
 
