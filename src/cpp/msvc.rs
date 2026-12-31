@@ -491,7 +491,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn check_print_depth(&self, node: NodeId) -> Result<(), ParseError> {
+    fn check_print_depth(&mut self, node: NodeId) -> Result<(), ParseError> {
         let limit = super::printer_depth_limit(Dialect::Msvc);
         if self.graph.print_depth(node) > limit {
             return Err(self.error(ParseErrorKind::Budget(BudgetKind::ParseDepth)));

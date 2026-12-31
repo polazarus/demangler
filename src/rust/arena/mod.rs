@@ -104,8 +104,8 @@ impl Arena {
             let tag = *symbol.get(node.span.start as usize)?;
             return Some(basic_type(tag)?.as_bytes());
         }
-        let (bytes, range) = node.text.find(symbol, self.text().as_slice())?;
-        Some(&bytes[range])
+        let (bytes, start, len) = node.text.find(symbol, self.text().as_slice())?;
+        Some(&bytes[start..][..len])
     }
 }
 

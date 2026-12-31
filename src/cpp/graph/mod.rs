@@ -73,11 +73,7 @@ pub struct Scratch {
     /// The bytes of a string literal.
     #[cfg(feature = "cpp-msvc")]
     pub(super) literal: Vec<u8>,
-    /// Structural printer depth of each node (saturating), which only the Microsoft
-    /// parser asks for.
-    #[cfg(feature = "cpp-msvc")]
-    depths: Vec<u16>,
-    /// What each node costs to print.
+    /// What each node costs to print, for the first ones: see [`extend_envelopes`].
     envelopes: Vec<Envelope>,
 }
 
@@ -91,7 +87,6 @@ impl Room for Scratch {
         #[cfg(feature = "cpp-msvc")]
         let room = room
             .max(self.dimensions.capacity())
-            .max(self.depths.capacity())
             .max(self.literal.capacity());
         room
     }
@@ -171,11 +166,9 @@ impl<'a> Graph<'a> {
         let mut loan = Loan::new(pool);
         loan.scratch.backrefs.clear();
         loan.scratch.links.clear();
+        loan.scratch.envelopes.clear();
         #[cfg(feature = "cpp-msvc")]
-        {
-            loan.scratch.dimensions.clear();
-            loan.scratch.depths.clear();
-        }
+        loan.scratch.dimensions.clear();
         Self {
             tree,
             loan,
@@ -262,10 +255,6 @@ impl<'a> Graph<'a> {
         if text == Place::NONE || kind == Kind::CtorDtorName {
             self.count_structors(kind, children);
         }
-        #[cfg(feature = "cpp-msvc")]
-        if self.flat_scopes {
-            self.push_depth(kind, children);
-        }
         let arena = self.tree.arena_mut();
         arena.push(Node {
             text,
@@ -276,23 +265,17 @@ impl<'a> Graph<'a> {
         })
     }
 
-    /// Note how deep the printer goes for the node about to be stored.
+    /// Structural printer depth of a node.
     #[cfg(feature = "cpp-msvc")]
-    fn push_depth(&mut self, kind: Kind, children: Siblings) {
-        let flat_prefix = kind == Kind::NestedName;
-        let depths = &mut self.loan.scratch.depths;
-        let mut depth = 1_u16;
-        for (index, child) in self.tree.arena().siblings(children).iter().enumerate() {
-            let frame = u16::from(!(flat_prefix && index == 0));
-            depth = depth.max(depths[child.index()].saturating_add(frame));
-        }
-        depths.push(depth);
+    pub(super) fn print_depth(&mut self, node: NodeId) -> usize {
+        usize::try_from(self.envelope(node).depth).unwrap_or(usize::MAX)
     }
 
-    /// Structural printer depth of a node of a Microsoft symbol.
-    #[cfg(feature = "cpp-msvc")]
-    pub(super) fn print_depth(&self, node: NodeId) -> usize {
-        usize::from(self.loan.scratch.depths[node.index()])
+    /// What printing `node` costs at most.
+    fn envelope(&mut self, node: NodeId) -> Envelope {
+        let done = &mut self.loan.scratch.envelopes;
+        extend_envelopes(&self.tree, node, self.flat_scopes, done);
+        done[node.index()]
     }
 
     /// Note a constructor or destructor name, or the class that names one.
@@ -337,12 +320,7 @@ impl<'a> Graph<'a> {
 
     /// The finished tree, and what printing `root` costs at most.
     pub(super) fn finish(mut self, root: NodeId) -> (Tree<'a>, Envelope) {
-        let envelope = envelope(
-            &self.tree,
-            root,
-            self.flat_scopes,
-            &mut self.loan.scratch.envelopes,
-        );
+        let envelope = self.envelope(root);
         (self.tree, envelope)
     }
 }
@@ -372,20 +350,15 @@ fn is_named(mut node: NodeRef<'_>) -> bool {
     }
 }
 
-/// What printing `root` costs at most.
+/// Note in `done` what printing each node up to `last` costs at most.
 ///
-/// Children come before their parents, so one pass up to `root` has every
-/// child's cost before it is needed.
-fn envelope(
-    tree: &Tree<'_>,
-    root: NodeId,
-    flat_scopes: bool,
-    done: &mut Vec<Envelope>,
-) -> Envelope {
+/// Children come before their parents, so one pass has every child's cost before
+/// it is needed. It goes on after the nodes that are done.
+fn extend_envelopes(tree: &Tree<'_>, last: NodeId, flat_scopes: bool, done: &mut Vec<Envelope>) {
     let arena = tree.arena();
-    done.clear();
-    done.reserve(root.index() + 1);
-    for node in arena.nodes_to(root) {
+    let nodes = arena.nodes_to(last).get(done.len()..).unwrap_or_default();
+    done.reserve(nodes.len());
+    for node in nodes {
         let own = Envelope {
             visits: 1,
             depth: 1,
@@ -408,7 +381,6 @@ fn envelope(
         });
         done.push(envelope);
     }
-    done.last().copied().unwrap_or_default()
 }
 
 impl<'t> NodeRef<'t> {

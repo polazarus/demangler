@@ -4,7 +4,6 @@
 use alloc::string::String;
 #[cfg(any(feature = "_cpp", feature = "swift"))]
 use core::fmt::{self, Write as _};
-use core::ops::Range;
 
 use super::position;
 #[cfg(any(feature = "_cpp", feature = "swift"))]
@@ -52,22 +51,22 @@ impl Place {
         self.len as usize
     }
 
-    /// The one of the two texts it is in, and where.
+    /// The one of the two texts it is in, its start there and its length.
+    #[inline]
     pub(crate) const fn find<'t, T: ?Sized>(
         self,
         symbol: &'t T,
         generated: &'t T,
-    ) -> Option<(&'t T, Range<usize>)> {
+    ) -> Option<(&'t T, usize, usize)> {
         if self.start == Self::NONE.start {
             return None;
         }
-        let text = if self.start & Self::GENERATED == 0 {
-            symbol
+        let (text, start) = if self.start & Self::GENERATED == 0 {
+            (symbol, self.start)
         } else {
-            generated
+            (generated, self.start & !Self::GENERATED)
         };
-        let start = (self.start & !Self::GENERATED) as usize;
-        Some((text, start..start + self.len as usize))
+        Some((text, start as usize, self.len as usize))
     }
 }
 
@@ -97,7 +96,7 @@ impl<S: Storage<Text = String, Symbol = str>> Tree<'_, S> {
 
     /// The text at `place`.
     pub(crate) fn text_at(&self, place: Place) -> Option<&str> {
-        let (text, range) = place.find(self.symbol(), self.arena().text().as_str())?;
-        text.get(range)
+        let (text, start, len) = place.find(self.symbol(), self.arena().text().as_str())?;
+        text.get(start..start + len)
     }
 }
