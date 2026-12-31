@@ -98,45 +98,117 @@ fn a_tree_outlives_its_pool_and_its_original() {
     assert_eq!(copy.to_string(), expected(SYMBOLS[0]));
 }
 
-/// Every payload survives being stored.
+/// Every payload without a number survives being stored.
 #[test]
 fn payloads_round_trip() {
     let symbol = "_RIC0FG_UKCmEmDG_C1TEL_KRAhj1_j2_EKVC1SS1ahj1_EKb1_KanbffffffffffffffffffE";
     for data in [
         NodeData::None,
-        NodeData::Disambiguator(u64::MAX),
         NodeData::Namespace(Namespace::Closure),
         NodeData::Namespace(Namespace::Shim),
         NodeData::Namespace(Namespace::Other('X')),
         NodeData::Namespace(Namespace::Internal),
         NodeData::Impl(ImplKind::TraitDef),
         NodeData::Mutability(true),
-        NodeData::Lifetime(7),
         NodeData::Hash(true),
         NodeData::Const(ConstValueKind::Ref { mutability: true }),
-        NodeData::Binder(u64::MAX),
         NodeData::Pattern(PatternKind::Or),
     ] {
         let mut tree = Tree::new(symbol.as_bytes(), None);
         tree.arena_mut().clear();
         let id = tree
             .arena_mut()
-            .push_node(Kind::Tuple, Text::None, None, data, &[]);
+            .push_node(Kind::Tuple, Text::NONE, None, data, &[]);
         assert_eq!(tree.node(id).data(), data);
         assert_eq!(tree.node(id).span(), None);
     }
     let mut tree = Tree::new(symbol.as_bytes(), None);
     tree.arena_mut().clear();
     let shape = |abi| NodeData::Function {
-        binder: 3,
+        binder: 0,
         is_unsafe: true,
         abi,
         ret_elided: true,
     };
-    let abi = Text::Symbol(Range::new(0, 2));
+    let abi = Text::symbol(0, 2);
     let id = tree
         .arena_mut()
         .push_node(Kind::Fn, abi, None, shape(None), &[]);
     assert_eq!(tree.node(id).data(), shape(Some(b"_R")));
     assert_eq!(tree.node(id).text(), None);
+}
+
+/// The numbers of the nodes under `node`, parents first.
+fn numbers(node: NodeRef<'_>, out: &mut Vec<(Kind, u64)>) {
+    match node.data() {
+        NodeData::Disambiguator(number)
+        | NodeData::Lifetime(number)
+        | NodeData::Binder(number)
+        | NodeData::Function { binder: number, .. } => out.push((node.kind(), number)),
+        _ => {}
+    }
+    for child in node.children() {
+        numbers(child, out);
+    }
+}
+
+/// Numbers are read again from the symbol, wherever a tree is used from.
+#[test]
+fn numbers_are_those_of_the_symbol() {
+    use Kind::{CrateRoot, Dyn, Fn, Ident, Lifetime};
+    for (symbol, expected) in [
+        ("_RNvC3foo3bar", &[(CrateRoot, 0), (Ident, 0)][..]),
+        ("_RNvCs_3foos0_3bar", &[(CrateRoot, 1), (Ident, 2)]),
+        (
+            "_RNCNvC1a1bsZ_0",
+            &[(CrateRoot, 0), (Ident, 0), (Ident, 63)],
+        ),
+        // The largest: one is added twice.
+        ("_RCslYGhA16ahyd_1a", &[(CrateRoot, u64::MAX)]),
+        (
+            "_RIC1aFG0_RL1_lRL_lRL0_eEuE",
+            &[
+                (CrateRoot, 0),
+                (Fn, 2),
+                (Lifetime, 2),
+                (Lifetime, 0),
+                (Lifetime, 1),
+            ],
+        ),
+        (
+            "_RIC1aDG_Cs1_1bp1cuEL_E",
+            &[
+                (CrateRoot, 0),
+                (Dyn, 1),
+                (CrateRoot, 3),
+                (Ident, 0),
+                (Lifetime, 0),
+            ],
+        ),
+        // The same crate again, through a back-reference.
+        (
+            "_RINvCs5_1a1bNtB2_1cE",
+            &[(CrateRoot, 7), (Ident, 0), (CrateRoot, 7), (Ident, 0)],
+        ),
+    ] {
+        let ast = parse(symbol, &Pool::default());
+        let mut found = Vec::new();
+        numbers(ast.root(), &mut found);
+        assert_eq!(found, expected, "{symbol}");
+    }
+}
+
+/// Decoded text and text of the symbol are told apart, empty or not.
+#[test]
+fn texts_are_found_where_they_are() {
+    let symbol = "_ZN1a8$LT$b..c3$gt0E";
+    let ast = parse(symbol, &Pool::default());
+    let texts: Vec<_> = ast
+        .root()
+        .children()
+        .into_iter()
+        .map(NodeRef::text)
+        .collect();
+    assert_eq!(texts, [&b"a"[..], b"<b::c", b"$gt", b""].map(Some));
+    assert_eq!(ast.root().text(), None);
 }

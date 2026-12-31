@@ -15,7 +15,7 @@
 
 use alloc::vec::Vec;
 
-use crate::arena::{NodeId, Range};
+use crate::arena::NodeId;
 use crate::budget::ParseLimits;
 use crate::parse::{Checkpoint, Cursor, Limits, State};
 use crate::{BudgetKind, ParseError};
@@ -79,7 +79,7 @@ pub(super) fn parse(
         let path = parser.path()?;
         Some(parser.node(
             Kind::InstantiatingCrate,
-            Text::None,
+            Text::NONE,
             None,
             NodeData::None,
             &[path],
@@ -120,6 +120,56 @@ pub(super) const fn basic_type(tag: u8) -> Option<&'static str> {
         b'v' => "...",
         _ => return None,
     })
+}
+
+/// The number that a node of a parsed symbol carries, read again from its span.
+///
+/// The parser accepted these bytes, so nothing is checked. Zero for a kind that has
+/// no number.
+pub(super) fn number(symbol: &[u8], kind: Kind, span: Span) -> u64 {
+    let bytes = symbol.get(span.start as usize..).unwrap_or_default();
+    // A `disambiguator` or a `binder` is optional, and one more than its digits say.
+    let (digits, extra) = match (kind, bytes) {
+        (Kind::Ident, [b's', digits @ ..])
+        | (Kind::CrateRoot, [b'C', b's', digits @ ..])
+        | (Kind::Dyn, [b'D', b'G', digits @ ..])
+        | (Kind::Fn, [b'F', b'G', digits @ ..]) => (digits, 1),
+        (Kind::Lifetime, [b'L', digits @ ..]) => (digits, 0),
+        _ => return 0,
+    };
+    let mut value = 0_u64;
+    for (index, &byte) in digits.iter().enumerate() {
+        match digit_62(byte) {
+            Some(digit) => value = value.wrapping_mul(62).wrapping_add(u64::from(digit)),
+            // `_` alone is zero, and digits before it count from one.
+            None => return value.wrapping_add(u64::from(index > 0) + extra),
+        }
+    }
+    0
+}
+
+/// The value of each base-62 digit, and [`NOT_62`] for other bytes. A crate's
+/// disambiguator is random, so branches on its digits would be mispredicted.
+static DIGITS_62: [u8; 256] = {
+    let mut values = [NOT_62; 256];
+    let mut value = 0;
+    while value < 62 {
+        let digit = match value {
+            0..10 => b'0' + value,
+            10..36 => b'a' + value - 10,
+            _ => b'A' + value - 36,
+        };
+        values[digit as usize] = value;
+        value += 1;
+    }
+    values
+};
+
+const NOT_62: u8 = u8::MAX;
+
+/// The value of a base-62 digit.
+fn digit_62(byte: u8) -> Option<u8> {
+    Some(DIGITS_62[usize::from(byte)]).filter(|&value| value != NOT_62)
 }
 
 /// True for the tags whose const literal is an integer with a type suffix.
@@ -418,7 +468,24 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
         data: NodeData<'_>,
         children: &[NodeId],
     ) -> Result<NodeId, ParseError> {
+        self.debug_check_number(kind, span, data);
         self.builder.node(kind, text, span, data, children)
+    }
+
+    /// Where debug assertions are on, check that [`number`] finds what was parsed.
+    fn debug_check_number(&self, kind: Kind, span: Option<Span>, data: NodeData<'_>) {
+        if cfg!(debug_assertions)
+            && let NodeData::Disambiguator(parsed)
+            | NodeData::Lifetime(parsed)
+            | NodeData::Binder(parsed)
+            | NodeData::Function { binder: parsed, .. } = data
+        {
+            let symbol = self.input.bytes_between(0, self.input.input_len());
+            let found = symbol
+                .zip(span)
+                .map(|(symbol, span)| number(symbol, kind, span));
+            assert_eq!(found, Some(parsed), "the number of a {kind:?}");
+        }
     }
 
     /// Build a childless node spanning `start..self.pos()`.
@@ -443,6 +510,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
         list: List,
     ) -> Result<NodeId, ParseError> {
         let span = self.span(start);
+        self.debug_check_number(kind, Some(span), data);
         self.builder
             .node_with_list(kind, text, Some(span), data, list)
     }
@@ -518,12 +586,10 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
 
     /// Consume a base-62 digit.
     fn digit_62(&mut self) -> Result<u8, ParseError> {
-        let digit = match self.peek() {
-            Some(digit @ b'0'..=b'9') => digit - b'0',
-            Some(digit @ b'a'..=b'z') => 10 + (digit - b'a'),
-            Some(digit @ b'A'..=b'Z') => 10 + 26 + (digit - b'A'),
-            _ => return Err(self.invalid()),
-        };
+        let digit = self
+            .peek()
+            .and_then(digit_62)
+            .ok_or_else(|| self.invalid())?;
         let _ = self.input.advance(1)?;
         Ok(digit)
     }
@@ -598,7 +664,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
             }
             decode_punycode(ascii, punycode, &mut self.builder)?
         } else {
-            Text::Symbol(Range::new(self.pos() - len, len))
+            Text::symbol(self.pos() - len, len)
         };
         Ok(Ident {
             disambiguator,
@@ -708,7 +774,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                 )?;
                 self.node(
                     Kind::Nested,
-                    Text::None,
+                    Text::NONE,
                     Some(self.span(start)),
                     NodeData::Namespace(namespace),
                     &[parent, ident],
@@ -736,7 +802,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                 }
                 self.listed(
                     Kind::Impl,
-                    Text::None,
+                    Text::NONE,
                     start,
                     NodeData::Impl(kind),
                     children,
@@ -752,7 +818,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                 }
                 self.listed(
                     Kind::GenericArgs,
-                    Text::None,
+                    Text::NONE,
                     start,
                     NodeData::None,
                     children,
@@ -787,7 +853,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
         let span = Self::span_of(start, self.pos());
         self.node(
             Kind::Lifetime,
-            Text::None,
+            Text::NONE,
             Some(span),
             NodeData::Lifetime(index),
             &[],
@@ -834,7 +900,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
             let ty = self.ty()?;
             return self.node(
                 Kind::Splat,
-                Text::None,
+                Text::NONE,
                 Some(self.span(start)),
                 NodeData::None,
                 &[ty],
@@ -842,7 +908,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
         }
         let tag = self.bump()?;
         if basic_type(tag).is_some() {
-            return self.leaf(Kind::BasicType, Text::BasicType, start, NodeData::None);
+            return self.leaf(Kind::BasicType, Text::NONE, start, NodeData::None);
         }
         self.push_depth()?;
         let node = self.type_body(tag, start);
@@ -863,7 +929,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                 self.builder.push(child);
                 self.listed(
                     Kind::Ref,
-                    Text::None,
+                    Text::NONE,
                     start,
                     NodeData::Mutability(tag == b'Q'),
                     children,
@@ -873,7 +939,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                 let pointee = self.ty()?;
                 self.node(
                     Kind::RawPtr,
-                    Text::None,
+                    Text::NONE,
                     Some(self.span(start)),
                     NodeData::Mutability(tag == b'O'),
                     &[pointee],
@@ -884,7 +950,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                 let len = self.const_value()?;
                 self.node(
                     Kind::Array,
-                    Text::None,
+                    Text::NONE,
                     Some(self.span(start)),
                     NodeData::None,
                     &[element, len],
@@ -894,7 +960,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                 let element = self.ty()?;
                 self.node(
                     Kind::Slice,
-                    Text::None,
+                    Text::NONE,
                     Some(self.span(start)),
                     NodeData::None,
                     &[element],
@@ -906,7 +972,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                     let child = self.ty()?;
                     self.builder.push(child);
                 }
-                self.listed(Kind::Tuple, Text::None, start, NodeData::None, children)
+                self.listed(Kind::Tuple, Text::NONE, start, NodeData::None, children)
             }
             b'B' => {
                 let target = self.backref()?;
@@ -919,7 +985,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                 let pattern = self.pattern()?;
                 self.node(
                     Kind::PatternType,
-                    Text::None,
+                    Text::NONE,
                     Some(self.span(start)),
                     NodeData::None,
                     &[ty, pattern],
@@ -940,7 +1006,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
         let is_unsafe = self.eat(b'U');
         let abi = if self.eat(b'K') {
             if self.eat(b'C') {
-                Text::Symbol(Range::new(self.pos() - 1, 1))
+                Text::symbol(self.pos() - 1, 1)
             } else {
                 // An ABI name is a plain identifier: the reference rejects an
                 // empty name and a punycode one.
@@ -951,7 +1017,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                 ident.text
             }
         } else {
-            Text::None
+            Text::NONE
         };
         let outer_binder = self.binder_depth;
         self.binder_depth = self.binder_depth.saturating_add(binder);
@@ -997,7 +1063,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
         self.builder.push(child);
         self.listed(
             Kind::Dyn,
-            Text::None,
+            Text::NONE,
             start,
             NodeData::Binder(binder),
             children,
@@ -1030,14 +1096,14 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
             };
             let child = self.node(
                 Kind::DynAssocBinding,
-                Text::None,
+                Text::NONE,
                 Some(self.span(binding_start)),
                 NodeData::None,
                 &[name, value],
             )?;
             self.builder.push(child);
         }
-        self.listed(Kind::DynTrait, Text::None, start, NodeData::None, children)
+        self.listed(Kind::DynTrait, Text::NONE, start, NodeData::None, children)
     }
 
     /// A `pattern`: a range, an or-pattern or `!null`.
@@ -1066,7 +1132,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
         };
         self.listed(
             Kind::Pattern,
-            Text::None,
+            Text::NONE,
             start,
             NodeData::Pattern(kind),
             children,
@@ -1092,19 +1158,19 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
             b'p' => {
                 let value = self.leaf(
                     Kind::ConstValue,
-                    Text::None,
+                    Text::NONE,
                     start,
                     NodeData::Const(ConstValueKind::Placeholder),
                 )?;
                 self.const_node(start, &[value])
             }
             _ if is_integer_type(tag) => {
-                let ty = self.leaf(Kind::BasicType, Text::BasicType, start, NodeData::None)?;
+                let ty = self.leaf(Kind::BasicType, Text::NONE, start, NodeData::None)?;
                 let negative = is_signed_integer_type(tag) && self.eat(b'n');
                 let (nibbles, span) = self.nibbles()?;
                 let value = self.node(
                     Kind::ConstValue,
-                    Text::Symbol(Range::new(span.start as usize, nibbles.len())),
+                    Text::symbol(span.start as usize, nibbles.len()),
                     Some(span),
                     NodeData::Const(ConstValueKind::Integer { negative }),
                     &[],
@@ -1120,7 +1186,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                 };
                 let value = self.node(
                     Kind::ConstValue,
-                    Text::None,
+                    Text::NONE,
                     Some(span),
                     NodeData::Const(ConstValueKind::Bool(flag)),
                     &[],
@@ -1181,7 +1247,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                 let inner = self.const_value()?;
                 let value = self.node(
                     Kind::ConstValue,
-                    Text::None,
+                    Text::NONE,
                     Some(self.span(start)),
                     NodeData::Const(ConstValueKind::Ref {
                         mutability: tag == b'Q',
@@ -1203,7 +1269,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                 };
                 let value = self.listed(
                     Kind::ConstValue,
-                    Text::None,
+                    Text::NONE,
                     start,
                     NodeData::Const(kind),
                     children,
@@ -1240,7 +1306,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                             let value = self.const_value()?;
                             let child = self.node(
                                 Kind::AdtField,
-                                Text::None,
+                                Text::NONE,
                                 Some(self.span(field_start)),
                                 NodeData::None,
                                 &[name, value],
@@ -1253,7 +1319,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                 };
                 let value = self.listed(
                     Kind::ConstValue,
-                    Text::None,
+                    Text::NONE,
                     start,
                     NodeData::Const(ConstValueKind::Adt(kind)),
                     children,
@@ -1272,7 +1338,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
     fn const_node(&mut self, start: Checkpoint, children: &[NodeId]) -> Result<NodeId, ParseError> {
         self.node(
             Kind::Const,
-            Text::None,
+            Text::NONE,
             Some(self.span(start)),
             NodeData::None,
             children,

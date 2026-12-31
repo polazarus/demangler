@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Parsed Rust names take about a quarter less memory.
+
 ## [0.6.2] - 2026-12-30
 
 Fixes completion in fish. The library is the same as in 0.6.0.

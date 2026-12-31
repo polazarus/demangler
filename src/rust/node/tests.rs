@@ -171,10 +171,10 @@ fn builder_charges_the_resolved_limits() {
     let (mut arena, mut stack) = (Arena::default(), Vec::new());
     let mut builder = Builder::new(limits, &mut arena, &mut stack);
     let _ = builder
-        .node(Kind::Ident, Text::None, None, NodeData::None, &[])
+        .node(Kind::Ident, Text::NONE, None, NodeData::None, &[])
         .expect("first node");
     assert!(matches!(builder
-            .node(Kind::Ident, Text::None, None, NodeData::None, &[])
+            .node(Kind::Ident, Text::NONE, None, NodeData::None, &[])
             .unwrap_err(), e if e.budget_kind().is_some()));
 }
 

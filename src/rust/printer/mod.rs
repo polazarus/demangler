@@ -255,9 +255,9 @@ impl<'a, 'w, W: Sink + ?Sized> Printer<'a, 'w, W> {
                 if let Some(text) = node.text() {
                     self.write_name(self.name_role(node), text)?;
                 }
-                if let Some(disambiguator) = node.disambiguator()
+                if self.form == Form::Full
+                    && let Some(disambiguator) = node.disambiguator()
                     && disambiguator != 0
-                    && self.form == Form::Full
                 {
                     self.write("[")?;
                     self.write_num(&NumBuf::hex(disambiguator))?;

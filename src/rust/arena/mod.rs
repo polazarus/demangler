@@ -6,8 +6,8 @@ use core::fmt;
 use super::node::{
     ConstValueKind, Envelope, ImplKind, Kind, Namespace, NodeData, NodeRef, PatternKind, Span,
 };
-use super::v0::{Production, basic_type};
-use crate::arena::{self, NodeId, Range, Room, child_list};
+use super::v0::{Production, basic_type, number};
+use crate::arena::{self, NodeId, Range, Room, child_list, position};
 
 /// The Rust backend's [`Storage`](arena::Storage).
 #[derive(Debug, Clone, Copy, Default)]
@@ -25,20 +25,46 @@ pub(super) type Tree<'a> = arena::Tree<'a, Rust>;
 
 child_list!(Rust);
 
-/// Where a node's text is.
+/// Where a node's text is: in the symbol, or in the arena if the parser decoded
+/// it. The text of a [`Kind::BasicType`] is neither, but the name of its tag.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Text {
-    /// The node has none.
-    None,
-    /// Bytes of the symbol.
-    Symbol(Range),
-    /// Bytes the parser decoded into the arena.
-    Generated(Range),
-    /// The basic type whose tag is the node's first byte.
-    BasicType,
+pub(super) struct Text {
+    /// [`Self::NONE`] has the largest; else [`Self::GENERATED`] is set for text
+    /// in the arena.
+    start: u32,
+    len: u32,
 }
 
-/// The shape of a node's payload; [`Node::value`] holds its number.
+impl Text {
+    /// The node has none.
+    pub(super) const NONE: Self = Self {
+        start: u32::MAX,
+        len: 0,
+    };
+
+    /// Far above any position: an input is at most 16 MiB, and the budgets keep
+    /// decoded text near it.
+    const GENERATED: u32 = 1 << 31;
+
+    /// Bytes of the symbol.
+    pub(super) fn symbol(start: usize, len: usize) -> Self {
+        Self {
+            start: position(start),
+            len: position(len),
+        }
+    }
+
+    /// Bytes the parser decoded into the arena.
+    fn generated(start: usize, len: usize) -> Self {
+        Self {
+            start: position(start) | Self::GENERATED,
+            len: position(len),
+        }
+    }
+}
+
+/// The shape of a node's payload. Its number, if any, is read again from the symbol:
+/// see [`number`].
 #[derive(Debug, Clone, Copy)]
 enum Data {
     None,
@@ -61,7 +87,6 @@ enum Data {
 /// One stored node.
 #[derive(Debug, Clone, Copy)]
 pub struct Node {
-    value: u64,
     text: Text,
     /// [`NO_SPAN`] for a node that has none.
     span: Span,
@@ -86,10 +111,9 @@ impl Arena {
         data: NodeData<'_>,
         children: &[NodeId],
     ) -> NodeId {
-        let (data, value) = pack(data);
+        let data = pack(data);
         let children = self.link(children.iter().copied());
         self.push(Node {
-            value,
             text,
             span: span.unwrap_or(NO_SPAN),
             children,
@@ -106,48 +130,50 @@ impl Arena {
         let text = self.text_mut();
         let start = text.len();
         write(text)?;
-        Ok(Text::Generated(Range::new(start, text.len() - start)))
+        Ok(Text::generated(start, text.len() - start))
     }
 
     fn text_of<'t>(&'t self, symbol: &'t [u8], node: &Node) -> Option<&'t [u8]> {
-        match node.text {
-            Text::None => None,
-            Text::Symbol(range) => Some(&symbol[range.bounds()]),
-            Text::Generated(range) => Some(&self.text()[range.bounds()]),
-            Text::BasicType => {
-                let tag = *symbol.get(node.span.start as usize)?;
-                Some(basic_type(tag)?.as_bytes())
-            }
+        if node.kind == Kind::BasicType {
+            let tag = *symbol.get(node.span.start as usize)?;
+            return Some(basic_type(tag)?.as_bytes());
         }
+        let Text { start, len } = node.text;
+        if start == Text::NONE.start {
+            return None;
+        }
+        let (bytes, start) = if start & Text::GENERATED == 0 {
+            (symbol, start)
+        } else {
+            (self.text().as_slice(), start & !Text::GENERATED)
+        };
+        Some(&bytes[start as usize..][..len as usize])
     }
 }
 
-/// Split a payload into its shape and its number. An ABI is stored as text.
-const fn pack(data: NodeData<'_>) -> (Data, u64) {
+/// The shape of a payload. The symbol keeps its number, and an ABI is stored as text.
+const fn pack(data: NodeData<'_>) -> Data {
     match data {
-        NodeData::None => (Data::None, 0),
-        NodeData::Disambiguator(value) => (Data::Disambiguator, value),
+        NodeData::None => Data::None,
+        NodeData::Disambiguator(_) => Data::Disambiguator,
         // A tag is one ASCII letter.
-        NodeData::Namespace(namespace) => (Data::Namespace(namespace.tag() as u8), 0),
-        NodeData::Impl(kind) => (Data::Impl(kind), 0),
-        NodeData::Mutability(mutable) => (Data::Mutability(mutable), 0),
-        NodeData::Lifetime(index) => (Data::Lifetime, index),
-        NodeData::Hash(is_hash) => (Data::Hash(is_hash), 0),
-        NodeData::Const(kind) => (Data::Const(kind), 0),
-        NodeData::Binder(count) => (Data::Binder, count),
+        NodeData::Namespace(namespace) => Data::Namespace(namespace.tag() as u8),
+        NodeData::Impl(kind) => Data::Impl(kind),
+        NodeData::Mutability(mutable) => Data::Mutability(mutable),
+        NodeData::Lifetime(_) => Data::Lifetime,
+        NodeData::Hash(is_hash) => Data::Hash(is_hash),
+        NodeData::Const(kind) => Data::Const(kind),
+        NodeData::Binder(_) => Data::Binder,
         NodeData::Function {
-            binder,
+            binder: _,
             is_unsafe,
             abi: _,
             ret_elided,
-        } => (
-            Data::Function {
-                is_unsafe,
-                ret_elided,
-            },
-            binder,
-        ),
-        NodeData::Pattern(kind) => (Data::Pattern(kind), 0),
+        } => Data::Function {
+            is_unsafe,
+            ret_elided,
+        },
+        NodeData::Pattern(kind) => Data::Pattern(kind),
     }
 }
 
@@ -199,7 +225,9 @@ impl Tree<'_> {
                 node.kind,
                 arena.text_of(self.symbol(), node).map_or(0, <[u8]>::len),
                 match node.data {
-                    Data::Function { .. } | Data::Binder => node.value,
+                    Data::Function { .. } | Data::Binder => {
+                        number(self.symbol(), node.kind, node.span)
+                    }
                     _ => 0,
                 },
                 children.map(|child| done[child.index()]),
@@ -278,21 +306,22 @@ impl<'t> NodeRef<'t> {
     #[must_use]
     pub fn data(self) -> NodeData<'t> {
         let node = self.stored();
+        let number = || number(self.tree.symbol(), node.kind, node.span);
         match node.data {
             Data::None => NodeData::None,
-            Data::Disambiguator => NodeData::Disambiguator(node.value),
+            Data::Disambiguator => NodeData::Disambiguator(number()),
             Data::Namespace(tag) => NodeData::Namespace(Namespace::from_tag(tag)),
             Data::Impl(kind) => NodeData::Impl(kind),
             Data::Mutability(mutable) => NodeData::Mutability(mutable),
-            Data::Lifetime => NodeData::Lifetime(node.value),
+            Data::Lifetime => NodeData::Lifetime(number()),
             Data::Hash(is_hash) => NodeData::Hash(is_hash),
             Data::Const(kind) => NodeData::Const(kind),
-            Data::Binder => NodeData::Binder(node.value),
+            Data::Binder => NodeData::Binder(number()),
             Data::Function {
                 is_unsafe,
                 ret_elided,
             } => NodeData::Function {
-                binder: node.value,
+                binder: number(),
                 is_unsafe,
                 abi: self.arena().text_of(self.tree.symbol(), node),
                 ret_elided,
@@ -336,7 +365,7 @@ impl<'t> Children<'t> {
 }
 
 /// Small nodes are the point of the arena.
-const _: () = assert!(size_of::<Node>() <= 40);
+const _: () = assert!(size_of::<Node>() <= 28);
 
 #[cfg(test)]
 mod tests;

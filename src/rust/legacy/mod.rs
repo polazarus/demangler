@@ -82,7 +82,7 @@ pub(super) fn parse(
     };
     let root = builder.node_with_list(
         Kind::LegacyPath,
-        Text::None,
+        Text::NONE,
         Some(span),
         NodeData::None,
         children,
@@ -123,7 +123,7 @@ fn unescape(symbol: &[u8], range: Range, builder: &mut Builder<'_>) -> Text {
     let element = &symbol[range.bounds()];
     // Fast path: only `..` and `$` are rewritten.
     if !element.contains(&b'$') && !element.windows(2).any(|pair| pair == b"..") {
-        return Text::Symbol(range);
+        return Text::symbol(range.bounds().start, element.len());
     }
     let decoded = builder.generate(|out| {
         decode_escapes(element, out);
