@@ -185,7 +185,7 @@ fn text_is_borrowed_or_copied() {
         for (text, place) in [(text, place), ("Swift", copy)] {
             let id = leaf(&mut context, text);
             assert_eq!(context.node(id).text(), Some(text));
-            assert_eq!(context.node(id).stored().text, place);
+            assert_eq!(context.node(id).stored().text(), place);
         }
         let number = 7;
         let id = context.builder_format(Kind::BuiltinTypeName, format_args!("Int{number}"));
@@ -332,4 +332,97 @@ fn a_nested_payload_uses_the_pool() {
         assert_eq!(pool.pooled(), 2);
     }
     assert!(expected(symbol).contains("main.callee() -> ()"));
+}
+
+/// Numbers are stored where a text would be, and are never taken for one.
+#[test]
+fn numbers_are_not_a_text() {
+    let mut context = context();
+    let operands = [
+        GlobalOperand::None,
+        GlobalOperand::Index(7),
+        GlobalOperand::Index(u32::MAX),
+        GlobalOperand::IndexAndResume {
+            index: 1 << 31,
+            style: ResumeStyle::Suspend,
+        },
+        GlobalOperand::IndexAndResume {
+            index: 0,
+            style: ResumeStyle::Await,
+        },
+        GlobalOperand::Directness(false),
+        GlobalOperand::Directness(true),
+    ];
+    let payloads = operands
+        .map(|operand| NodeData::Global {
+            code: Global::TypeMetadata,
+            operand,
+        })
+        .into_iter()
+        .chain([
+            NodeData::Index(u32::MAX),
+            NodeData::Index(0),
+            NodeData::Number { value: 0, len: 1 },
+            NodeData::Number {
+                value: u32::MAX,
+                len: u32::MAX,
+            },
+        ]);
+    for data in payloads {
+        let node = context.builder_with(Kind::Number, data);
+        let id = context.build(node);
+        assert_eq!(context.node(id).data(), data);
+        assert_eq!(context.node(id).text(), None);
+
+        let mut node = node;
+        node.set_data(NodeData::Impl { code: 1 });
+        let id = context.build(node);
+        assert_eq!(context.node(id).data(), NodeData::Impl { code: 1 });
+        assert_eq!(context.node(id).text(), None);
+    }
+}
+
+/// A copy keeps its numbers, and the numbers may be set one by one.
+#[test]
+fn copies_keep_their_numbers() {
+    let mut context = context();
+    let child = leaf(&mut context, "A");
+    let mut node = context.builder_value(Kind::DependentGenericParamType, 3);
+    node.set_len(5);
+    let data = NodeData::Number { value: 3, len: 5 };
+    let id = context.build(node);
+    let relabelled = context.relabel(id, Kind::Number);
+    let parent = context.append_child(id, child);
+    for copy in [id, relabelled, parent] {
+        assert_eq!(context.node(copy).data(), data);
+        assert_eq!(context.node(copy).text(), None);
+    }
+    assert_eq!(context.child(parent, 0), Some(child));
+
+    // Only a pair of numbers has a second one.
+    let mut node = context.builder_index(Kind::ExplicitClosure, 4);
+    node.set_len(9);
+    let id = context.build(node);
+    assert_eq!(context.node(id).data(), NodeData::Index(4));
+}
+
+/// The payload a kind starts with is the zero of its family.
+#[test]
+fn a_kind_starts_with_its_payload() {
+    let mut context = context();
+    for (kind, data) in [
+        (Kind::Tuple, NodeData::None),
+        (Kind::Number, NodeData::Number { value: 0, len: 0 }),
+        (Kind::ExplicitClosure, NodeData::Index(0)),
+        (Kind::ImplConvention, NodeData::Impl { code: 0 }),
+        (
+            Kind::FuncSpecParam,
+            NodeData::FunctionSpec { is_return: false },
+        ),
+        (Kind::Attribute, NodeData::Attribute(AttributeKind::Objc)),
+    ] {
+        let node = context.builder(kind);
+        let id = context.build(node);
+        assert_eq!(context.node(id).data(), data);
+    }
 }

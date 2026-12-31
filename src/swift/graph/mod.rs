@@ -7,7 +7,7 @@ use core::fmt;
 
 use super::node::{
     Accessor, AttributeKind, AutoDiffCode, DeinitializerKind, GenericSpecializationKind, Global,
-    GlobalOperand, KeyPathKind, Kind, LayoutCode, MacroRole, NodeData, NodeRef,
+    GlobalOperand, KeyPathKind, Kind, LayoutCode, MacroRole, NodeData, NodeRef, ResumeStyle,
 };
 pub use crate::arena::List;
 use crate::arena::{self, Links, Loan, NodeId, Place, Range, Room, child_list};
@@ -47,14 +47,231 @@ const GENERIC_PARAM_BYTES: usize = 19;
 /// One stored node.
 #[derive(Debug, Clone, Copy)]
 pub struct Node {
+    /// The text, or the numbers of a payload that [has some](Data::has_numbers).
     text: Place,
     children: Range,
-    pub(super) data: NodeData,
+    data: Data,
     pub(super) kind: Kind,
 }
 
 /// Small nodes are the point of the arena.
-const _: () = assert!(size_of::<Node>() <= 32);
+const _: () = assert!(size_of::<Node>() <= 20);
+
+/// The shape of a [`NodeData`], whose numbers are where the text would be.
+#[derive(Debug, Clone, Copy)]
+enum Data {
+    // Those with numbers come first, so that one comparison tells them.
+    Number,
+    Index,
+    IndexedGlobal(Global, Option<ResumeStyle>),
+    None,
+    Global(Global, Option<bool>),
+    Accessor(Accessor),
+    Impl(u8),
+    MacroRole(MacroRole),
+    AutoDiff(AutoDiffCode),
+    GenericSpecialization(GenericSpecializationKind, bool),
+    FunctionSignatureSpecialization(bool),
+    FunctionSpec(bool),
+    KeyPathThunk(KeyPathKind),
+    Layout(LayoutCode),
+    Deinitializer(DeinitializerKind),
+    Attribute(AttributeKind),
+}
+
+impl Data {
+    /// The zero payload a kind carries before a typed builder overrides it. Its numbers
+    /// are zero.
+    ///
+    /// This is a direct port of the old kind-to-category mapping; keeping it
+    /// makes a missed port visible in output rather than a compile error only
+    /// where the kind requires a dedicated builder.
+    #[expect(
+        clippy::match_same_arms,
+        reason = "the explicit kind list mirrors the reference category mapping"
+    )]
+    const fn default_for(kind: Kind) -> Self {
+        match kind {
+            Kind::Module
+            | Kind::Identifier
+            | Kind::BuiltinTypeName
+            | Kind::BuiltinVector
+            | Kind::TupleElementName
+            | Kind::Suffix
+            | Kind::InfixOperator
+            | Kind::PrefixOperator
+            | Kind::PostfixOperator
+            | Kind::IndexSubset
+            | Kind::ValueWitness => Self::None,
+            Kind::Number
+            | Kind::Integer
+            | Kind::NegativeInteger
+            | Kind::DependentGenericParamType
+            | Kind::DependentGenericParamCount
+            | Kind::FuncSpecNumber
+            | Kind::FuncSpecKind
+            | Kind::DroppedArgument
+            | Kind::OpaqueReturnTypeIndex => Self::Number,
+            Kind::ImplFunctionType
+            | Kind::ImplPatternSubstitutions
+            | Kind::ImplInvocationSubstitutions
+            | Kind::ImplParameter
+            | Kind::ImplResult
+            | Kind::ImplYield
+            | Kind::ImplErrorResult
+            | Kind::ImplConvention
+            | Kind::ImplDifferentiability
+            | Kind::ImplSending
+            | Kind::ImplIsolated
+            | Kind::ImplImplicitLeading
+            | Kind::ImplEscaping
+            | Kind::ImplErasedIsolation
+            | Kind::ImplNonisolatedNonsending
+            | Kind::ImplCalledOnce
+            | Kind::ImplDifferentiabilityKind
+            | Kind::ImplCalleeConvention
+            | Kind::ImplFunctionConvention
+            | Kind::ImplCoroutineKind
+            | Kind::ImplSendable
+            | Kind::ImplAsync
+            | Kind::ImplSendingResult => Self::Impl(0),
+            Kind::AttachedMacroExpansion => Self::MacroRole(MacroRole::Accessor),
+            Kind::AutoDiffFunctionKind | Kind::DifferentiableFunctionType => {
+                Self::AutoDiff(AutoDiffCode::Forward)
+            }
+            Kind::GenericSpecialization => {
+                Self::GenericSpecialization(GenericSpecializationKind::Generic, false)
+            }
+            Kind::FunctionSignatureSpecialization => Self::FunctionSignatureSpecialization(false),
+            Kind::FuncSpecParam => Self::FunctionSpec(false),
+            Kind::KeyPathThunkHelper => Self::KeyPathThunk(KeyPathKind::Getter),
+            Kind::DependentGenericLayoutRequirement => Self::Layout(LayoutCode::UnknownLayout),
+            Kind::Deinitializer => Self::Deinitializer(DeinitializerKind::Deinit),
+            Kind::Attribute => Self::Attribute(AttributeKind::Objc),
+            Kind::ExplicitClosure | Kind::ImplicitClosure | Kind::DefaultArgumentInitializer => {
+                Self::Index
+            }
+            _ => Self::None,
+        }
+    }
+
+    /// The shape of `data`, and its numbers.
+    const fn pack(data: NodeData) -> (Self, [u32; 2]) {
+        let mut numbers = [0; 2];
+        let data = match data {
+            NodeData::None => Self::None,
+            NodeData::Number { value, len } => {
+                numbers = [value, len];
+                Self::Number
+            }
+            NodeData::Index(index) => {
+                numbers = [index, 0];
+                Self::Index
+            }
+            NodeData::Global { code, operand } => match operand {
+                GlobalOperand::None => Self::Global(code, None),
+                GlobalOperand::Directness(indirect) => Self::Global(code, Some(indirect)),
+                GlobalOperand::Index(index) => {
+                    numbers = [index, 0];
+                    Self::IndexedGlobal(code, None)
+                }
+                GlobalOperand::IndexAndResume { index, style } => {
+                    numbers = [index, 0];
+                    Self::IndexedGlobal(code, Some(style))
+                }
+            },
+            NodeData::Accessor(code) => Self::Accessor(code),
+            NodeData::Impl { code } => Self::Impl(code),
+            NodeData::MacroRole(role) => Self::MacroRole(role),
+            NodeData::AutoDiff(code) => Self::AutoDiff(code),
+            NodeData::GenericSpecialization {
+                kind,
+                representation_changed,
+            } => Self::GenericSpecialization(kind, representation_changed),
+            NodeData::FunctionSignatureSpecialization {
+                representation_changed,
+            } => Self::FunctionSignatureSpecialization(representation_changed),
+            NodeData::FunctionSpec { is_return } => Self::FunctionSpec(is_return),
+            NodeData::KeyPathThunk(kind) => Self::KeyPathThunk(kind),
+            NodeData::Layout(code) => Self::Layout(code),
+            NodeData::Deinitializer(kind) => Self::Deinitializer(kind),
+            NodeData::Attribute(kind) => Self::Attribute(kind),
+        };
+        (data, numbers)
+    }
+
+    /// What was given to [`Self::pack`].
+    #[inline]
+    const fn unpack(self, [first, second]: [u32; 2]) -> NodeData {
+        match self {
+            Self::None => NodeData::None,
+            Self::Number => NodeData::Number {
+                value: first,
+                len: second,
+            },
+            Self::Index => NodeData::Index(first),
+            Self::IndexedGlobal(code, style) => NodeData::Global {
+                code,
+                operand: match style {
+                    None => GlobalOperand::Index(first),
+                    Some(style) => GlobalOperand::IndexAndResume {
+                        index: first,
+                        style,
+                    },
+                },
+            },
+            Self::Global(code, indirect) => NodeData::Global {
+                code,
+                operand: match indirect {
+                    None => GlobalOperand::None,
+                    Some(indirect) => GlobalOperand::Directness(indirect),
+                },
+            },
+            Self::Accessor(code) => NodeData::Accessor(code),
+            Self::Impl(code) => NodeData::Impl { code },
+            Self::MacroRole(role) => NodeData::MacroRole(role),
+            Self::AutoDiff(code) => NodeData::AutoDiff(code),
+            Self::GenericSpecialization(kind, representation_changed) => {
+                NodeData::GenericSpecialization {
+                    kind,
+                    representation_changed,
+                }
+            }
+            Self::FunctionSignatureSpecialization(representation_changed) => {
+                NodeData::FunctionSignatureSpecialization {
+                    representation_changed,
+                }
+            }
+            Self::FunctionSpec(is_return) => NodeData::FunctionSpec { is_return },
+            Self::KeyPathThunk(kind) => NodeData::KeyPathThunk(kind),
+            Self::Layout(code) => NodeData::Layout(code),
+            Self::Deinitializer(kind) => NodeData::Deinitializer(kind),
+            Self::Attribute(kind) => NodeData::Attribute(kind),
+        }
+    }
+
+    /// True for a payload with numbers, whose node has no text.
+    const fn has_numbers(self) -> bool {
+        matches!(self, Self::Number | Self::Index | Self::IndexedGlobal(..))
+    }
+}
+
+impl Node {
+    /// Where the text is.
+    const fn text(&self) -> Place {
+        if self.data.has_numbers() {
+            Place::NONE
+        } else {
+            self.text
+        }
+    }
+
+    /// The typed payload.
+    #[inline]
+    pub(super) const fn data(&self) -> NodeData {
+        self.data.unpack(self.text.numbers())
+    }
+}
 
 /// Working memory of a parse, which no result needs.
 #[derive(Debug, Default)]
@@ -119,22 +336,30 @@ pub struct Envelope {
 /// One node under construction.
 #[derive(Debug, Clone, Copy)]
 pub struct Builder {
+    /// As in a [`Node`].
     text: Place,
     children: List,
-    data: NodeData,
+    data: Data,
     kind: Kind,
 }
 
 impl Builder {
     /// Replace the payload.
     pub(super) const fn set_data(&mut self, data: NodeData) {
+        let (data, numbers) = Data::pack(data);
+        if data.has_numbers() {
+            self.text = Place::from_numbers(numbers);
+        } else if self.data.has_numbers() {
+            self.text = Place::NONE;
+        }
         self.data = data;
     }
 
     /// Set the secondary number value.
     pub(super) const fn set_len(&mut self, len: u32) {
-        if let NodeData::Number { len: current, .. } = &mut self.data {
-            *current = len;
+        if matches!(self.data, Data::Number) {
+            let [value, _] = self.text.numbers();
+            self.text = Place::from_numbers([value, len]);
         }
     }
 }
@@ -277,10 +502,20 @@ impl<'a> Context<'a> {
 
     // ---- building ------------------------------------------------------
 
+    #[inline]
     const fn builder_with(&mut self, kind: Kind, data: NodeData) -> Builder {
+        let (data, numbers) = Data::pack(data);
+        self.packed_builder(kind, data, numbers)
+    }
+
+    const fn packed_builder(&mut self, kind: Kind, data: Data, numbers: [u32; 2]) -> Builder {
         self.charge();
         Builder {
-            text: Place::NONE,
+            text: if data.has_numbers() {
+                Place::from_numbers(numbers)
+            } else {
+                Place::NONE
+            },
             children: List::new(),
             data,
             kind,
@@ -289,7 +524,7 @@ impl<'a> Context<'a> {
 
     /// A structural builder with the kind's default payload.
     pub(super) const fn builder(&mut self, kind: Kind) -> Builder {
-        self.builder_with(kind, NodeData::default_for(kind))
+        self.packed_builder(kind, Data::default_for(kind), [0; 2])
     }
 
     /// A text-bearing builder.
@@ -302,6 +537,7 @@ impl<'a> Context<'a> {
     /// A builder whose text is assembled.
     pub(super) fn builder_format(&mut self, kind: Kind, text: fmt::Arguments<'_>) -> Builder {
         let mut builder = self.builder(kind);
+        debug_assert!(!builder.data.has_numbers(), "{kind:?} has numbers");
         builder.text = self.tree.store_formatted(text);
         builder
     }
@@ -400,6 +636,7 @@ impl<'a> Context<'a> {
 
     /// Replace the text of a node under construction.
     pub(super) fn set_text(&mut self, node: &mut Builder, text: &str) {
+        debug_assert!(!node.data.has_numbers(), "{:?} has numbers", node.kind);
         node.text = self.tree.store_str(text);
     }
 
@@ -522,7 +759,7 @@ const fn text_bytes(node: &Node) -> usize {
         Kind::IndexSubset => INDEX_SUBSET_BYTE_FACTOR,
         _ => 1,
     };
-    node.text.len().saturating_mul(factor)
+    node.text().len().saturating_mul(factor)
 }
 
 /// What printing `root` costs at most.
@@ -543,7 +780,7 @@ fn envelope(tree: &Tree<'_>, root: NodeId, done: &mut Vec<Envelope>) -> Envelope
         // parameter, so its output is charged here rather than capped in the
         // printer.
         if node.kind == Kind::DependentGenericParamCount
-            && let NodeData::Number { value, .. } = node.data
+            && let NodeData::Number { value, .. } = node.data()
         {
             let names = usize::try_from(value).unwrap_or(usize::MAX);
             own.visits = own.visits.saturating_add(names);
@@ -571,7 +808,7 @@ impl<'t> NodeRef<'t> {
 
     pub(super) fn stored_text(self) -> Option<&'t str> {
         let node = self.stored();
-        self.tree.text_at(node.text)
+        self.tree.text_at(node.text())
     }
 
     pub(super) fn stored_children(self) -> Children<'t> {

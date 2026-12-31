@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Parsed Rust and C++ names take a fifth to a quarter less memory.
+- Parsed Rust, C++ and Swift names take a fifth to a third less memory.
 
 ## [0.6.2] - 2026-12-30
 

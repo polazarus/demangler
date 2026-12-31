@@ -866,85 +866,6 @@ pub enum NodeData {
     Attribute(AttributeKind),
 }
 
-impl NodeData {
-    /// The zero payload a kind carries before a typed builder overrides it.
-    ///
-    /// This is a direct port of the old kind-to-category mapping; keeping it
-    /// makes a missed port visible in output rather than a compile error only
-    /// where the kind requires a dedicated builder.
-    #[expect(
-        clippy::match_same_arms,
-        reason = "the explicit kind list mirrors the reference category mapping"
-    )]
-    pub(super) const fn default_for(kind: Kind) -> Self {
-        match kind {
-            Kind::Module
-            | Kind::Identifier
-            | Kind::BuiltinTypeName
-            | Kind::BuiltinVector
-            | Kind::TupleElementName
-            | Kind::Suffix
-            | Kind::InfixOperator
-            | Kind::PrefixOperator
-            | Kind::PostfixOperator
-            | Kind::IndexSubset
-            | Kind::ValueWitness => Self::None,
-            Kind::Number
-            | Kind::Integer
-            | Kind::NegativeInteger
-            | Kind::DependentGenericParamType
-            | Kind::DependentGenericParamCount
-            | Kind::FuncSpecNumber
-            | Kind::FuncSpecKind
-            | Kind::DroppedArgument
-            | Kind::OpaqueReturnTypeIndex => Self::Number { value: 0, len: 0 },
-            Kind::ImplFunctionType
-            | Kind::ImplPatternSubstitutions
-            | Kind::ImplInvocationSubstitutions
-            | Kind::ImplParameter
-            | Kind::ImplResult
-            | Kind::ImplYield
-            | Kind::ImplErrorResult
-            | Kind::ImplConvention
-            | Kind::ImplDifferentiability
-            | Kind::ImplSending
-            | Kind::ImplIsolated
-            | Kind::ImplImplicitLeading
-            | Kind::ImplEscaping
-            | Kind::ImplErasedIsolation
-            | Kind::ImplNonisolatedNonsending
-            | Kind::ImplCalledOnce
-            | Kind::ImplDifferentiabilityKind
-            | Kind::ImplCalleeConvention
-            | Kind::ImplFunctionConvention
-            | Kind::ImplCoroutineKind
-            | Kind::ImplSendable
-            | Kind::ImplAsync
-            | Kind::ImplSendingResult => Self::Impl { code: 0 },
-            Kind::AttachedMacroExpansion => Self::MacroRole(MacroRole::Accessor),
-            Kind::AutoDiffFunctionKind | Kind::DifferentiableFunctionType => {
-                Self::AutoDiff(AutoDiffCode::Forward)
-            }
-            Kind::GenericSpecialization => Self::GenericSpecialization {
-                kind: GenericSpecializationKind::Generic,
-                representation_changed: false,
-            },
-            Kind::FunctionSignatureSpecialization => Self::FunctionSignatureSpecialization {
-                representation_changed: false,
-            },
-            Kind::FuncSpecParam => Self::FunctionSpec { is_return: false },
-            Kind::KeyPathThunkHelper => Self::KeyPathThunk(KeyPathKind::Getter),
-            Kind::DependentGenericLayoutRequirement => Self::Layout(LayoutCode::UnknownLayout),
-            Kind::Deinitializer => Self::Deinitializer(DeinitializerKind::Deinit),
-            Kind::Attribute => Self::Attribute(AttributeKind::Objc),
-            Kind::ExplicitClosure | Kind::ImplicitClosure | Kind::DefaultArgumentInitializer => {
-                Self::Index(0)
-            }
-            _ => Self::None,
-        }
-    }
-}
-
 /// Operand carried by [`NodeData::Global`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1218,7 +1139,7 @@ impl<'t> NodeRef<'t> {
     /// The node's typed payload.
     #[must_use]
     pub fn data(self) -> NodeData {
-        self.stored().data
+        self.stored().data()
     }
 
     /// The node's children in order.

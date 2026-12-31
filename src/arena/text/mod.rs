@@ -51,6 +51,18 @@ impl Place {
         self.len as usize
     }
 
+    /// Two numbers, kept in the room of a text by a node that has none.
+    #[cfg(feature = "swift")]
+    pub(crate) const fn from_numbers([start, len]: [u32; 2]) -> Self {
+        Self { start, len }
+    }
+
+    /// The numbers given to [`Self::from_numbers`].
+    #[cfg(feature = "swift")]
+    pub(crate) const fn numbers(self) -> [u32; 2] {
+        [self.start, self.len]
+    }
+
     /// The one of the two texts it is in, its start there and its length.
     #[inline]
     pub(crate) const fn find<'t, T: ?Sized>(
@@ -100,3 +112,6 @@ impl<S: Storage<Text = String, Symbol = str>> Tree<'_, S> {
         text.get(start..start + len)
     }
 }
+
+#[cfg(test)]
+mod tests;
