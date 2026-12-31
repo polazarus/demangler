@@ -67,7 +67,7 @@ fn clones_of_a_shared_pool_share_it() {
 fn leases_settle_when_many_are_alive() {
     let pool = Pool::<Numbers>::default();
     let mut leases = Vec::new();
-    for round in 0..3 * MAX_POOLED {
+    for round in 0..2 * CROWD {
         let arena = pool.take_arena().unwrap_or_else(|| with_room(64));
         let mut lease = Lease::new(arena, Some(&pool));
         lease.arena.clear();
@@ -75,12 +75,13 @@ fn leases_settle_when_many_are_alive() {
         lease.settle();
         // Its room went back to the pool, so the next one need not allocate it.
         let settled = lease.arena.room() < 64;
-        assert_eq!(settled, round > MAX_POOLED);
+        // The pool itself is one of its holders.
+        assert_eq!(settled, round + 2 > CROWD);
         assert_eq!(pool.pooled(), usize::from(settled));
         assert_eq!(lease.arena.nodes, [7]);
         leases.push(lease);
     }
-    assert_eq!(leases.len(), 3 * MAX_POOLED);
+    assert_eq!(leases.len(), 2 * CROWD);
     drop(leases);
     let mut lease = Lease::new(pool.take_arena().unwrap(), Some(&pool));
     lease.settle();

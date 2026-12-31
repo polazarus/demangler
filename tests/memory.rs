@@ -127,10 +127,13 @@ fn held_since(before: usize) -> usize {
 /// demangler.
 #[test]
 fn kept_results_leave_the_memory() {
+    // Enough for each language to have many.
+    const ROUNDS: usize = 200;
+
     let demangler = Demangler::new();
     let before = HELD.get();
-    let mut kept = Vec::with_capacity(20 * SYMBOLS.len());
-    for _ in 0..20 {
+    let mut kept = Vec::with_capacity(ROUNDS * SYMBOLS.len());
+    for _ in 0..ROUNDS {
         for symbol in SYMBOLS {
             kept.push(demangler.demangle(symbol).unwrap());
         }
@@ -144,8 +147,8 @@ fn kept_results_leave_the_memory() {
 
     // The same results from demanglers of their own have the room they grew.
     let before = HELD.get();
-    let mut kept = Vec::with_capacity(20 * SYMBOLS.len());
-    for _ in 0..20 {
+    let mut kept = Vec::with_capacity(ROUNDS * SYMBOLS.len());
+    for _ in 0..ROUNDS {
         for symbol in SYMBOLS {
             kept.push(Demangler::new().demangle(symbol).unwrap());
         }

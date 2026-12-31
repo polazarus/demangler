@@ -8,6 +8,13 @@ use alloc::sync::Arc;
 use super::lock::TryLock;
 use super::{Arena, MAX_KEPT, MAX_POOLED, Room, Storage};
 
+/// The most holders of a pool before new results are stored without spare room.
+///
+/// Every result with pooled memory is one, and a parse is up to three: threads that
+/// share a demangler and drop their results must stay below, or they would copy each
+/// result for nothing.
+const CROWD: usize = 64;
+
 /// The memory. Clones share it.
 #[derive(Debug)]
 pub struct Pool<S: Storage>(Arc<Kept<S>>);
@@ -70,12 +77,9 @@ impl<S: Storage> Pool<S> {
         }
     }
 
-    /// True when more results than the pool keeps arenas for seem to be alive.
-    ///
-    /// Every one that has pooled memory holds the pool, and so do the demangler and
-    /// the parse. A wrong guess only costs a copy, or spare room in a few results.
+    /// True when the caller seems to keep its results: see [`CROWD`].
     fn is_crowded(&self) -> bool {
-        Arc::strong_count(&self.0) > MAX_POOLED + 2
+        Arc::strong_count(&self.0) > CROWD
     }
 
     /// True when a demangler or another result can still use the memory.

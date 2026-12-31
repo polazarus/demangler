@@ -50,8 +50,7 @@ fn live_trees_never_share_memory() {
 fn the_pool_keeps_a_few_arenas_only() {
     let pool = Pool::default();
     let trees: Vec<_> = (0..50).map(|_| parse(SYMBOLS[0], &pool)).collect();
-    // The latest ones are copies, whose memory was given back for the next symbol.
-    assert_eq!(pool.pooled(), 1);
+    assert_eq!(pool.pooled(), 0);
     drop(trees);
     assert_eq!(pool.pooled(), MAX_POOLED);
 }

@@ -134,8 +134,8 @@ allocating, with three exceptions: some Itanium templates, to check that they
 print; function names inside legacy Swift specializations; and Swift text that
 needs escapes. The other languages have flat trees stored in the result, which
 allocate only for a long list of parts. Results do not borrow it: they may be kept,
-dropped in any order or on any thread, or outlive it. While more than a few are alive,
-new ones are stored without spare memory.
+dropped in any order or on any thread, or outlive it. While dozens are alive, new
+ones are stored without spare memory.
 
 Threads may share a `Demangler` or its clones. None waits for another: when the
 memory is in use, a parse allocates its own. One `Demangler::new()` for each thread is
