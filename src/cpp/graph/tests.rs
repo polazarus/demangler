@@ -34,7 +34,7 @@ fn expected(symbol: &str) -> String {
 }
 
 fn leaf(graph: &mut Graph<'_>, text: &str) -> NodeId {
-    graph.push(Kind::Identifier, Some(Text::Plain(text)), None, [], false)
+    graph.push(Kind::Identifier, Some(Text::Plain(text)), None, [])
 }
 
 #[test]
@@ -101,7 +101,7 @@ fn a_tree_outlives_its_pool_and_its_original() {
 fn the_envelope_counts_shared_references() {
     let mut graph = Graph::new(b"x", None);
     let shared = leaf(&mut graph, "x");
-    let root = graph.push(Kind::Encoding, None, None, [shared, shared], false);
+    let root = graph.push(Kind::Encoding, None, None, [shared, shared]);
     let (_, envelope) = graph.finish(root);
     assert_eq!((envelope.visits, envelope.depth), (3, 2));
     assert_eq!(envelope.bytes, 3 * PRINT_NODE_OVERHEAD + 2 * 4);
@@ -110,10 +110,11 @@ fn the_envelope_counts_shared_references() {
 #[test]
 fn a_flat_prefix_does_not_deepen() {
     let mut graph = Graph::new(b"x", None);
+    graph.flat_scopes = true;
     let mut chain = leaf(&mut graph, "x");
     for _ in 0..100 {
         let name = leaf(&mut graph, "x");
-        chain = graph.push(Kind::NestedName, None, None, [chain, name], true);
+        chain = graph.push(Kind::NestedName, None, None, [chain, name]);
     }
     let (_, envelope) = graph.finish(chain);
     assert_eq!((envelope.visits, envelope.depth), (201, 2));
@@ -123,16 +124,20 @@ fn a_flat_prefix_does_not_deepen() {
 fn text_is_borrowed_or_copied() {
     let symbol = b"3foo\\";
     let mut graph = Graph::new(symbol, None);
-    for (text, stored, source) in [
-        (Text::Bytes(&symbol[1..4]), "foo", Source::Symbol),
-        (Text::Bytes(&symbol[4..]), "\\\\", Source::Generated),
-        (Text::Plain("static"), "static", Source::Generated),
-        (Text::Join(["a", "", "b", "c"]), "abc", Source::Generated),
-        (Text::Plain(""), "", Source::Generated),
+    for (text, stored, place) in [
+        (Text::Bytes(&symbol[1..4]), "foo", Place::symbol(1, 3)),
+        (Text::Bytes(&symbol[4..]), "\\\\", Place::generated(0, 2)),
+        (Text::Plain("static"), "static", Place::generated(2, 6)),
+        (
+            Text::Join(["a", "", "b", "c"]),
+            "abc",
+            Place::generated(8, 3),
+        ),
+        (Text::Plain(""), "", Place::generated(11, 0)),
     ] {
-        let id = graph.push(Kind::Identifier, Some(text), None, [], false);
+        let id = graph.push(Kind::Identifier, Some(text), None, []);
         assert_eq!(graph.node(id).text(), Some(stored));
-        assert_eq!(graph.node(id).stored().source, source);
+        assert_eq!(graph.node(id).stored().text, place);
     }
     let number = 7;
     let id = graph.push(
@@ -140,7 +145,6 @@ fn text_is_borrowed_or_copied() {
         Some(Text::Format(format_args!("-{number}"))),
         None,
         [],
-        false,
     );
     assert_eq!(graph.node(id).text(), Some("-7"));
 }
@@ -150,15 +154,9 @@ fn text_is_borrowed_or_copied() {
 fn text_of_a_symbol_that_is_not_utf8_is_copied() {
     let symbol = b"3foo\xff";
     let mut graph = Graph::new(symbol, None);
-    let id = graph.push(
-        Kind::Identifier,
-        Some(Text::Bytes(&symbol[1..4])),
-        None,
-        [],
-        false,
-    );
+    let id = graph.push(Kind::Identifier, Some(Text::Bytes(&symbol[1..4])), None, []);
     assert_eq!(graph.node(id).text(), Some("foo"));
-    assert_eq!(graph.node(id).stored().source, Source::Generated);
+    assert_eq!(graph.node(id).stored().text, Place::generated(0, 3));
 }
 
 /// Lists grow independently of each other, and a copy keeps its length.
@@ -173,7 +171,7 @@ fn lists_keep_their_order() {
     let shorter = left;
     graph.append(&mut left, ids[3]);
     for (list, expected) in [(left, "acd"), (right, "b"), (shorter, "ac")] {
-        let node = graph.push(Kind::Encoding, None, None, list, false);
+        let node = graph.push(Kind::Encoding, None, None, list);
         let text: String = graph
             .node(node)
             .children()
@@ -181,5 +179,31 @@ fn lists_keep_their_order() {
             .filter_map(NodeRef::text)
             .collect();
         assert_eq!(text, expected);
+    }
+}
+
+/// Child lists whose length takes one byte, and two.
+#[test]
+fn children_are_those_given() {
+    let mut graph = Graph::new(b"", None);
+    let ids: Vec<_> = (0..300).map(|_| leaf(&mut graph, "a")).collect();
+    let mut parents = Vec::new();
+    for len in [0, 1, 254, 255, 2, 256, 0, 300, 3] {
+        let mut list = List::new();
+        for &id in &ids[..len] {
+            graph.append(&mut list, id);
+        }
+        parents.push((len, graph.push(Kind::TemplateArgs, None, None, list)));
+    }
+    for (len, parent) in parents {
+        let children = graph.node(parent).children();
+        assert_eq!(children.len(), len);
+        assert!(
+            children
+                .iter()
+                .map(|child| child.id)
+                .eq(ids[..len].iter().copied())
+        );
+        assert_eq!(graph.node(parent).child(len), None);
     }
 }

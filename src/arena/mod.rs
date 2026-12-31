@@ -30,7 +30,9 @@ mod pool;
 #[cfg(not(target_has_atomic = "ptr"))]
 #[path = "no_pool.rs"]
 mod pool;
-#[cfg(any(feature = "_cpp", feature = "swift"))]
+#[cfg(feature = "_cpp")]
+mod siblings;
+#[cfg(any(feature = "_cpp", feature = "rust", feature = "swift"))]
 mod text;
 
 #[cfg(any(
@@ -55,8 +57,10 @@ pub(crate) use plain::plain_nodes;
 pub use plain::{Plain, Vocabulary};
 use pool::Lease;
 pub use pool::{Loan, Pool, SharedPool};
-#[cfg(any(feature = "_cpp", feature = "swift"))]
-pub use text::Source;
+#[cfg(feature = "_cpp")]
+pub use siblings::Siblings;
+#[cfg(any(feature = "_cpp", feature = "rust", feature = "swift"))]
+pub use text::Place;
 
 #[cfg(target_has_atomic = "ptr")]
 /// Arenas a [`Pool`] keeps. A caller seldom has more results alive at once, and
@@ -149,6 +153,12 @@ impl NodeId {
     }
 }
 
+#[cfg(any(
+    feature = "rust",
+    feature = "swift",
+    feature = "kotlin-native",
+    feature = "d"
+))]
 /// A run of bytes or of edges.
 #[derive(Debug, Clone, Copy)]
 pub struct Range {
@@ -156,17 +166,18 @@ pub struct Range {
     len: u32,
 }
 
+#[cfg(any(
+    feature = "rust",
+    feature = "swift",
+    feature = "kotlin-native",
+    feature = "d"
+))]
 impl Range {
     pub(crate) fn new(start: usize, len: usize) -> Self {
         Self {
             start: position(start),
             len: position(len),
         }
-    }
-
-    #[cfg(any(feature = "_cpp", feature = "swift"))]
-    pub(crate) const fn len(self) -> usize {
-        self.len as usize
     }
 
     pub(crate) const fn bounds(self) -> core::ops::Range<usize> {
@@ -229,15 +240,26 @@ impl<S: Storage> Arena<S> {
 
     /// Store a node whose children, if any, were stored by [`Self::link`].
     pub(crate) fn push(&mut self, node: S::Node) -> NodeId {
-        let id = NodeId {
-            index: position(self.nodes.len()),
-            #[cfg(all(debug_assertions, target_has_atomic = "32"))]
-            graph: self.graph,
-        };
+        let id = self.id(position(self.nodes.len()));
         self.nodes.push(node);
         id
     }
 
+    /// The ID of this graph with the position `index`.
+    const fn id(&self, index: u32) -> NodeId {
+        NodeId {
+            index,
+            #[cfg(all(debug_assertions, target_has_atomic = "32"))]
+            graph: self.graph,
+        }
+    }
+
+    #[cfg(any(
+        feature = "rust",
+        feature = "swift",
+        feature = "kotlin-native",
+        feature = "d"
+    ))]
     /// Store a list of children, which are nodes of this graph.
     pub(crate) fn link(&mut self, children: impl IntoIterator<Item = NodeId>) -> Range {
         let start = self.edges.len();
@@ -257,6 +279,12 @@ impl<S: Storage> Arena<S> {
         &self.nodes[..=root.index()]
     }
 
+    #[cfg(any(
+        feature = "rust",
+        feature = "swift",
+        feature = "kotlin-native",
+        feature = "d"
+    ))]
     pub(crate) fn edges(&self, range: Range) -> &[NodeId] {
         &self.edges[range.bounds()]
     }

@@ -20,9 +20,9 @@ fn rendered(symbol: &str) -> String {
 fn unmodelled_ast(position: u32) -> Ast<'static> {
     let mut graph = Graph::new(b"", None);
     let span = Some(position..position + 1);
-    let shape = graph.push(Kind::Lambda, None, span, [], false);
+    let shape = graph.push(Kind::Lambda, None, span, []);
     let span = Some(0..position + 1);
-    let root = graph.push(Kind::Encoding, None, span, [shape], false);
+    let root = graph.push(Kind::Encoding, None, span, [shape]);
     Ast::from_graph(Dialect::Msvc, graph, root)
 }
 

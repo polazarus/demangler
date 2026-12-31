@@ -9,7 +9,7 @@ use core::fmt;
 use super::decode;
 use super::node::{Kind, NodeRef};
 pub use crate::arena::List;
-use crate::arena::{self, Links, Loan, NodeId, Range, Room, Source, child_list};
+use crate::arena::{self, Links, Loan, NodeId, Place, Room, Siblings, child_list};
 
 /// The C++ backend's [`Storage`](arena::Storage).
 #[derive(Debug, Clone, Copy, Default)]
@@ -35,20 +35,27 @@ const PRINT_NODE_OVERHEAD: usize = 256;
 /// One stored node.
 #[derive(Debug, Clone, Copy)]
 pub struct Node {
-    text: Range,
+    text: Place,
     /// [`NO_SPAN`] for a node that has none.
     span: (u32, u32),
-    children: Range,
-    /// Structural printer depth (saturating).
-    depth: u16,
+    /// The position of the children: see [`Siblings`].
+    children: u32,
     pub(super) kind: Kind,
-    source: Source,
-    /// The first child does not deepen the printer's stack.
-    flat_prefix: bool,
+    /// The number of children.
+    count: [u8; 3],
+}
+
+impl Node {
+    const fn children(&self) -> Siblings {
+        Siblings {
+            start: self.children,
+            count: self.count,
+        }
+    }
 }
 
 /// Small nodes are the point of the arena.
-const _: () = assert!(size_of::<Node>() <= 32);
+const _: () = assert!(size_of::<Node>() <= 24);
 
 /// An input is at most 16 MiB, so no real span starts here.
 const NO_SPAN: (u32, u32) = (u32::MAX, u32::MAX);
@@ -66,6 +73,10 @@ pub struct Scratch {
     /// The bytes of a string literal.
     #[cfg(feature = "cpp-msvc")]
     pub(super) literal: Vec<u8>,
+    /// Structural printer depth of each node (saturating), which only the Microsoft
+    /// parser asks for.
+    #[cfg(feature = "cpp-msvc")]
+    depths: Vec<u16>,
     /// What each node costs to print.
     envelopes: Vec<Envelope>,
 }
@@ -80,6 +91,7 @@ impl Room for Scratch {
         #[cfg(feature = "cpp-msvc")]
         let room = room
             .max(self.dimensions.capacity())
+            .max(self.depths.capacity())
             .max(self.literal.capacity());
         room
     }
@@ -102,18 +114,18 @@ pub struct Envelope {
 /// The children a parser gives a new node.
 pub trait ChildIds {
     /// Store them in `tree`.
-    fn link(self, tree: &mut Tree<'_>, scratch: &Scratch) -> Range;
+    fn link(self, tree: &mut Tree<'_>, scratch: &Scratch) -> Siblings;
 }
 
 impl<const N: usize> ChildIds for [NodeId; N] {
-    fn link(self, tree: &mut Tree<'_>, _: &Scratch) -> Range {
-        tree.arena_mut().link(self)
+    fn link(self, tree: &mut Tree<'_>, _: &Scratch) -> Siblings {
+        tree.arena_mut().join(self)
     }
 }
 
 impl ChildIds for List {
-    fn link(self, tree: &mut Tree<'_>, scratch: &Scratch) -> Range {
-        tree.arena_mut().link(scratch.links.iter(self))
+    fn link(self, tree: &mut Tree<'_>, scratch: &Scratch) -> Siblings {
+        tree.arena_mut().join(scratch.links.iter(self))
     }
 }
 
@@ -143,6 +155,9 @@ pub struct Graph<'a> {
     loan: Loan<Cpp>,
     /// Constructor and destructor names not yet seen inside a named class.
     open_structors: usize,
+    /// The printer walks the qualifiers of a [`Kind::NestedName`] in a loop, so
+    /// its first child does not deepen the stack.
+    pub(super) flat_scopes: bool,
 }
 
 impl<'a> Graph<'a> {
@@ -157,11 +172,15 @@ impl<'a> Graph<'a> {
         loan.scratch.backrefs.clear();
         loan.scratch.links.clear();
         #[cfg(feature = "cpp-msvc")]
-        loan.scratch.dimensions.clear();
+        {
+            loan.scratch.dimensions.clear();
+            loan.scratch.depths.clear();
+        }
         Self {
             tree,
             loan,
             open_structors: 0,
+            flat_scopes: false,
         }
     }
 
@@ -230,49 +249,58 @@ impl<'a> Graph<'a> {
     }
 
     /// Store a node.
-    ///
-    /// With `flat_prefix` the first child does not deepen the printer's stack:
-    /// the printer walks a scope chain's prefix in a loop.
     pub(super) fn push(
         &mut self,
         kind: Kind,
         text: Option<Text<'_>>,
         span: Option<core::ops::Range<u32>>,
         children: impl ChildIds,
-        flat_prefix: bool,
     ) -> NodeId {
-        let (source, text) = text.map_or_else(
-            || (Source::None, Range::new(0, 0)),
-            |text| self.store_text(text),
-        );
+        let text = text.map_or(Place::NONE, |text| self.store_text(text));
         let children = children.link(&mut self.tree, &self.loan.scratch);
         // A name with text is a finished one made again with its qualifiers.
-        if source == Source::None || kind == Kind::CtorDtorName {
+        if text == Place::NONE || kind == Kind::CtorDtorName {
             self.count_structors(kind, children);
         }
-        let arena = self.tree.arena_mut();
-        let mut depth = 1_u16;
-        for (index, &child) in arena.edges(children).iter().enumerate() {
-            let frame = u16::from(!(flat_prefix && index == 0));
-            depth = depth.max(arena.node(child).depth.saturating_add(frame));
+        #[cfg(feature = "cpp-msvc")]
+        if self.flat_scopes {
+            self.push_depth(kind, children);
         }
+        let arena = self.tree.arena_mut();
         arena.push(Node {
             text,
             span: span.map_or(NO_SPAN, |span| (span.start, span.end)),
-            children,
-            depth,
+            children: children.start,
             kind,
-            source,
-            flat_prefix,
+            count: children.count,
         })
     }
 
+    /// Note how deep the printer goes for the node about to be stored.
+    #[cfg(feature = "cpp-msvc")]
+    fn push_depth(&mut self, kind: Kind, children: Siblings) {
+        let flat_prefix = kind == Kind::NestedName;
+        let depths = &mut self.loan.scratch.depths;
+        let mut depth = 1_u16;
+        for (index, child) in self.tree.arena().siblings(children).iter().enumerate() {
+            let frame = u16::from(!(flat_prefix && index == 0));
+            depth = depth.max(depths[child.index()].saturating_add(frame));
+        }
+        depths.push(depth);
+    }
+
+    /// Structural printer depth of a node of a Microsoft symbol.
+    #[cfg(feature = "cpp-msvc")]
+    pub(super) fn print_depth(&self, node: NodeId) -> usize {
+        usize::from(self.loan.scratch.depths[node.index()])
+    }
+
     /// Note a constructor or destructor name, or the class that names one.
-    fn count_structors(&mut self, kind: Kind, children: Range) {
+    fn count_structors(&mut self, kind: Kind, children: Siblings) {
         if kind == Kind::CtorDtorName {
             self.open_structors += 1;
         } else if kind == Kind::NestedName
-            && let &[class, name] = self.tree.arena().edges(children)
+            && let &[class, name] = self.tree.arena().siblings(children)
             && is_structor(self.node(name))
             && is_named(self.node(class))
         {
@@ -286,7 +314,7 @@ impl<'a> Graph<'a> {
         self.open_structors > 0
     }
 
-    fn store_text(&mut self, text: Text<'_>) -> (Source, Range) {
+    fn store_text(&mut self, text: Text<'_>) -> Place {
         match text {
             Text::Plain(text) => self.tree.store_str(text),
             Text::Bytes(bytes) => match decode(bytes) {
@@ -297,22 +325,24 @@ impl<'a> Graph<'a> {
                 let out = self.tree.arena_mut().text_mut();
                 let start = out.len();
                 out.extend(pieces);
-                (Source::Generated, Range::new(start, out.len() - start))
+                Place::generated(start, out.len() - start)
             }
             Text::Format(text) => self.tree.store_formatted(text),
             #[cfg(any(feature = "cpp-msvc", feature = "cpp-gnu-v2"))]
             Text::Show(text) => self.tree.store_formatted(format_args!("{text}")),
             #[cfg(feature = "cpp-msvc")]
-            Text::Same(node) => {
-                let node = self.tree.arena().node(node);
-                (node.source, node.text)
-            }
+            Text::Same(node) => self.tree.arena().node(node).text,
         }
     }
 
     /// The finished tree, and what printing `root` costs at most.
     pub(super) fn finish(mut self, root: NodeId) -> (Tree<'a>, Envelope) {
-        let envelope = envelope(&self.tree, root, &mut self.loan.scratch.envelopes);
+        let envelope = envelope(
+            &self.tree,
+            root,
+            self.flat_scopes,
+            &mut self.loan.scratch.envelopes,
+        );
         (self.tree, envelope)
     }
 }
@@ -346,7 +376,12 @@ fn is_named(mut node: NodeRef<'_>) -> bool {
 ///
 /// Children come before their parents, so one pass up to `root` has every
 /// child's cost before it is needed.
-fn envelope(tree: &Tree<'_>, root: NodeId, done: &mut Vec<Envelope>) -> Envelope {
+fn envelope(
+    tree: &Tree<'_>,
+    root: NodeId,
+    flat_scopes: bool,
+    done: &mut Vec<Envelope>,
+) -> Envelope {
     let arena = tree.arena();
     done.clear();
     done.reserve(root.index() + 1);
@@ -360,10 +395,11 @@ fn envelope(tree: &Tree<'_>, root: NodeId, done: &mut Vec<Envelope>) -> Envelope
                 .saturating_mul(4)
                 .saturating_add(PRINT_NODE_OVERHEAD),
         };
-        let children = arena.edges(node.children).iter().enumerate();
+        let flat_prefix = flat_scopes && node.kind == Kind::NestedName;
+        let children = arena.siblings(node.children()).iter().enumerate();
         let envelope = children.fold(own, |sum, (index, child)| {
             let child = done[child.index()];
-            let frame = u32::from(!(node.flat_prefix && index == 0));
+            let frame = u32::from(!(flat_prefix && index == 0));
             Envelope {
                 visits: sum.visits.saturating_add(child.visits),
                 depth: sum.depth.max(child.depth.saturating_add(frame)),
@@ -382,7 +418,7 @@ impl<'t> NodeRef<'t> {
 
     pub(super) fn stored_text(self) -> Option<&'t str> {
         let node = self.stored();
-        self.tree.text_at(node.source, node.text)
+        self.tree.text_at(node.text)
     }
 
     pub(super) fn stored_span(self) -> Option<core::ops::Range<u32>> {
@@ -393,14 +429,8 @@ impl<'t> NodeRef<'t> {
     pub(super) fn stored_children(self) -> Children<'t> {
         Children {
             tree: self.tree,
-            ids: self.tree.arena().edges(self.stored().children),
+            ids: self.tree.arena().siblings(self.stored().children()),
         }
-    }
-
-    /// Structural printer depth.
-    #[cfg(feature = "cpp-msvc")]
-    pub(super) fn print_depth(self) -> usize {
-        usize::from(self.stored().depth)
     }
 }
 

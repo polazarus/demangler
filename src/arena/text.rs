@@ -1,50 +1,103 @@
-//! Node text of the backends whose text is UTF-8.
+//! Where the text of a node is.
 
+#[cfg(any(feature = "_cpp", feature = "swift"))]
 use alloc::string::String;
+#[cfg(any(feature = "_cpp", feature = "swift"))]
 use core::fmt::{self, Write as _};
+use core::ops::Range;
 
-use super::{Range, Storage, Tree};
+use super::position;
+#[cfg(any(feature = "_cpp", feature = "swift"))]
+use super::{Storage, Tree};
 
-/// Where a node's text is.
+/// Where a node's text is: in the symbol, or in the arena if the parser wrote it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Source {
-    /// The node has none.
-    None,
-    /// In the symbol.
-    Symbol,
-    /// In the arena, where the parser wrote it.
-    Generated,
+pub struct Place {
+    /// [`Self::NONE`] has the largest; else [`Self::GENERATED`] is set for text
+    /// in the arena.
+    start: u32,
+    len: u32,
 }
 
+impl Place {
+    /// The node has none.
+    pub(crate) const NONE: Self = Self {
+        start: u32::MAX,
+        len: 0,
+    };
+
+    /// Far above any position: an input is at most 16 MiB, and the budgets keep
+    /// the text a parser writes near it.
+    const GENERATED: u32 = 1 << 31;
+
+    /// Text of the symbol.
+    pub(crate) fn symbol(start: usize, len: usize) -> Self {
+        Self {
+            start: position(start),
+            len: position(len),
+        }
+    }
+
+    /// Text the parser wrote into the arena.
+    pub(crate) fn generated(start: usize, len: usize) -> Self {
+        Self {
+            start: position(start) | Self::GENERATED,
+            len: position(len),
+        }
+    }
+
+    /// The length of the text, zero when there is none.
+    #[cfg(any(feature = "_cpp", feature = "swift"))]
+    pub(crate) const fn len(self) -> usize {
+        self.len as usize
+    }
+
+    /// The one of the two texts it is in, and where.
+    pub(crate) const fn find<'t, T: ?Sized>(
+        self,
+        symbol: &'t T,
+        generated: &'t T,
+    ) -> Option<(&'t T, Range<usize>)> {
+        if self.start == Self::NONE.start {
+            return None;
+        }
+        let text = if self.start & Self::GENERATED == 0 {
+            symbol
+        } else {
+            generated
+        };
+        let start = (self.start & !Self::GENERATED) as usize;
+        Some((text, start..start + self.len as usize))
+    }
+}
+
+#[cfg(any(feature = "_cpp", feature = "swift"))]
 impl<S: Storage<Text = String, Symbol = str>> Tree<'_, S> {
     /// Store `text`: where it is if that is in the symbol, else as a copy.
-    pub(crate) fn store_str(&mut self, text: &str) -> (Source, Range) {
+    pub(crate) fn store_str(&mut self, text: &str) -> Place {
         let symbol = self.symbol();
         let start = text.as_ptr().addr().wrapping_sub(symbol.as_ptr().addr());
         if start <= symbol.len() && text.len() <= symbol.len() - start {
-            return (Source::Symbol, Range::new(start, text.len()));
+            return Place::symbol(start, text.len());
         }
         let out = self.arena_mut().text_mut();
         let start = out.len();
         out.push_str(text);
-        (Source::Generated, Range::new(start, text.len()))
+        Place::generated(start, text.len())
     }
 
     /// Store what `text` writes.
-    pub(crate) fn store_formatted(&mut self, text: fmt::Arguments<'_>) -> (Source, Range) {
+    pub(crate) fn store_formatted(&mut self, text: fmt::Arguments<'_>) -> Place {
         let out = self.arena_mut().text_mut();
         let start = out.len();
         // A `String` never fails to grow.
         let _ = out.write_fmt(text);
-        (Source::Generated, Range::new(start, out.len() - start))
+        Place::generated(start, out.len() - start)
     }
 
-    /// The text stored at `range` of `source`.
-    pub(crate) fn text_at(&self, source: Source, range: Range) -> Option<&str> {
-        match source {
-            Source::None => None,
-            Source::Symbol => self.symbol().get(range.bounds()),
-            Source::Generated => self.arena().text().get(range.bounds()),
-        }
+    /// The text at `place`.
+    pub(crate) fn text_at(&self, place: Place) -> Option<&str> {
+        let (text, range) = place.find(self.symbol(), self.arena().text().as_str())?;
+        text.get(range)
     }
 }

@@ -10,7 +10,7 @@ use super::node::{
     GlobalOperand, KeyPathKind, Kind, LayoutCode, MacroRole, NodeData, NodeRef,
 };
 pub use crate::arena::List;
-use crate::arena::{self, Links, Loan, NodeId, Range, Room, Source, child_list};
+use crate::arena::{self, Links, Loan, NodeId, Place, Range, Room, child_list};
 
 /// The Swift backend's [`Storage`](arena::Storage).
 #[derive(Debug, Clone, Copy, Default)]
@@ -47,11 +47,10 @@ const GENERIC_PARAM_BYTES: usize = 19;
 /// One stored node.
 #[derive(Debug, Clone, Copy)]
 pub struct Node {
-    text: Range,
+    text: Place,
     children: Range,
     pub(super) data: NodeData,
     pub(super) kind: Kind,
-    source: Source,
 }
 
 /// Small nodes are the point of the arena.
@@ -120,11 +119,10 @@ pub struct Envelope {
 /// One node under construction.
 #[derive(Debug, Clone, Copy)]
 pub struct Builder {
-    text: Range,
+    text: Place,
     children: List,
     data: NodeData,
     kind: Kind,
-    source: Source,
 }
 
 impl Builder {
@@ -279,14 +277,13 @@ impl<'a> Context<'a> {
 
     // ---- building ------------------------------------------------------
 
-    fn builder_with(&mut self, kind: Kind, data: NodeData) -> Builder {
+    const fn builder_with(&mut self, kind: Kind, data: NodeData) -> Builder {
         self.charge();
         Builder {
-            text: Range::new(0, 0),
+            text: Place::NONE,
             children: List::new(),
             data,
             kind,
-            source: Source::None,
         }
     }
 
@@ -305,7 +302,7 @@ impl<'a> Context<'a> {
     /// A builder whose text is assembled.
     pub(super) fn builder_format(&mut self, kind: Kind, text: fmt::Arguments<'_>) -> Builder {
         let mut builder = self.builder(kind);
-        (builder.source, builder.text) = self.tree.store_formatted(text);
+        builder.text = self.tree.store_formatted(text);
         builder
     }
 
@@ -403,7 +400,7 @@ impl<'a> Context<'a> {
 
     /// Replace the text of a node under construction.
     pub(super) fn set_text(&mut self, node: &mut Builder, text: &str) {
-        (node.source, node.text) = self.tree.store_str(text);
+        node.text = self.tree.store_str(text);
     }
 
     /// Append a child.
@@ -433,7 +430,6 @@ impl<'a> Context<'a> {
             children,
             data: node.data,
             kind: node.kind,
-            source: node.source,
         })
     }
 
@@ -575,7 +571,7 @@ impl<'t> NodeRef<'t> {
 
     pub(super) fn stored_text(self) -> Option<&'t str> {
         let node = self.stored();
-        self.tree.text_at(node.source, node.text)
+        self.tree.text_at(node.text)
     }
 
     pub(super) fn stored_children(self) -> Children<'t> {

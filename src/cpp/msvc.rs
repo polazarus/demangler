@@ -20,7 +20,7 @@ use core::fmt;
 use crate::budget::ParseLimits;
 
 use super::base::{Base, deref_to_base};
-use super::graph::{ChildIds, List, Pool, Text};
+use super::graph::{List, Pool, Text};
 use super::node::{Kind, NodeRef};
 use super::{Ast, BudgetKind, Dialect, ParseError, ParseErrorKind, decode, decode_payload};
 use crate::arena::NodeId;
@@ -282,8 +282,10 @@ deref_to_base!(Parser);
 
 impl<'a> Parser<'a> {
     fn new(bytes: &'a [u8], limits: ParseLimits, pool: Option<&Pool>) -> Result<Self, ParseError> {
+        let mut base = Base::new(bytes, limits, pool)?;
+        base.graph.flat_scopes = true;
         Ok(Self {
-            base: Base::new(bytes, limits, pool)?,
+            base,
             names: Slots::default(),
             types: Slots::default(),
             in_funclet: false,
@@ -409,20 +411,6 @@ impl<'a> Parser<'a> {
         self.work = self.work.saturating_add(count);
     }
 
-    fn make(
-        &mut self,
-        kind: Kind,
-        text: Option<Text<'_>>,
-        start: usize,
-        children: impl ChildIds,
-    ) -> Result<NodeId, ParseError> {
-        // The printer walks a scope chain's prefix in a loop, so only the
-        // innermost component deepens its stack.
-        let flat_prefix = kind == Kind::NestedName;
-        self.base
-            .make_prefixed(kind, text, start, children, flat_prefix)
-    }
-
     fn node_start(&self, node: NodeId) -> usize {
         self.graph
             .node(node)
@@ -505,7 +493,7 @@ impl<'a> Parser<'a> {
 
     fn check_print_depth(&self, node: NodeId) -> Result<(), ParseError> {
         let limit = super::printer_depth_limit(Dialect::Msvc);
-        if self.graph.node(node).print_depth() > limit {
+        if self.graph.print_depth(node) > limit {
             return Err(self.error(ParseErrorKind::Budget(BudgetKind::ParseDepth)));
         }
         Ok(())

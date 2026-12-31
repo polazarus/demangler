@@ -110,26 +110,12 @@ impl<'a> Base<'a> {
     }
 
     /// Add a node for the bytes from `start` to here.
-    #[cfg(any(feature = "cpp-itanium", feature = "cpp-gnu-v2"))]
     pub fn make(
         &mut self,
         kind: Kind,
         text: Option<Text<'_>>,
         start: usize,
         children: impl ChildIds,
-    ) -> Result<NodeId, ParseError> {
-        self.make_prefixed(kind, text, start, children, false)
-    }
-
-    /// Add a node as [`Self::make`] does. With `flat_prefix`, the printer walks the
-    /// first children in a loop, so only the last one is a level deeper.
-    pub fn make_prefixed(
-        &mut self,
-        kind: Kind,
-        text: Option<Text<'_>>,
-        start: usize,
-        children: impl ChildIds,
-        flat_prefix: bool,
     ) -> Result<NodeId, ParseError> {
         self.nodes += 1;
         if self.nodes > self.limits.nodes {
@@ -143,7 +129,7 @@ impl<'a> Base<'a> {
         } else {
             None
         };
-        Ok(self.graph.push(kind, text, span, children, flat_prefix))
+        Ok(self.graph.push(kind, text, span, children))
     }
 }
 

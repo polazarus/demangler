@@ -174,17 +174,18 @@ fn the_envelope_saturates() {
 
 #[test]
 fn text_is_borrowed_or_copied() {
-    for (input, source) in [
-        (&b"4main"[..], Source::Symbol),
+    for (input, place) in [
+        (&b"4main"[..], Place::symbol(1, 4)),
         // A symbol that is not UTF-8 has no `str` to borrow from.
-        (b"4main\xff", Source::Generated),
+        (b"4main\xff", Place::generated(0, 4)),
     ] {
         let mut context = Context::new(input, SWIFT_DEFAULT_NODES, None);
         let text = core::str::from_utf8(&input[1..5]).unwrap();
-        for (text, source) in [(text, source), ("Swift", Source::Generated)] {
+        let copy = Place::generated(if input.len() == 5 { 0 } else { 4 }, 5);
+        for (text, place) in [(text, place), ("Swift", copy)] {
             let id = leaf(&mut context, text);
             assert_eq!(context.node(id).text(), Some(text));
-            assert_eq!(context.node(id).stored().source, source);
+            assert_eq!(context.node(id).stored().text, place);
         }
         let number = 7;
         let id = context.builder_format(Kind::BuiltinTypeName, format_args!("Int{number}"));

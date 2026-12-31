@@ -3,14 +3,8 @@ use super::*;
 
 /// A pointer to `int`.
 fn pointer(graph: &mut Graph<'_>) -> NodeId {
-    let leaf = graph.push(
-        Kind::BuiltinType,
-        Some(Text::Plain("int")),
-        Some(1..2),
-        [],
-        false,
-    );
-    graph.push(Kind::PointerType, None, None, [leaf], false)
+    let leaf = graph.push(Kind::BuiltinType, Some(Text::Plain("int")), Some(1..2), []);
+    graph.push(Kind::PointerType, None, None, [leaf])
 }
 
 #[test]

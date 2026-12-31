@@ -7,7 +7,7 @@ use super::node::{
     ConstValueKind, Envelope, ImplKind, Kind, Namespace, NodeData, NodeRef, PatternKind, Span,
 };
 use super::v0::{Production, basic_type, number};
-use crate::arena::{self, NodeId, Range, Room, child_list, position};
+use crate::arena::{self, NodeId, Range, Room, child_list};
 
 /// The Rust backend's [`Storage`](arena::Storage).
 #[derive(Debug, Clone, Copy, Default)]
@@ -25,43 +25,9 @@ pub(super) type Tree<'a> = arena::Tree<'a, Rust>;
 
 child_list!(Rust);
 
-/// Where a node's text is: in the symbol, or in the arena if the parser decoded
-/// it. The text of a [`Kind::BasicType`] is neither, but the name of its tag.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Text {
-    /// [`Self::NONE`] has the largest; else [`Self::GENERATED`] is set for text
-    /// in the arena.
-    start: u32,
-    len: u32,
-}
-
-impl Text {
-    /// The node has none.
-    pub(super) const NONE: Self = Self {
-        start: u32::MAX,
-        len: 0,
-    };
-
-    /// Far above any position: an input is at most 16 MiB, and the budgets keep
-    /// decoded text near it.
-    const GENERATED: u32 = 1 << 31;
-
-    /// Bytes of the symbol.
-    pub(super) fn symbol(start: usize, len: usize) -> Self {
-        Self {
-            start: position(start),
-            len: position(len),
-        }
-    }
-
-    /// Bytes the parser decoded into the arena.
-    fn generated(start: usize, len: usize) -> Self {
-        Self {
-            start: position(start) | Self::GENERATED,
-            len: position(len),
-        }
-    }
-}
+/// Where a node's text is. That of a [`Kind::BasicType`] is nowhere, but the name of
+/// its tag.
+pub(super) type Text = arena::Place;
 
 /// The shape of a node's payload. Its number, if any, is read again from the symbol:
 /// see [`number`].
@@ -138,16 +104,8 @@ impl Arena {
             let tag = *symbol.get(node.span.start as usize)?;
             return Some(basic_type(tag)?.as_bytes());
         }
-        let Text { start, len } = node.text;
-        if start == Text::NONE.start {
-            return None;
-        }
-        let (bytes, start) = if start & Text::GENERATED == 0 {
-            (symbol, start)
-        } else {
-            (self.text().as_slice(), start & !Text::GENERATED)
-        };
-        Some(&bytes[start as usize..][..len as usize])
+        let (bytes, range) = node.text.find(symbol, self.text().as_slice())?;
+        Some(&bytes[range])
     }
 }
 
