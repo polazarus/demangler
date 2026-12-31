@@ -17,11 +17,11 @@ impl Storage for Plain {
 fn lists_of_every_length_are_kept_apart() {
     let mut arena = Arena::<Plain>::default();
     arena.clear();
-    let none = arena.join([]);
+    let none = arena.link_siblings([]);
     let ids = [none; 7].map(|node| arena.push(node));
     let lengths = [0, 1, 2, 255, 256, 257, 0, 0xFFFF, 0x1_0000, 0x1_0001, 3];
     let lists = lengths.map(|len| {
-        let list = arena.join(ids.into_iter().cycle().take(len));
+        let list = arena.link_siblings(ids.into_iter().cycle().take(len));
         (len, list)
     });
     for (len, list) in lists {

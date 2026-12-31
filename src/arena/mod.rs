@@ -32,7 +32,6 @@ mod pool;
 mod pool;
 #[cfg(feature = "_cpp")]
 mod siblings;
-#[cfg(any(feature = "_cpp", feature = "rust", feature = "swift"))]
 mod text;
 
 #[cfg(any(
@@ -59,7 +58,6 @@ use pool::Lease;
 pub use pool::{Loan, Pool, SharedPool};
 #[cfg(feature = "_cpp")]
 pub use siblings::Siblings;
-#[cfg(any(feature = "_cpp", feature = "rust", feature = "swift"))]
 pub use text::Place;
 
 #[cfg(target_has_atomic = "ptr")]
@@ -134,6 +132,19 @@ impl Buffer for String {
     fn clear(&mut self) {
         self.clear();
     }
+}
+
+/// For a backend whose parser writes no text.
+#[cfg(any(feature = "kotlin-native", feature = "d"))]
+impl Room for () {
+    fn room(&self) -> usize {
+        0
+    }
+}
+
+#[cfg(any(feature = "kotlin-native", feature = "d"))]
+impl Buffer for () {
+    fn clear(&mut self) {}
 }
 
 /// The position of a node in its [`Arena`].
@@ -346,6 +357,13 @@ impl<'a, S: Storage> Tree<'a, S> {
 
     pub(crate) const fn symbol(&self) -> &'a S::Symbol {
         self.symbol
+    }
+
+    /// The finished tree, without spare memory if the caller seems to keep its
+    /// results.
+    pub(crate) fn settled(mut self) -> Self {
+        self.lease.settle();
+        self
     }
 }
 

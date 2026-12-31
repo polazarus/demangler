@@ -21,7 +21,7 @@ const _: () = assert!(MAX > crate::budget::HARD_EXPANSION_VISITS);
 
 impl<S: Storage> Arena<S> {
     /// Store a list of children, which are nodes of this graph.
-    pub(crate) fn join(&mut self, children: impl IntoIterator<Item = NodeId>) -> Siblings {
+    pub(crate) fn link_siblings(&mut self, children: impl IntoIterator<Item = NodeId>) -> Siblings {
         let start = self.edges.len();
         self.edges.extend(children);
         let len = self.edges.len() - start;
@@ -32,7 +32,7 @@ impl<S: Storage> Arena<S> {
         }
     }
 
-    /// The children stored by [`Self::join`].
+    /// The children stored by [`Self::link_siblings`].
     pub(crate) fn siblings(&self, Siblings { start, count }: Siblings) -> &[NodeId] {
         let [a, b, c] = count;
         let len = u32::from_le_bytes([a, b, c, 0]) as usize;

@@ -14,22 +14,25 @@ use std::hint::black_box;
 
 use demangler::{Demangler, Language};
 
-/// Counts the allocations of the current thread.
+/// Counts the allocations of the current thread, and the bytes it holds.
 struct Counting;
 
 thread_local! {
     static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    static HELD: Cell<usize> = const { Cell::new(0) };
 }
 
 // SAFETY: every call goes to the system allocator unchanged.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         ALLOCATIONS.set(ALLOCATIONS.get() + 1);
+        HELD.set(HELD.get().wrapping_add(layout.size()));
         // SAFETY: the caller upholds the contract of `alloc`.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        HELD.set(HELD.get().wrapping_sub(layout.size()));
         // SAFETY: the caller upholds the contract of `dealloc`.
         unsafe { System.dealloc(pointer, layout) }
     }
@@ -113,6 +116,55 @@ fn a_selection_shares_the_memory() {
         drop(black_box(selection.demangle(symbol).unwrap()));
     }
     assert_eq!(ALLOCATIONS.get(), before);
+}
+
+/// Another thread may have allocated what this one frees, so the count may wrap.
+fn held_since(before: usize) -> usize {
+    HELD.get().wrapping_sub(before)
+}
+
+/// Results that are kept have no spare memory, and leave what they had to the
+/// demangler.
+#[test]
+fn kept_results_leave_the_memory() {
+    let demangler = Demangler::new();
+    let before = HELD.get();
+    let mut kept = Vec::with_capacity(20 * SYMBOLS.len());
+    for _ in 0..20 {
+        for symbol in SYMBOLS {
+            kept.push(demangler.demangle(symbol).unwrap());
+        }
+    }
+    let shared = held_since(before);
+    for (symbol, result) in SYMBOLS.iter().cycle().zip(&kept) {
+        let again = Demangler::new().demangle(symbol).unwrap();
+        assert_eq!(result.to_string(), again.to_string());
+    }
+    drop(kept);
+
+    // The same results from demanglers of their own have the room they grew.
+    let before = HELD.get();
+    let mut kept = Vec::with_capacity(20 * SYMBOLS.len());
+    for _ in 0..20 {
+        for symbol in SYMBOLS {
+            kept.push(Demangler::new().demangle(symbol).unwrap());
+        }
+    }
+    let alone = held_since(before);
+    assert!(shared < alone, "{shared} bytes, not {alone}");
+    drop(kept);
+
+    // One that keeps nothing any more does not copy.
+    let _ = count(&demangler);
+    let _ = count(&demangler);
+    assert_eq!(count(&demangler), 0);
+}
+
+/// The largest tree stored in the result sets the size of all.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn results_are_small() {
+    assert!(size_of::<demangler::Demangled<'_>>() <= 248);
 }
 
 #[test]

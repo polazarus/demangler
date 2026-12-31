@@ -4,11 +4,10 @@
 //! A backend names its [`Vocabulary`], and `plain_nodes` gives it a public
 //! `NodeRef` with the methods every backend's has.
 
-use alloc::vec::Vec;
 use core::fmt::Debug;
 use core::marker::PhantomData;
 
-use super::{Arena, Links, NodeId, Pool, Range, Shareable, Storage, Tree};
+use super::{Arena, Links, NodeId, Place, Pool, Range, Shareable, Storage, Tree};
 
 /// What a backend's nodes are, and what they carry.
 pub trait Vocabulary: Debug + Clone + Copy + Default + Shareable {
@@ -24,7 +23,7 @@ pub struct Plain<V>(PhantomData<V>);
 
 impl<V: Vocabulary> Storage for Plain<V> {
     type Node = Stored<V::Kind, V::Data>;
-    type Text = Vec<u8>;
+    type Text = ();
     type Symbol = [u8];
     type Scratch = Links;
 }
@@ -32,18 +31,12 @@ impl<V: Vocabulary> Storage for Plain<V> {
 /// One stored node.
 #[derive(Debug, Clone, Copy)]
 pub struct Stored<K, D> {
-    /// Bytes of the symbol, or [`NO_TEXT`].
-    text: Range,
+    /// Bytes of the symbol, if any.
+    text: Place,
     pub(crate) children: Range,
     pub(crate) data: D,
     pub(crate) kind: K,
 }
-
-/// An input is at most 16 MiB, so no real text starts here.
-const NO_TEXT: Range = Range {
-    start: u32::MAX,
-    len: 0,
-};
 
 impl<'a, V: Vocabulary> Tree<'a, Plain<V>> {
     /// An empty graph for `symbol`, in memory from `pool` when there is one.
@@ -55,7 +48,7 @@ impl<'a, V: Vocabulary> Tree<'a, Plain<V>> {
 
     /// Store a node with neither text nor children.
     pub(crate) fn leaf(&mut self, kind: V::Kind, data: V::Data) -> NodeId {
-        self.store(kind, data, NO_TEXT, [])
+        self.store(kind, data, Place::NONE, [])
     }
 
     /// Store a node with text, which is part of the symbol.
@@ -70,7 +63,7 @@ impl<'a, V: Vocabulary> Tree<'a, Plain<V>> {
         data: V::Data,
         children: impl IntoIterator<Item = NodeId>,
     ) -> NodeId {
-        self.store(kind, data, NO_TEXT, children)
+        self.store(kind, data, Place::NONE, children)
     }
 
     /// Store a node with text, which is part of the symbol, and children.
@@ -89,14 +82,14 @@ impl<'a, V: Vocabulary> Tree<'a, Plain<V>> {
             start <= self.symbol().len() && text.len() <= self.symbol().len() - start,
             "text from outside the symbol"
         );
-        self.store(kind, data, Range::new(start, text.len()), children)
+        self.store(kind, data, Place::symbol(start, text.len()), children)
     }
 
     fn store(
         &mut self,
         kind: V::Kind,
         data: V::Data,
-        text: Range,
+        text: Place,
         children: impl IntoIterator<Item = NodeId>,
     ) -> NodeId {
         let arena = self.arena_mut();
@@ -116,7 +109,8 @@ impl<'a, V: Vocabulary> Tree<'a, Plain<V>> {
 
     /// The text of the node `id`, if it has any.
     pub(crate) fn text_of(&self, id: NodeId) -> Option<&'a [u8]> {
-        self.symbol().get(self.arena().node(id).text.bounds())
+        let (symbol, start, len) = self.arena().node(id).text.find(self.symbol(), &[])?;
+        symbol.get(start..start + len)
     }
 }
 

@@ -344,7 +344,7 @@ fn parse_counted<'a>(
         } else {
             Encoding::Stable
         },
-        tree,
+        tree: tree.settled(),
         root,
         envelope,
     })

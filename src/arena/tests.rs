@@ -7,18 +7,11 @@ use super::*;
 struct Numbers;
 
 #[cfg(all(debug_assertions, target_has_atomic = "32"))]
-impl Room for () {
-    fn room(&self) -> usize {
-        0
-    }
-}
-
-#[cfg(all(debug_assertions, target_has_atomic = "32"))]
 impl Storage for Numbers {
     type Node = u32;
     type Text = String;
     type Symbol = [u8];
-    type Scratch = ();
+    type Scratch = String;
 }
 
 #[cfg(all(debug_assertions, target_has_atomic = "32"))]

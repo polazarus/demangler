@@ -287,7 +287,7 @@ impl<'a> Ast<'a> {
         let (tree, envelope) = graph.finish(root);
         Self {
             dialect,
-            tree,
+            tree: tree.settled(),
             root,
             envelope,
             has_template_param: false,

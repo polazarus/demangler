@@ -70,6 +70,14 @@ impl<S: Storage> Pool<S> {
         }
     }
 
+    /// True when more results than the pool keeps arenas for seem to be alive.
+    ///
+    /// Every one that has pooled memory holds the pool, and so do the demangler and
+    /// the parse. A wrong guess only costs a copy, or spare room in a few results.
+    fn is_crowded(&self) -> bool {
+        Arc::strong_count(&self.0) > MAX_POOLED + 2
+    }
+
     /// True when a demangler or another result can still use the memory.
     fn is_shared(&self) -> bool {
         Arc::strong_count(&self.0) > 1
@@ -157,6 +165,23 @@ impl<S: Storage> Lease<S> {
             arena,
             pool: pool.cloned(),
         }
+    }
+
+    /// If many results are alive, keep a copy that has no spare room, and give the
+    /// memory that has some back for the next symbol.
+    ///
+    /// A caller that keeps results then holds less, and the next parse need not
+    /// allocate as it grows. One that drops them never pays for a copy.
+    pub(super) fn settle(&mut self) {
+        if !self.pool.as_ref().is_some_and(Pool::is_crowded) {
+            return;
+        }
+        let exact = self.arena.clone();
+        // Dropping it gives the memory back.
+        drop(Self {
+            arena: core::mem::replace(&mut self.arena, exact),
+            pool: self.pool.take(),
+        });
     }
 }
 

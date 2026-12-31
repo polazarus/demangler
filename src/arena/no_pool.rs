@@ -55,4 +55,8 @@ impl<S: Storage> Lease<S> {
     pub(super) const fn new(arena: Arena<S>, _pool: Option<&Pool<S>>) -> Self {
         Self { arena }
     }
+
+    /// There is no pool to give spare memory to.
+    #[expect(clippy::unused_self, reason = "the pool of other targets needs it")]
+    pub(super) const fn settle(&mut self) {}
 }

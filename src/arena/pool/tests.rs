@@ -61,3 +61,28 @@ fn clones_of_a_shared_pool_share_it() {
     // Busy, as when another thread is getting it.
     assert_eq!(first.0.with(|_| first.get().is_none()), Some(true));
 }
+
+/// The first few leases keep their room; the next ones get a copy without any.
+#[test]
+fn leases_settle_when_many_are_alive() {
+    let pool = Pool::<Numbers>::default();
+    let mut leases = Vec::new();
+    for round in 0..3 * MAX_POOLED {
+        let arena = pool.take_arena().unwrap_or_else(|| with_room(64));
+        let mut lease = Lease::new(arena, Some(&pool));
+        lease.arena.clear();
+        let _ = lease.arena.push(7);
+        lease.settle();
+        // Its room went back to the pool, so the next one need not allocate it.
+        let settled = lease.arena.room() < 64;
+        assert_eq!(settled, round > MAX_POOLED);
+        assert_eq!(pool.pooled(), usize::from(settled));
+        assert_eq!(lease.arena.nodes, [7]);
+        leases.push(lease);
+    }
+    assert_eq!(leases.len(), 3 * MAX_POOLED);
+    drop(leases);
+    let mut lease = Lease::new(pool.take_arena().unwrap(), Some(&pool));
+    lease.settle();
+    assert!(lease.arena.room() >= 64, "few are alive again");
+}

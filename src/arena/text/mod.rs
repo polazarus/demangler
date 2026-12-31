@@ -38,6 +38,7 @@ impl Place {
     }
 
     /// Text the parser wrote into the arena.
+    #[cfg(any(test, feature = "_cpp", feature = "rust", feature = "swift"))]
     pub(crate) fn generated(start: usize, len: usize) -> Self {
         Self {
             start: position(start) | Self::GENERATED,

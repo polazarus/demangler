@@ -114,13 +114,13 @@ pub trait ChildIds {
 
 impl<const N: usize> ChildIds for [NodeId; N] {
     fn link(self, tree: &mut Tree<'_>, _: &Scratch) -> Siblings {
-        tree.arena_mut().join(self)
+        tree.arena_mut().link_siblings(self)
     }
 }
 
 impl ChildIds for List {
     fn link(self, tree: &mut Tree<'_>, scratch: &Scratch) -> Siblings {
-        tree.arena_mut().join(scratch.links.iter(self))
+        tree.arena_mut().link_siblings(scratch.links.iter(self))
     }
 }
 

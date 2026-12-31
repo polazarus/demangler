@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Parsed Rust, C++ and Swift names take a fifth to a third less memory.
+- Results that you keep from one `Demangler` take a third to almost half less memory.
 
 ## [0.6.2] - 2026-12-30
 

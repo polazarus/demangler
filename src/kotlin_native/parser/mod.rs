@@ -81,7 +81,11 @@ pub fn parse_bytes<'a>(
             tree.text(kind, NodeData::None, path)
         }
     };
-    Ok(Ast { tree, root, suffix })
+    Ok(Ast {
+        tree: tree.settled(),
+        root,
+        suffix,
+    })
 }
 
 /// Where one parse builds its nodes.

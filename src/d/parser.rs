@@ -40,7 +40,10 @@ pub fn parse_bytes<'a>(
     if symbol.get(base..) == Some(b"_Dmain") {
         let mut tree = Tree::begin(symbol, pool);
         let root = tree.leaf(Kind::Main, NodeData::None);
-        return Ok(Ast { tree, root });
+        return Ok(Ast {
+            tree: tree.settled(),
+            root,
+        });
     }
 
     // A this-adjusting thunk is named `_DThn<offset>_` followed by the mangled
@@ -92,7 +95,7 @@ pub fn parse_bytes<'a>(
         return Err(parser.invalid());
     }
     Ok(Ast {
-        tree: parser.tree,
+        tree: parser.tree.settled(),
         root,
     })
 }

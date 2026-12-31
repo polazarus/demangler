@@ -379,7 +379,7 @@ fn parse_with_scratch<'a>(
         encoding,
         prefix,
         suffix,
-        tree,
+        tree: tree.settled(),
         root,
         instantiating_crate,
     })
