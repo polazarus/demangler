@@ -207,3 +207,34 @@ fn children_are_those_given() {
         assert_eq!(graph.node(parent).child(len), None);
     }
 }
+
+/// The Microsoft parser asks for the depth of nodes while it goes on storing others.
+#[cfg(feature = "cpp-msvc")]
+#[test]
+fn a_cost_asked_for_early_changes_nothing() {
+    let costs = [false, true].map(|early| {
+        let mut graph = Graph::new(b"x", None);
+        graph.flat_scopes = true;
+        let mut chain = leaf(&mut graph, "x");
+        let mut depth = 1;
+        for round in 0..20 {
+            let (first, first_depth) = (chain, depth);
+            let name = leaf(&mut graph, "name");
+            // Only the first child of a nested name is not a level deeper.
+            let kind = [Kind::NestedName, Kind::PointerType][round % 2];
+            depth = if kind == Kind::NestedName {
+                depth.max(2)
+            } else {
+                depth + 1
+            };
+            chain = graph.push(kind, None, None, [chain, name]);
+            if early && round % 3 == 0 {
+                assert_eq!(graph.print_depth(chain), depth);
+                assert_eq!(graph.print_depth(first), first_depth);
+            }
+        }
+        let (_, cost) = graph.finish(chain);
+        (cost.visits, cost.depth, cost.bytes)
+    });
+    assert_eq!(costs[0], costs[1]);
+}

@@ -39,3 +39,6 @@ impl<S: Storage> Arena<S> {
         &self.edges[start as usize..][..len]
     }
 }
+
+#[cfg(test)]
+mod tests;
