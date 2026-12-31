@@ -8,13 +8,14 @@ fn long_trees_keep_every_part_in_order() {
     let mut tree = Long::<u8, (), 3>::new(node(0));
     let mut expected = Vec::new();
     for kind in 1..=10 {
-        assert_eq!(tree.many.is_empty(), expected.len() <= 3);
+        assert_eq!(matches!(tree.parts, Parts::Few { .. }), expected.len() <= 3);
         tree.push(node(kind));
         expected.push(kind);
         let kinds: Vec<u8> = tree.parts().iter().map(|part| part.kind).collect();
         assert_eq!(kinds, expected);
         let copy = tree.clone();
-        assert_eq!(copy.parts().len(), expected.len());
+        let kinds: Vec<u8> = copy.parts().iter().map(|part| part.kind).collect();
+        assert_eq!(kinds, expected);
     }
     assert_eq!(tree.root.kind, 0);
 }

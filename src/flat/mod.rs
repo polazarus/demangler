@@ -70,45 +70,56 @@ impl<'a, K: Copy, D: Copy, const N: usize> Flat<'a, K, D, N> {
 #[derive(Debug, Clone)]
 pub struct Long<'a, K, D, const N: usize> {
     pub(crate) root: Node<'a, K, D>,
-    /// The children, then fillers.
-    few: [Node<'a, K, D>; N],
-    len: usize,
-    /// All of them when there are more than `N`.
-    many: Vec<Node<'a, K, D>>,
+    parts: Parts<'a, K, D, N>,
+}
+
+/// The children of a [`Long`].
+#[cfg(any(feature = "go", feature = "jni", feature = "ada", feature = "delphi"))]
+#[derive(Debug, Clone)]
+enum Parts<'a, K, D, const N: usize> {
+    /// The first `len`, then fillers.
+    Few { nodes: [Node<'a, K, D>; N], len: u8 },
+    /// More than `N`.
+    Many(Vec<Node<'a, K, D>>),
 }
 
 #[cfg(any(feature = "go", feature = "jni", feature = "ada", feature = "delphi"))]
 impl<'a, K: Copy, D: Copy, const N: usize> Long<'a, K, D, N> {
     /// A tree of one node so far.
     pub(crate) const fn new(root: Node<'a, K, D>) -> Self {
+        const { assert!(N < u8::MAX as usize) }
         Self {
             root,
-            few: [root; N],
-            len: 0,
-            many: Vec::new(),
+            parts: Parts::Few {
+                nodes: [root; N],
+                len: 0,
+            },
         }
     }
 
     /// Add a child after the others.
     pub(crate) fn push(&mut self, part: Node<'a, K, D>) {
-        if let Some(slot) = self.few.get_mut(self.len) {
-            *slot = part;
-            self.len += 1;
-            return;
+        match &mut self.parts {
+            Parts::Few { nodes, len } => {
+                if let Some(slot) = nodes.get_mut(usize::from(*len)) {
+                    *slot = part;
+                    *len += 1;
+                    return;
+                }
+                let mut many = Vec::with_capacity(2 * N);
+                many.extend_from_slice(nodes);
+                many.push(part);
+                self.parts = Parts::Many(many);
+            }
+            Parts::Many(many) => many.push(part),
         }
-        if self.many.is_empty() {
-            self.many.reserve(2 * N);
-            self.many.extend_from_slice(&self.few);
-        }
-        self.many.push(part);
     }
 
     /// The children of the root.
     pub(crate) fn parts(&self) -> &[Node<'a, K, D>] {
-        if self.many.is_empty() {
-            self.few.get(..self.len).unwrap_or_default()
-        } else {
-            &self.many
+        match &self.parts {
+            Parts::Few { nodes, len } => nodes.get(..usize::from(*len)).unwrap_or_default(),
+            Parts::Many(many) => many,
         }
     }
 }
