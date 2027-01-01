@@ -477,8 +477,9 @@ pub(super) struct List(usize);
 /// The envelope of a node from its text length, the lifetimes it binds and its
 /// children's envelopes.
 ///
-/// Node text can expand to [`ESCAPED_BYTE_FACTOR`] bytes per input byte, each kind
-/// contributes a fixed [`syntax_bytes`] charge and a `for<...>` binder adds its own. The
+/// Node text can expand to [`ESCAPED_BYTE_FACTOR`] bytes per input byte, a literal's
+/// to [`ESCAPED_LITERAL_FACTOR`], each kind contributes a fixed [`syntax_bytes`] charge and
+/// a `for<...>` binder adds its own. The
 /// vendor suffix is printed outside the tree and is bounded by the input budget.
 pub(super) fn envelope(
     kind: Kind,
@@ -486,8 +487,13 @@ pub(super) fn envelope(
     bound: u64,
     children: impl Iterator<Item = Envelope>,
 ) -> Envelope {
+    let factor = if kind == Kind::ConstValue {
+        ESCAPED_LITERAL_FACTOR
+    } else {
+        ESCAPED_BYTE_FACTOR
+    };
     let own = Envelope::leaf(
-        text.saturating_mul(ESCAPED_BYTE_FACTOR)
+        text.saturating_mul(factor)
             .saturating_add(syntax_bytes(kind))
             .saturating_add(binder_bytes(bound)),
     );
@@ -497,9 +503,19 @@ pub(super) fn envelope(
 /// Bytes one input byte can render as: `\xNN` for a byte that is not UTF-8.
 const ESCAPED_BYTE_FACTOR: usize = 4;
 
-/// Rendered bytes a `for<...>` binder writes per bound lifetime, including its
-/// `, ` separator; the binder's `for<` and `> ` are part of the node charge.
-const BINDER_LIFETIME_BYTES: usize = 4;
+/// Bytes one byte of a literal can render as: `\u{1f}` for a control character.
+const ESCAPED_LITERAL_FACTOR: usize = 6;
+
+/// Rendered bytes of the `for<` and `> ` of a binder.
+const BINDER_BYTES: usize = 6;
+
+/// Rendered bytes a binder writes per bound lifetime: `'_`, the digits and `, `.
+///
+/// Eight digits are enough: a tree with more lifetimes is above the hard limit of
+/// [`crate::Budget::with_expansion_bytes`] with this charge.
+const BINDER_LIFETIME_BYTES: usize = 12;
+
+const _: () = assert!(crate::budget::HARD_EXPANSION_BYTES / BINDER_LIFETIME_BYTES < 100_000_000);
 
 /// Fixed rendered bytes charged for one node's own syntax.
 ///
@@ -550,9 +566,13 @@ const fn syntax_bytes(kind: Kind) -> usize {
 
 /// Rendered bytes a `for<...>` binder of `bound` lifetimes writes.
 fn binder_bytes(bound: u64) -> usize {
+    if bound == 0 {
+        return 0;
+    }
     usize::try_from(bound)
         .unwrap_or(usize::MAX)
         .saturating_mul(BINDER_LIFETIME_BYTES)
+        .saturating_add(BINDER_BYTES)
 }
 
 #[cfg(test)]

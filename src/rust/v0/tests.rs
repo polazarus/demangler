@@ -360,6 +360,17 @@ fn forward_backrefs_are_rejected() {
     );
 }
 
+/// A back reference can be under other binders than the type it names, which
+/// prints the lifetime of each place.
+#[test]
+fn backrefs_keep_their_lifetimes_bound() {
+    check(
+        "_RMC0TFG_RL0_hEuFG0_B6_EuE",
+        "<(for<'a> fn(&'a u8), for<'a, 'b> fn(&'b u8))>",
+        "<(for<'a> fn(&'a u8), for<'a, 'b> fn(&'b u8))>",
+    );
+}
+
 #[test]
 fn fn_pointers() {
     check("_RMC0FhEu", "<fn(u8)>", "<fn(u8)>");
@@ -489,6 +500,13 @@ fn malformed_fn_and_dyn_symbols_are_rejected() {
         "_RMC0DC3fooE",
         // A lifetime index above the binder depth is not printable.
         "_RMC0FG_RL1_hEu",
+        // A back reference, outside the binder of the lifetime it names.
+        "_RMC0TFG_RL0_hEuB6_E",
+        // Neither an ABI nor the name of a binding has a disambiguator.
+        "_RMC0FKs_1ChEu",
+        "_RMC0DC3foops_1ahEL_",
+        // An or-pattern has at least one pattern.
+        "_RMC0WhOE",
     ] {
         assert!(
             matches!(parse_pooled(symbol.as_bytes(), crate::Budget::new(), None).unwrap_err(), e if e.budget_kind().is_none()),

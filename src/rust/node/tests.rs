@@ -45,6 +45,11 @@ fn print_bytes_cover_rendered_bytes() {
         "_ZN3foo17h05af221e174051e9E",
         "_RIC0Kanb_E",
         "_RNvNtCs1234_4test3foo3bar",
+        // Binders, and lifetimes past `'z`.
+        "_RMC0FG_Eu",
+        "_RMC0FGzz_Eu",
+        // A literal of control characters.
+        "_RIC0Ke01010101010101010101010101010101_E",
     ] {
         let ast =
             parse_pooled(symbol.as_bytes(), crate::Budget::new(), None).unwrap_or_else(|error| {

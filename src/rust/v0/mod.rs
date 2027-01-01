@@ -41,6 +41,17 @@ pub(super) enum Production {
     Const,
 }
 
+/// A production that was parsed, for the back references to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CachedNode {
+    production: Production,
+    node: NodeId,
+    /// The absolute offset after the production.
+    end: usize,
+    /// How many lifetimes bound around the production it can name.
+    lifetimes: u64,
+}
+
 /// A v0 symbol split into its root path, instantiating crate and end offset.
 pub(super) struct Parsed {
     /// The demangled root path.
@@ -316,9 +327,11 @@ struct Parser<'a, 's, 'p> {
     /// The latest node parsed at an offset; see [`Scratch::cache`]. A cache hit
     /// must advance the cursor, otherwise a caller parsing at an already-seen
     /// offset would stop making progress.
-    cache: &'p mut Vec<(Production, NodeId, usize)>,
+    cache: &'p mut Vec<CachedNode>,
     /// Late-bound lifetimes in scope for the current production.
     binder_depth: u64,
+    /// Binder depth outside the outermost lifetime that the current production names.
+    outermost: u64,
 }
 
 impl<'a, 's, 'p> Parser<'a, 's, 'p> {
@@ -365,6 +378,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
             cached,
             cache,
             binder_depth: 0,
+            outermost: 0,
         })
     }
 
@@ -543,6 +557,14 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
         })
     }
 
+    /// An `undisambiguated-identifier`.
+    fn plain_ident(&mut self) -> Result<Ident, ParseError> {
+        if self.peek() == Some(b's') {
+            return Err(self.invalid());
+        }
+        self.ident()
+    }
+
     /// An `identifier`: optional disambiguator, then the name.
     fn ident(&mut self) -> Result<Ident, ParseError> {
         let start = self.input.checkpoint();
@@ -607,20 +629,32 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
         self.builder.charge(1)?;
         let start = self.pos();
         let checkpoint = self.input.checkpoint();
-        if let Some(&(cached, node, end)) = self.cached_at(start)
-            && cached == production
+        if let Some(&parsed) = self.cached_at(start)
+            && parsed.production == production
         {
-            let skip = end.checked_sub(start).ok_or_else(|| self.invalid())?;
+            // A back reference can be under fewer binders than what it names.
+            let outermost = self.binder_depth.checked_sub(parsed.lifetimes);
+            let outermost = outermost.ok_or_else(|| self.invalid())?;
+            self.outermost = self.outermost.min(outermost);
+            let skip = parsed.end.checked_sub(start);
+            let skip = skip.ok_or_else(|| self.invalid())?;
             let _ = self.input.advance(skip)?;
-            return Ok(node);
+            return Ok(parsed.node);
         }
+        let outermost = core::mem::replace(&mut self.outermost, self.binder_depth);
         let node = match production {
             Production::Path => self.path_inner(checkpoint)?,
             Production::Type => self.type_inner(checkpoint)?,
             Production::Const => self.const_inner(checkpoint)?,
         };
-        let end = self.pos();
-        self.remember(start, (production, node, end));
+        let parsed = CachedNode {
+            production,
+            node,
+            end: self.pos(),
+            lifetimes: self.binder_depth.saturating_sub(self.outermost),
+        };
+        self.outermost = self.outermost.min(outermost);
+        self.remember(start, parsed);
         Ok(node)
     }
 
@@ -628,7 +662,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
     ///
     /// Another production at the same offset replaces the entry, so the cache
     /// never outgrows the input.
-    fn remember(&mut self, start: usize, entry: (Production, NodeId, usize)) {
+    fn remember(&mut self, start: usize, entry: CachedNode) {
         let Some(slot) = self.cached.get_mut(start) else {
             return;
         };
@@ -644,7 +678,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
     }
 
     /// The latest production parsed at the absolute offset `start`.
-    fn cached_at(&self, start: usize) -> Option<&(Production, NodeId, usize)> {
+    fn cached_at(&self, start: usize) -> Option<&CachedNode> {
         let entry = usize::try_from(*self.cached.get(start)?).ok()?;
         self.cache.get(entry.checked_sub(1)?)
     }
@@ -756,9 +790,9 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
     fn lifetime(&mut self) -> Result<NodeId, ParseError> {
         let start = self.pos().saturating_sub(1);
         let index = self.integer_62()?;
-        if index > self.binder_depth {
-            return Err(self.invalid());
-        }
+        let outermost = self.binder_depth.checked_sub(index);
+        let outermost = outermost.ok_or_else(|| self.invalid())?;
+        self.outermost = self.outermost.min(outermost);
         let span = Self::span_of(start, self.pos());
         self.node(
             Kind::Lifetime,
@@ -919,7 +953,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
             } else {
                 // An ABI name is a plain identifier: the reference rejects an
                 // empty name and a punycode one.
-                let ident = self.ident()?;
+                let ident = self.plain_ident()?;
                 if ident.is_empty || ident.punycode {
                     return Err(self.invalid());
                 }
@@ -990,7 +1024,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
             if !self.eat(b'p') {
                 break;
             }
-            let ident = self.ident()?;
+            let ident = self.plain_ident()?;
             let name = self.node(
                 Kind::Ident,
                 ident.text,
@@ -1029,9 +1063,13 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
             }
             b'O' => {
                 self.push_depth()?;
-                while !self.eat(b'E') {
+                // At least one pattern, like the reference.
+                loop {
                     let child = self.pattern()?;
                     self.builder.push(child);
+                    if self.eat(b'E') {
+                        break;
+                    }
                 }
                 self.pop_depth();
                 PatternKind::Or

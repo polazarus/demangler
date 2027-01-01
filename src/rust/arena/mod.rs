@@ -6,7 +6,7 @@ use core::fmt;
 use super::node::{
     ConstValueKind, ImplKind, Kind, Namespace, NodeData, NodeRef, PatternKind, Span, envelope,
 };
-use super::v0::{Production, basic_type, number};
+use super::v0::{CachedNode, basic_type, number};
 use crate::arena::{self, Envelope, NodeId, Range, Room, child_list};
 
 /// The Rust backend's [`Storage`](arena::Storage).
@@ -146,7 +146,7 @@ pub struct Scratch {
     pub(super) cached: Vec<u32>,
     /// The latest node parsed at each offset that has one, with the offset just
     /// past the production.
-    pub(super) cache: Vec<(Production, NodeId, usize)>,
+    pub(super) cache: Vec<CachedNode>,
     /// The elements of a legacy path.
     pub(super) elements: Vec<Span>,
     /// What each node costs to print.
