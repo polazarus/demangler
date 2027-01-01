@@ -537,6 +537,9 @@ pub fn strip_linker_suffixes(name: &[u8], scheme: Scheme) -> &[u8] {
 /// holds.
 pub fn strip_thin_lto_bytes(name: &[u8]) -> &[u8] {
     const LLVM: &[u8] = b".llvm.";
+    if !crate::parse::has_byte(name, b'.') {
+        return name;
+    }
     let Some(index) = crate::parse::find(name, LLVM) else {
         return name;
     };
@@ -560,6 +563,9 @@ pub fn strip_thin_lto_bytes(name: &[u8]) -> &[u8] {
 
 /// Strip a GNU symbol-version `@`/`@@` suffix from a byte string.
 pub fn strip_version_suffix_bytes(name: &[u8]) -> &[u8] {
+    if !crate::parse::has_byte(name, b'@') {
+        return name;
+    }
     let Some(index) = name.iter().position(|byte| *byte == b'@') else {
         return name;
     };

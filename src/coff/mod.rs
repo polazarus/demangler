@@ -656,6 +656,10 @@ fn parse_vectorcall(input: &[u8]) -> Option<(&[u8], u16)> {
 }
 
 fn split_at_stack(input: &[u8]) -> Option<(&[u8], u16)> {
+    // Few names end in a number, and the search reads the others whole.
+    if !input.last()?.is_ascii_digit() {
+        return None;
+    }
     let index = input.iter().rposition(|byte| *byte == b'@')?;
     let symbol = input.get(..index)?;
     let suffix = input.get(index + 1..)?;

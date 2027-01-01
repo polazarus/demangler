@@ -1,4 +1,4 @@
-use crate::scheme::Scheme;
+use crate::scheme::{SCHEME_COUNT, Scheme};
 
 /// Maximum accepted input length in bytes.
 ///
@@ -313,6 +313,14 @@ impl Budget {
     /// [`Limit::Unbounded`].
     #[must_use]
     pub(crate) fn effective(self, scheme: Scheme) -> EffectiveBudget {
+        if self == Self::new() {
+            return DEFAULTS[scheme as usize];
+        }
+        self.resolve(scheme)
+    }
+
+    /// [`Self::effective`], computed.
+    const fn resolve(self, scheme: Scheme) -> EffectiveBudget {
         let default = scheme.default_overrides();
         let hard = scheme.hard_budget();
         EffectiveBudget {
@@ -406,17 +414,38 @@ fn limit(dimension: Option<Limit>, default: Option<usize>, hard: Option<Limit>) 
 }
 
 /// Clamp one dimension against the scheme's default and hard cap.
-fn clamp_limit(over: Option<usize>, default: Option<usize>, hard: Option<Limit>) -> Option<Limit> {
-    match hard {
-        None => None,
-        Some(Limit::Unbounded) => Some(Limit::Unbounded),
-        // Every bounded hard cap has a default (checked by the policy-table
-        // test), so `over.or(default)` is always set here.
-        Some(Limit::Bounded(ceiling)) => over
-            .or(default)
-            .map(|requested| Limit::Bounded(requested.min(ceiling))),
+const fn clamp_limit(
+    over: Option<usize>,
+    default: Option<usize>,
+    hard: Option<Limit>,
+) -> Option<Limit> {
+    let ceiling = match hard {
+        Some(Limit::Bounded(ceiling)) => ceiling,
+        Some(Limit::Unbounded) | None => return hard,
+    };
+    // Every bounded hard cap has a default (checked by the policy-table test), so
+    // there is always a value here.
+    match (over, default) {
+        (Some(value), _) | (None, Some(value)) => Some(Limit::Bounded(if value < ceiling {
+            value
+        } else {
+            ceiling
+        })),
+        (None, None) => None,
     }
 }
+
+/// What the default [`Budget`] allows each scheme, in the order of [`Scheme::ALL`].
+static DEFAULTS: [EffectiveBudget; SCHEME_COUNT] = {
+    let mut budgets = [Budget::new().resolve(Scheme::Unknown); SCHEME_COUNT];
+    let mut index = 0;
+    while index < SCHEME_COUNT {
+        let scheme = Scheme::ALL[index];
+        budgets[scheme as usize] = Budget::new().resolve(scheme);
+        index += 1;
+    }
+    budgets
+};
 
 /// Build a [`Budget`] from its four parser dimensions.
 ///

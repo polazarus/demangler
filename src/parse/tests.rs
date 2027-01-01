@@ -5,7 +5,7 @@ use super::cursor::{Cursor, Limits, State};
 use super::error::{Fail, FailKind, FailMode};
 use super::escape::{Escape, write_escaped};
 use super::output_tests::LimitedWriter;
-use super::search::{find, rfind};
+use super::search::{find, has_byte, rfind};
 use super::span::Span;
 
 fn make_state(work: u32) -> State {
@@ -275,6 +275,21 @@ fn clone_suffixes_are_split_from_the_end() {
     write_clone_suffix(&mut out, "").unwrap();
     write_clone_suffix(&mut out, ".cold").unwrap();
     assert_eq!(out, " (.cold)");
+}
+
+#[test]
+fn bytes_are_found_at_every_offset() {
+    for len in 0..70 {
+        let mut text = std::vec![b'a'; len];
+        assert!(!has_byte(&text, b'@'));
+        for at in (0..len).rev() {
+            text[at] = b'@';
+            assert!(has_byte(&text, b'@'));
+            assert_eq!(find(&text, b"@"), Some(at));
+        }
+    }
+    assert_eq!(find(b"..ll.llvm.1", b".llvm."), Some(4));
+    assert_eq!(find(b".llvm", b".llvm."), None);
 }
 
 #[cfg(any(feature = "rust", feature = "swift"))]

@@ -1930,7 +1930,7 @@ struct Printer<'a> {
 }
 
 impl<'a> Printer<'a> {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             buf: PrintBuffer::new(),
             own: None,

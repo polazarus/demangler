@@ -5,6 +5,18 @@
 //! has no useful offset and is reported as absent; that also keeps a
 //! zero-width `slice::windows` call, which panics, out of every caller.
 
+/// True when `byte` is in `haystack`, which is likely not.
+///
+/// A loop that does not stop early is one that the compiler turns into vector
+/// instructions, so a miss costs a fraction of a search.
+#[expect(
+    clippy::needless_bitwise_bool,
+    reason = "a lazy operator would be a branch for each byte"
+)]
+pub fn has_byte(haystack: &[u8], byte: u8) -> bool {
+    haystack.iter().fold(false, |found, b| found | (*b == byte))
+}
+
 /// Byte offset of the first occurrence of `needle` in `haystack`.
 ///
 /// Returns `None` for an empty needle or one longer than `haystack`.

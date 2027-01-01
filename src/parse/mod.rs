@@ -78,7 +78,7 @@ pub use escape::{Escape, write_escaped};
 pub use output_tests::LimitedWriter;
 #[cfg(any(feature = "rust", feature = "swift"))]
 pub use punycode::decode_punycode;
-pub use search::{find, rfind};
+pub use search::{find, has_byte, rfind};
 pub use span::Span;
 #[cfg(any(
     feature = "_cpp",

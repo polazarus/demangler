@@ -5,12 +5,35 @@ use crate::result::Demangled;
 use crate::scheme::{Language, Scheme};
 use crate::selection::Selection;
 
-/// Report a backend failure for `scheme` as the crate's error.
+/// Turn the parse of a backend with one scheme into the result.
 #[cfg(feature = "_any")]
-fn parse_error(scheme: Scheme, failure: impl Into<crate::ParseError>) -> Error {
-    Error::Parse {
-        scheme,
-        error: failure.into(),
+fn finish<'a>(
+    scheme: Scheme,
+    parsed: Result<impl Into<crate::result::Text<'a>>, crate::ParseError>,
+) -> Result<Demangled<'a>, Error> {
+    match parsed {
+        Ok(tree) => Ok(Demangled::parsed(scheme, tree)),
+        Err(error) => Err(Error::Parse { scheme, error }),
+    }
+}
+
+/// [`finish`] for a backend with several schemes: the tree has to be of `scheme`, and
+/// an error is the backend's own only for a name that `may_be` of it.
+#[cfg(any(feature = "rust", feature = "swift"))]
+fn finish_exact<'a, T: Into<crate::result::Text<'a>>>(
+    scheme: Scheme,
+    parsed: Result<T, crate::ParseError>,
+    scheme_of: impl FnOnce(&T) -> Scheme,
+    may_be: impl FnOnce() -> bool,
+) -> Result<Demangled<'a>, Error> {
+    match parsed {
+        Ok(tree) if scheme_of(&tree) != scheme => {
+            Err(Error::parse(scheme, crate::ParseErrorKind::NotThisScheme))
+        }
+        Err(error) if error.budget_kind().is_none() && !may_be() => {
+            Err(Error::parse(scheme, crate::ParseErrorKind::NotThisScheme))
+        }
+        parsed => finish(scheme, parsed),
     }
 }
 
@@ -64,9 +87,8 @@ impl Demangler {
     ///
     /// The budget is resolved per scheme: an override is clamped to the hard
     /// cap of the scheme being demangled, and an unset dimension keeps that
-    /// scheme's default. Every backend enforces the resolved values, so a
-    /// configured budget is never bypassed by the detected path: a tree that
-    /// detection kept is parsed again unless the budget is the default one.
+    /// scheme's default. Every backend enforces the resolved values, and so does
+    /// the detection of a scheme that takes a parse.
     #[must_use]
     pub const fn with_budget(budget: Budget) -> Self {
         Self {
@@ -324,6 +346,10 @@ impl Demangler {
     }
 
     /// Dispatch a detection result, reusing a tree that detection parsed.
+    #[cfg_attr(
+        not(feature = "_any"),
+        expect(clippy::needless_pass_by_value, reason = "it may hold a tree")
+    )]
     fn demangle_detection<'a>(
         &self,
         detection: crate::detection::Detection<'a>,
@@ -332,27 +358,33 @@ impl Demangler {
         let crate::detection::Detection {
             scheme,
             symbol,
+            #[cfg(feature = "_any")]
             parse_symbol,
+            #[cfg(feature = "_any")]
+            probed,
+            #[cfg(feature = "_any")]
             parsed,
             #[cfg(feature = "coff")]
             decoration,
+            ..
         } = detection;
-        let result = match parsed {
-            // Detection parsed the symbol with both linker suffixes stripped.
-            Some(parsed) => {
-                // Detection may have found this tree with the default budget, so
-                // it is kept only when that is the configured one.
-                let result = if self.budget == Budget::default() {
-                    self.dispatch_parsed(scheme, parsed, parse_symbol, allow_rust_fallback)?
-                } else {
-                    self.dispatch_stripped(scheme, parse_symbol, allow_rust_fallback)?
-                };
-                result.with_linker_split(crate::scheme::split_linker_suffixes(
-                    symbol,
-                    crate::scheme::SuffixRule::Both,
-                ))
-            }
-            None => self.dispatch_bytes(scheme, symbol, allow_rust_fallback)?,
+        #[cfg(not(feature = "_any"))]
+        let result = self.dispatch_bytes(scheme, symbol, allow_rust_fallback)?;
+        #[cfg(feature = "_any")]
+        let result = if probed {
+            let result = match parsed {
+                Some(tree) => {
+                    self.dispatch_parsed(scheme, tree, parse_symbol, allow_rust_fallback)?
+                }
+                None => self.dispatch_stripped(scheme, parse_symbol, allow_rust_fallback)?,
+            };
+            // Detection parses a symbol with both linker suffixes stripped.
+            result.with_linker_split(crate::scheme::split_linker_suffixes(
+                symbol,
+                crate::scheme::SuffixRule::Both,
+            ))
+        } else {
+            self.dispatch_bytes(scheme, symbol, allow_rust_fallback)?
         };
         #[cfg(feature = "coff")]
         if let Some(decoration) = decoration {
@@ -361,52 +393,34 @@ impl Demangler {
         Ok(result)
     }
 
-    /// Dispatch a tree that detection parsed with the budget of this demangler.
-    ///
-    /// The legacy C++/Swift parses and the D/OCaml/Delphi/JNI prefilters
-    /// retain their trees, so the detected path parses each symbol once. Go,
-    /// Objective-C and Kotlin/Native detection is shape-only and retains none.
+    /// Turn a tree that detection parsed with the budget of this demangler into the
+    /// result for `scheme`.
+    #[cfg(feature = "_any")]
     #[cfg_attr(
-        not(feature = "cpp-gnu-v2"),
-        allow(
-            unused_variables,
+        not(feature = "_cpp"),
+        expect(
             clippy::unused_self,
-            clippy::needless_pass_by_value,
-            clippy::missing_const_for_fn,
-            reason = "most are for the C++ arm, and some builds keep no tree at all"
+            clippy::unnecessary_wraps,
+            reason = "only a C++ tree may still be rejected"
         )
     )]
     fn dispatch_parsed<'a>(
         &self,
         scheme: Scheme,
-        parsed: crate::detection::Parsed<'a>,
+        tree: crate::result::Text<'a>,
         parse_symbol: &'a [u8],
         allow_rust_fallback: bool,
     ) -> Result<Demangled<'a>, Error> {
-        match parsed {
-            #[cfg(feature = "cpp-gnu-v2")]
-            crate::detection::Parsed::Cpp(parsed) => {
-                self.finish_cpp(scheme, Ok(parsed), parse_symbol, allow_rust_fallback)
+        #[cfg(feature = "_cpp")]
+        let tree = match tree {
+            crate::result::Text::Cpp(tree) => {
+                return self.finish_cpp(scheme, Ok(tree), parse_symbol, allow_rust_fallback);
             }
-            #[cfg(feature = "swift")]
-            crate::detection::Parsed::Swift(parsed) => Ok(Demangled::parsed(scheme, parsed)),
-            #[cfg(feature = "d")]
-            crate::detection::Parsed::D(parsed) => finish_d(parsed),
-            #[cfg(feature = "ocaml")]
-            crate::detection::Parsed::OCaml(parsed) => Ok(Demangled::parsed(scheme, parsed)),
-            #[cfg(feature = "delphi")]
-            crate::detection::Parsed::Delphi(parsed) => Ok(Demangled::parsed(scheme, parsed)),
-            #[cfg(feature = "jni")]
-            crate::detection::Parsed::Jni(parsed) => Ok(Demangled::parsed(scheme, parsed)),
-            #[allow(
-                unreachable_patterns,
-                reason = "reachable when a backend feature is disabled"
-            )]
-            _ => Err(Error::parse(
-                Scheme::Unknown,
-                crate::ParseErrorKind::Invalid,
-            )),
-        }
+            tree => tree,
+        };
+        #[cfg(not(feature = "_cpp"))]
+        let _ = (parse_symbol, allow_rust_fallback);
+        Ok(Demangled::parsed(scheme, tree))
     }
 
     /// Turn a C++ parse of `symbol` into the result for `scheme`.
@@ -427,7 +441,7 @@ impl Demangler {
         let cpp_error = match parsed {
             Ok(parsed) if crate::scheme::scheme_for_cpp_dialect(parsed.dialect()) == scheme => {
                 match parsed.printable(self.effective_budget(scheme)) {
-                    Ok(()) => return Ok(Demangled::parsed(scheme, parsed)),
+                    Ok(()) => return finish(scheme, Ok(parsed)),
                     Err(error) => Some(error),
                 }
             }
@@ -444,7 +458,7 @@ impl Demangler {
         Err(match cpp_error {
             // The parser that the prefix selects may be another scheme's.
             Some(error) if error.budget_kind().is_some() || crate::cpp::may_be(symbol, scheme) => {
-                parse_error(scheme, error)
+                Error::Parse { scheme, error }
             }
             _ => Error::parse(scheme, crate::ParseErrorKind::NotThisScheme),
         })
@@ -502,10 +516,6 @@ impl Demangler {
 
     /// Dispatch a symbol whose linker suffixes [`Self::dispatch_bytes`]
     /// stripped by the scheme's [`SuffixRule`](crate::scheme::SuffixRule).
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per scheme the dispatch routes"
-    )]
     #[cfg_attr(
         not(feature = "_any"),
         expect(clippy::unused_self, reason = "no parsing backend is compiled")
@@ -516,31 +526,22 @@ impl Demangler {
         stripped: &'a [u8],
         allow_rust_fallback: bool,
     ) -> Result<Demangled<'a>, Error> {
-        let symbol = stripped;
-        #[cfg(not(all(feature = "rust", feature = "_cpp")))]
+        #[cfg(not(feature = "_cpp"))]
         let _ = allow_rust_fallback;
+        #[cfg(feature = "_any")]
+        let budget = self.effective_budget(scheme);
         match scheme {
-            Scheme::C | Scheme::Unknown => core::str::from_utf8(symbol).map_or_else(
-                |_| Ok(Demangled::bytes(scheme, symbol)),
+            Scheme::C | Scheme::Unknown => core::str::from_utf8(stripped).map_or_else(
+                |_| Ok(Demangled::bytes(scheme, stripped)),
                 |text| Ok(Demangled::plain(scheme, text)),
             ),
             #[cfg(feature = "rust")]
-            Scheme::RustLegacy | Scheme::RustV0 => {
-                match self.parse_rust(stripped, self.effective_budget(scheme)) {
-                    Ok(parsed)
-                        if crate::scheme::scheme_for_rust_encoding(parsed.encoding()) == scheme =>
-                    {
-                        Ok(Demangled::parsed(scheme, parsed))
-                    }
-                    Err(error)
-                        if error.budget_kind().is_some()
-                            || crate::rust::may_be(stripped, scheme) =>
-                    {
-                        Err(parse_error(scheme, error))
-                    }
-                    _ => Err(Error::parse(scheme, crate::ParseErrorKind::NotThisScheme)),
-                }
-            }
+            Scheme::RustLegacy | Scheme::RustV0 => finish_exact(
+                scheme,
+                self.parse_rust(stripped, budget),
+                |tree| crate::scheme::scheme_for_rust_encoding(tree.encoding()),
+                || crate::rust::may_be(stripped, scheme),
+            ),
             #[cfg(feature = "_cpp")]
             Scheme::CppItanium
             | Scheme::CppMsvc
@@ -548,91 +549,63 @@ impl Demangler {
             | Scheme::CppArm
             | Scheme::CppEdg
             | Scheme::CppHp => {
-                let parsed = crate::cpp::parse_pooled(
-                    stripped,
-                    self.effective_budget(scheme),
-                    self.pools.cpp.get().as_ref(),
-                );
+                let parsed =
+                    crate::cpp::parse_pooled(stripped, budget, self.pools.cpp.get().as_ref());
                 self.finish_cpp(scheme, parsed, stripped, allow_rust_fallback)
             }
             #[cfg(feature = "swift")]
-            Scheme::SwiftStable | Scheme::SwiftLegacy => {
-                match crate::swift::parse_pooled(
-                    stripped,
-                    self.effective_budget(scheme),
-                    self.pools.swift.get().as_ref(),
-                ) {
-                    Ok(parsed)
-                        if crate::scheme::scheme_for_swift_encoding(parsed.encoding())
-                            == scheme =>
-                    {
-                        Ok(Demangled::parsed(scheme, parsed))
-                    }
-                    Err(error)
-                        if error.budget_kind().is_some()
-                            || crate::swift::may_be(stripped, scheme) =>
-                    {
-                        Err(parse_error(scheme, error))
-                    }
-                    _ => Err(Error::parse(scheme, crate::ParseErrorKind::NotThisScheme)),
-                }
-            }
+            Scheme::SwiftStable | Scheme::SwiftLegacy => finish_exact(
+                scheme,
+                crate::swift::parse_pooled(stripped, budget, self.pools.swift.get().as_ref()),
+                |tree| crate::scheme::scheme_for_swift_encoding(tree.encoding()),
+                || crate::swift::may_be(stripped, scheme),
+            ),
             #[cfg(feature = "go")]
-            Scheme::Go => crate::go::parse_bytes_with_budget(symbol, self.effective_budget(scheme))
-                .map(|parsed| Demangled::parsed(scheme, parsed))
-                .map_err(|error| parse_error(scheme, error)),
+            Scheme::Go => finish(scheme, crate::go::parse_bytes_with_budget(stripped, budget)),
             #[cfg(feature = "kotlin-native")]
-            Scheme::KotlinNative => crate::kotlin_native::parse_pooled(
-                stripped,
-                self.effective_budget(scheme),
-                self.pools.kotlin_native.get().as_ref(),
-            )
-            .map(|parsed| Demangled::parsed(scheme, parsed))
-            .map_err(|error| parse_error(scheme, error)),
+            Scheme::KotlinNative => finish(
+                scheme,
+                crate::kotlin_native::parse_pooled(
+                    stripped,
+                    budget,
+                    self.pools.kotlin_native.get().as_ref(),
+                ),
+            ),
             #[cfg(feature = "d")]
-            Scheme::D => crate::d::parse_pooled(
-                symbol,
-                self.effective_budget(scheme),
-                self.pools.d.get().as_ref(),
-            )
-            .map_err(|error| parse_error(scheme, error))
-            .and_then(finish_d),
+            Scheme::D => finish(
+                scheme,
+                crate::d::parse_pooled(stripped, budget, self.pools.d.get().as_ref()),
+            ),
             #[cfg(feature = "jni")]
-            Scheme::Jni => {
-                crate::jni::parse_bytes_with_budget(stripped, self.effective_budget(scheme))
-                    .map(|parsed| Demangled::parsed(scheme, parsed))
-                    .map_err(|error| parse_error(scheme, error))
-            }
+            Scheme::Jni => finish(
+                scheme,
+                crate::jni::parse_bytes_with_budget(stripped, budget),
+            ),
             #[cfg(feature = "ada")]
-            Scheme::Ada => {
-                crate::ada::parse_bytes_with_budget(symbol, self.effective_budget(scheme))
-                    .map(|parsed| Demangled::parsed(scheme, parsed))
-                    .map_err(|error| parse_error(scheme, error))
-            }
+            Scheme::Ada => finish(
+                scheme,
+                crate::ada::parse_bytes_with_budget(stripped, budget),
+            ),
             #[cfg(feature = "fortran")]
-            Scheme::Fortran => {
-                crate::fortran::parse_bytes_with_budget(symbol, self.effective_budget(scheme))
-                    .map(|parsed| Demangled::parsed(scheme, parsed))
-                    .map_err(|error| parse_error(scheme, error))
-            }
+            Scheme::Fortran => finish(
+                scheme,
+                crate::fortran::parse_bytes_with_budget(stripped, budget),
+            ),
             #[cfg(feature = "delphi")]
-            Scheme::Delphi => {
-                crate::delphi::parse_bytes_with_budget(symbol, self.effective_budget(scheme))
-                    .map(|parsed| Demangled::parsed(scheme, parsed))
-                    .map_err(|error| parse_error(scheme, error))
-            }
+            Scheme::Delphi => finish(
+                scheme,
+                crate::delphi::parse_bytes_with_budget(stripped, budget),
+            ),
             #[cfg(feature = "ocaml")]
-            Scheme::OCaml => {
-                crate::ocaml::parse_bytes_with_budget(symbol, self.effective_budget(scheme))
-                    .map(|parsed| Demangled::parsed(scheme, parsed))
-                    .map_err(|error| parse_error(scheme, error))
-            }
+            Scheme::OCaml => finish(
+                scheme,
+                crate::ocaml::parse_bytes_with_budget(stripped, budget),
+            ),
             #[cfg(feature = "objc")]
-            Scheme::ObjC => {
-                crate::objc::parse_bytes_with_budget(stripped, self.effective_budget(scheme))
-                    .map(|parsed| Demangled::parsed(scheme, parsed))
-                    .map_err(|error| parse_error(scheme, error))
-            }
+            Scheme::ObjC => finish(
+                scheme,
+                crate::objc::parse_bytes_with_budget(stripped, budget),
+            ),
             #[allow(
                 unreachable_patterns,
                 reason = "reachable when a backend feature is disabled"
@@ -644,24 +617,3 @@ impl Demangler {
 
 #[cfg(test)]
 mod tests;
-
-/// Turn a D tree into a result, if it renders.
-///
-/// The printer has no output cap (the parse already charged back-reference
-/// expansion to the expansion gates); a dry render, which keeps no text, keeps the
-/// "parsed => prints" guarantee.
-#[cfg(feature = "d")]
-fn finish_d(parsed: crate::d::Ast<'_>) -> Result<Demangled<'_>, Error> {
-    /// A sink that drops its input.
-    struct Discard;
-    impl core::fmt::Write for Discard {
-        fn write_str(&mut self, _: &str) -> core::fmt::Result {
-            Ok(())
-        }
-    }
-    if core::fmt::write(&mut Discard, format_args!("{parsed}")).is_ok() {
-        Ok(Demangled::parsed(Scheme::D, parsed))
-    } else {
-        Err(Error::parse(Scheme::D, crate::ParseErrorKind::Invalid))
-    }
-}

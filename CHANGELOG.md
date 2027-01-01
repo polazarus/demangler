@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Results that you keep from one `Demangler` take a third to almost half less memory.
+- C names demangle six times as fast, D names a third faster, and Rust v0, Fortran and JNI
+  names a fifth faster. A custom `Budget` no longer parses some names twice.
 
 ### Fixed
 

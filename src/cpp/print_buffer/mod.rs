@@ -50,10 +50,10 @@ impl PrintLimits {
 }
 
 impl PrintBuffer {
-    /// Create an empty buffer.
-    pub(crate) const fn new() -> Self {
+    /// Create an empty buffer, with room for most names.
+    pub(crate) fn new() -> Self {
         Self {
-            text: String::new(),
+            text: String::with_capacity(256),
             depth: 0,
             max_depth: 0,
             visits: 0,

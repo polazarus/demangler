@@ -18,36 +18,12 @@ use crate::budget::Budget;
 use crate::budget::EffectiveBudget;
 use crate::parse::split_clone_suffix;
 use crate::pools::Pools;
+#[cfg(feature = "_any")]
+use crate::result::Text;
 use crate::scheme::{Scheme, is_plain_c_name, strip_decorations_bytes};
 
 #[cfg(feature = "cpp-gnu-v2")]
 use crate::scheme::scheme_for_cpp_dialect;
-
-/// A tree parsed while detecting a scheme, when that parse is also the one the
-/// backend would perform.
-#[allow(
-    clippy::large_enum_variant,
-    reason = "one flat tree next to small variants, in some feature sets; it is moved out at once"
-)]
-pub enum Parsed<'a> {
-    /// A legacy C++ tree; Itanium and MSVC detection is prefix-only.
-    #[cfg(feature = "cpp-gnu-v2")]
-    Cpp(crate::cpp::Ast<'a>),
-    #[cfg(feature = "swift")]
-    Swift(crate::swift::Ast<'a>),
-    #[cfg(feature = "d")]
-    D(crate::d::Ast<'a>),
-    #[cfg(feature = "ocaml")]
-    OCaml(crate::ocaml::Ast<'a>),
-    #[cfg(feature = "delphi")]
-    Delphi(crate::delphi::Ast<'a>),
-    #[cfg(feature = "jni")]
-    Jni(crate::jni::Ast<'a>),
-    /// Keeps the lifetime valid in builds with neither C++ nor Swift.
-    #[doc(hidden)]
-    #[expect(dead_code, reason = "never constructed")]
-    __Phantom(core::marker::PhantomData<&'a ()>),
-}
 
 /// The result of one detection pass.
 pub struct Detection<'a> {
@@ -56,12 +32,36 @@ pub struct Detection<'a> {
     /// Post-COFF, pre-version/ThinLTO dispatch spelling.
     pub(crate) symbol: &'a [u8],
     /// The stripped view detection parses and the C++ fallback uses.
+    #[cfg_attr(
+        not(feature = "_any"),
+        allow(dead_code, reason = "only a tree is dispatched with it")
+    )]
     pub(crate) parse_symbol: &'a [u8],
-    /// A legacy C++/Swift tree parsed during detection, when available.
-    pub(crate) parsed: Option<Parsed<'a>>,
+    /// True when detection parsed `parse_symbol` with the limits dispatch would use.
+    #[cfg(feature = "_any")]
+    pub(crate) probed: bool,
+    /// The tree of that parse. `None` with `probed` when only the default limits
+    /// accept the symbol, so that dispatch reports which one it is over.
+    #[cfg(feature = "_any")]
+    pub(crate) parsed: Option<Text<'a>>,
     /// The outermost COFF decoration, when the input was decorated.
     #[cfg(feature = "coff")]
     pub(crate) decoration: Option<crate::coff::Decoration<'a>>,
+}
+
+/// True for letters, digits and single underscores that start with a letter and with no
+/// scheme's prefix.
+///
+/// Every test of [`detect_prefixed`] fails on such a name, and most symbols of a C
+/// library are one.
+fn is_simple_c_name(name: &[u8]) -> bool {
+    const PREFIXES: [&[u8]; 4] = [b"Java_", b"OBJC_", b"ZN", b"caml"];
+    name.first().is_some_and(u8::is_ascii_alphabetic)
+        && !PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+        && name
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        && !name.windows(2).any(|pair| pair == b"__")
 }
 
 /// Detect the precise scheme and retain an AST when detection already parsed it.
@@ -75,8 +75,16 @@ pub fn detect(name: &[u8]) -> Detection<'_> {
 /// probe; shape-only prefixes need no budget. Public `Scheme::detect` keeps
 /// [`detect`], so its result and limits stay unchanged. A retained tree is in
 /// memory from `pools`.
-#[expect(clippy::too_many_lines, reason = "one ordered prefilter per scheme")]
 pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detection<'a> {
+    if is_simple_c_name(name) {
+        return plain(Scheme::C, name, name);
+    }
+    detect_prefixed(name, budget, pools)
+}
+
+/// [`detect_with`] for a name that may belong to any scheme.
+#[expect(clippy::too_many_lines, reason = "one ordered prefilter per scheme")]
+fn detect_prefixed<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detection<'a> {
     // Shape-only and prefix-only builds never consult a parse prefilter.
     #[cfg(not(any(
         feature = "d",
@@ -122,11 +130,11 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
 
     #[cfg(feature = "d")]
     if crate::d::has_prefix(parse_symbol)
-        && let Some(ast) = probe(budget, Scheme::D, |limits| {
+        && let Some(tree) = probe(budget, Scheme::D, |limits| {
             crate::d::parse_pooled(parse_symbol, limits, pools.d.get().as_ref()).ok()
         })
     {
-        return with_parsed(plain(Scheme::D, name, parse_symbol), Parsed::D(ast));
+        return probed(Scheme::D, name, parse_symbol, tree);
     }
 
     #[cfg(feature = "cpp-itanium")]
@@ -147,11 +155,10 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
 
     #[cfg(feature = "swift")]
     if let Some((scheme, parsed)) = swift_scheme_bytes(parse_symbol, budget, pools) {
-        let detection = plain(scheme, name, parse_symbol);
-        return match parsed {
-            Some(parsed) => with_parsed(detection, parsed),
-            None => detection,
-        };
+        return parsed.map_or_else(
+            || plain(scheme, name, parse_symbol),
+            |tree| probed(scheme, name, parse_symbol, tree),
+        );
     }
 
     #[cfg(feature = "cpp-msvc")]
@@ -175,27 +182,17 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
     }
 
     #[cfg(feature = "delphi")]
-    if let Some(ast) = probe(budget, Scheme::Delphi, |limits| {
+    if let Some(tree) = probe(budget, Scheme::Delphi, |limits| {
         crate::delphi::parse_bytes_with_budget(parse_symbol, limits).ok()
     }) {
-        let mut detection = plain(Scheme::Delphi, name, parse_symbol);
-        // Dispatch parses the decorated spelling; only reuse the tree when
-        // detection parsed exactly those bytes.
-        if name == parse_symbol {
-            detection.parsed = Some(Parsed::Delphi(ast));
-        }
-        return detection;
+        return probed(Scheme::Delphi, name, parse_symbol, tree);
     }
 
     #[cfg(feature = "ocaml")]
-    if let Some(ast) = probe(budget, Scheme::OCaml, |limits| {
+    if let Some(tree) = probe(budget, Scheme::OCaml, |limits| {
         crate::ocaml::parse_bytes_with_budget(parse_symbol, limits).ok()
     }) {
-        let mut detection = plain(Scheme::OCaml, name, parse_symbol);
-        if name == parse_symbol {
-            detection.parsed = Some(Parsed::OCaml(ast));
-        }
-        return detection;
+        return probed(Scheme::OCaml, name, parse_symbol, tree);
     }
 
     #[cfg(feature = "go")]
@@ -204,10 +201,10 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
     }
 
     #[cfg(feature = "jni")]
-    if let Some(ast) = probe(budget, Scheme::Jni, |limits| {
+    if let Some(tree) = probe(budget, Scheme::Jni, |limits| {
         crate::jni::parse_bytes_with_budget(parse_symbol, limits).ok()
     }) {
-        return with_parsed(plain(Scheme::Jni, name, parse_symbol), Parsed::Jni(ast));
+        return probed(Scheme::Jni, name, parse_symbol, tree);
     }
 
     #[cfg(feature = "ada")]
@@ -229,11 +226,11 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
     }
 
     #[cfg(feature = "cpp-gnu-v2")]
-    if let Some(ast) = probe(budget, Scheme::CppGnuV2, |limits| {
+    if let Some(tree) = probe(budget, Scheme::CppGnuV2, |limits| {
         crate::cpp::legacy::parse_if_legacy_with(parse_symbol, limits, pools.cpp.get().as_ref())
     }) {
-        let scheme = scheme_for_cpp_dialect(ast.dialect());
-        return with_parsed(plain(scheme, name, parse_symbol), Parsed::Cpp(ast));
+        let scheme = scheme_for_cpp_dialect(tree.0.dialect());
+        return probed(scheme, name, parse_symbol, tree);
     }
 
     // A part or a copy of a C function (`main.cold`) is as much C as the function.
@@ -245,7 +242,7 @@ pub fn detect_with<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
 }
 
 /// Run one parse prefilter with the configured limits, then with the default
-/// ones.
+/// ones, and tell whether the configured ones were enough.
 ///
 /// The second run classifies a name whose configured budget is too small, so
 /// dispatch can report the exhausted budget. It is skipped when both budgets
@@ -264,16 +261,16 @@ fn probe<T>(
     budget: Budget,
     scheme: Scheme,
     parse: impl Fn(EffectiveBudget) -> Option<T>,
-) -> Option<T> {
+) -> Option<(T, bool)> {
     let configured = budget.effective(scheme);
+    if let Some(found) = parse(configured) {
+        return Some((found, true));
+    }
     let default = scheme.default_budget();
-    parse(configured).or_else(|| {
-        if configured == default {
-            None
-        } else {
-            parse(default)
-        }
-    })
+    if configured == default {
+        return None;
+    }
+    parse(default).map(|found| (found, false))
 }
 
 const fn plain<'a>(scheme: Scheme, symbol: &'a [u8], parse_symbol: &'a [u8]) -> Detection<'a> {
@@ -281,6 +278,9 @@ const fn plain<'a>(scheme: Scheme, symbol: &'a [u8], parse_symbol: &'a [u8]) -> 
         scheme,
         symbol,
         parse_symbol,
+        #[cfg(feature = "_any")]
+        probed: false,
+        #[cfg(feature = "_any")]
         parsed: None,
         #[cfg(feature = "coff")]
         decoration: None,
@@ -291,11 +291,21 @@ const fn plain<'a>(scheme: Scheme, symbol: &'a [u8], parse_symbol: &'a [u8]) -> 
     feature = "cpp-gnu-v2",
     feature = "swift",
     feature = "d",
-    feature = "jni"
+    feature = "jni",
+    feature = "delphi",
+    feature = "ocaml"
 ))]
-fn with_parsed<'a>(mut detection: Detection<'a>, parsed: Parsed<'a>) -> Detection<'a> {
-    detection.parsed = Some(parsed);
-    detection
+fn probed<'a>(
+    scheme: Scheme,
+    symbol: &'a [u8],
+    parse_symbol: &'a [u8],
+    (tree, own_limits): (impl Into<Text<'a>>, bool),
+) -> Detection<'a> {
+    Detection {
+        probed: true,
+        parsed: own_limits.then(|| tree.into()),
+        ..plain(scheme, symbol, parse_symbol)
+    }
 }
 
 #[cfg(feature = "swift")]
@@ -303,7 +313,7 @@ fn swift_scheme_bytes<'a>(
     name: &'a [u8],
     budget: Budget,
     pools: &Pools,
-) -> Option<(Scheme, Option<Parsed<'a>>)> {
+) -> Option<(Scheme, Option<(crate::swift::Ast<'a>, bool)>)> {
     let prefix = crate::swift::prefix_len_bytes(name)?;
     // Swift never writes `?`. The exception tables of Microsoft's compiler can start
     // like its names: `$stateUnwindMap$?f@@YAXXZ`, `_TI3?AUerror@@`.
@@ -311,10 +321,10 @@ fn swift_scheme_bytes<'a>(
         return None;
     }
     if prefix == 2 && name.starts_with(b"_T") {
-        if let Some(ast) = probe(budget, Scheme::SwiftLegacy, |limits| {
+        if let Some(tree) = probe(budget, Scheme::SwiftLegacy, |limits| {
             crate::swift::parse_legacy_if_with(name, limits, pools.swift.get().as_ref())
         }) {
-            return Some((Scheme::SwiftLegacy, Some(Parsed::Swift(ast))));
+            return Some((Scheme::SwiftLegacy, Some(tree)));
         }
         return crate::swift::legacy_claimed_bytes(name).then_some((Scheme::SwiftLegacy, None));
     }
