@@ -3352,19 +3352,11 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn operator_identifier(&mut self) -> PResult {
-        const TABLE: &[u8; 26] = b"& @/= >    <*!|+?%-~   ^ .";
         let ident = self.pop_kind(Kind::Identifier).ok_or(Failure)?;
         let mut name = self.context.take_name();
         let source = self.context.node(ident).text().unwrap_or("");
         for byte in source.bytes() {
-            if !byte.is_ascii_lowercase() {
-                return Err(Failure);
-            }
-            let mapped = TABLE[usize::from(byte - b'a')];
-            if mapped == b' ' {
-                return Err(Failure);
-            }
-            name.text.push(mapped);
+            name.text.push(operator_symbol(byte).ok_or(Failure)?);
         }
         let kind = match self.next_byte().ok_or(Failure)? {
             b'i' => Kind::InfixOperator,
@@ -3372,8 +3364,7 @@ impl<'a, 's> Parser<'a, 's> {
             b'P' => Kind::PostfixOperator,
             _ => return Err(Failure),
         };
-        // Lowercase ASCII mapped through an ASCII table: the conversion cannot
-        // fail.
+        // The table is ASCII: the conversion cannot fail.
         let text = core::str::from_utf8(&name.text).map_err(|_| Failure)?;
         let node = self.alloc_text(kind, text);
         self.context.give_name(name);
@@ -3390,6 +3381,13 @@ impl<'a, 's> Parser<'a, 's> {
         let node = self.alloc_value(Kind::Integer, value)?;
         self.wrap_type(node)
     }
+}
+
+/// The ASCII symbol that a letter of an operator's name stands for.
+pub fn operator_symbol(letter: u8) -> Option<u8> {
+    const TABLE: &[u8; 26] = b"& @/= >    <*!|+?%-~   ^ .";
+    let index = usize::from(letter.checked_sub(b'a')?);
+    TABLE.get(index).copied().filter(|&symbol| symbol != b' ')
 }
 
 /// True for a requirement of a generic signature.

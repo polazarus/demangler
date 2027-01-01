@@ -38,7 +38,7 @@ use crate::swift::node::{
     Accessor, AttributeKind, DeinitializerKind, GenericSpecializationKind, Global, GlobalOperand,
     Kind,
 };
-use crate::swift::parser::decode_name;
+use crate::swift::parser::{decode_name, operator_symbol};
 use crate::swift::text;
 
 /// Standard library module name.
@@ -1277,7 +1277,9 @@ impl<'a> LegacyParser<'a, '_, '_> {
             return self.text_node(kind, &text::cow(&name.text, Escape::Identifier));
         }
         for byte in &mut name.text {
-            *byte = operator_symbol(*byte)?;
+            if byte.is_ascii() {
+                *byte = operator_symbol(*byte)?;
+            }
         }
         // An operator letter becomes an ASCII symbol; other bytes may not be UTF-8.
         self.text_node(kind, core::str::from_utf8(&name.text).ok()?)
@@ -2038,19 +2040,6 @@ const fn is_start_of_entity(byte: u8) -> bool {
         byte,
         b'F' | b'I' | b'v' | b'P' | b's' | b'Z' | b'C' | b'V' | b'O'
     )
-}
-
-/// Decode one operator-name letter (`a`-`z`) into its symbol.
-fn operator_symbol(byte: u8) -> Option<u8> {
-    const TABLE: &[u8; 26] = b"& @/= >    <*!|+?%-~   ^ .";
-    if byte.is_ascii_lowercase() {
-        let symbol = *TABLE.get(usize::from(byte - b'a'))?;
-        if symbol == b' ' { None } else { Some(symbol) }
-    } else if byte >= 0x80 {
-        Some(byte)
-    } else {
-        None
-    }
 }
 
 /// Value-witness kind names, keyed by their two-letter mangling code.
