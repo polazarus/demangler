@@ -1937,40 +1937,12 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn enter(&mut self) -> fmt::Result {
-        self.buf.enter()
-    }
-
-    const fn leave(&mut self) {
-        self.buf.leave();
-    }
-
-    fn write(&mut self, text: &str) -> fmt::Result {
-        self.buf.write(text)
-    }
-
-    /// Write `text` with `role`.
-    fn write_role(&mut self, role: Role, text: &str) -> fmt::Result {
-        let before = self.buf.set_role(role);
-        let result = self.write(text);
-        let _ = self.buf.set_role(before);
-        result
-    }
-
     /// The role of what is written for `node` itself.
     fn role(&self, node: NodeRef<'a>) -> Role {
         match self.structor {
             Some(role) if node.kind() == Kind::Identifier => role,
             _ => role(node, self.own),
         }
-    }
-
-    fn write_char(&mut self, ch: char) -> fmt::Result {
-        self.buf.write_char(ch)
-    }
-
-    fn last_char(&self) -> Option<char> {
-        self.buf.last_char()
     }
 
     fn text(node: NodeRef<'_>) -> Result<&str, fmt::Error> {
@@ -1987,12 +1959,12 @@ impl<'a> Printer<'a> {
     }
 
     fn shape(&mut self, node: NodeRef<'a>) -> fmt::Result {
-        self.enter()?;
+        self.buf.enter()?;
         let role = self.role(node);
         let before = self.buf.set_role(role);
         let result = self.shape_inner(node);
         let _ = self.buf.set_role(before);
-        self.leave();
+        self.buf.leave();
         result
     }
 
@@ -2001,52 +1973,52 @@ impl<'a> Printer<'a> {
             Kind::Encoding => self.shape(required(node, 0)?),
             Kind::DotSuffix => {
                 self.shape(required(node, 0)?)?;
-                self.write(" (")?;
-                self.write(Self::text(node)?)?;
-                self.write_char(')')
+                self.buf.write(" (")?;
+                self.buf.write(Self::text(node)?)?;
+                self.buf.write_char(')')
             }
             Kind::Function => {
                 self.name(required(node, 0)?)?;
-                self.write_char('(')?;
+                self.buf.write_char('(')?;
                 self.parameters(required(node, 1)?)?;
-                self.write_char(')')?;
+                self.buf.write_char(')')?;
                 if let Some(modifiers) = node.text() {
-                    self.write_char(' ')?;
-                    self.write_role(Role::Qualifier, modifiers)?;
+                    self.buf.write_char(' ')?;
+                    self.buf.write_role(Role::Qualifier, modifiers)?;
                 }
                 Ok(())
             }
             Kind::Data => {
                 self.name(required(node, 0)?)?;
                 if let Some(modifiers) = node.text() {
-                    self.write_char(' ')?;
-                    self.write_role(Role::Qualifier, modifiers)?;
+                    self.buf.write_char(' ')?;
+                    self.buf.write_role(Role::Qualifier, modifiers)?;
                 }
                 Ok(())
             }
             Kind::VTable => {
                 self.print_type(required(node, 0)?)?;
-                self.write(" virtual table")
+                self.buf.write(" virtual table")
             }
             Kind::TypeInfo => {
                 self.print_type(required(node, 0)?)?;
                 if node.text() == Some("function") {
-                    self.write(" type_info function")
+                    self.buf.write(" type_info function")
                 } else {
-                    self.write(" type_info node")
+                    self.buf.write(" type_info node")
                 }
             }
             Kind::Thunk => {
                 let delta = Self::text(node)?;
-                self.write("virtual function thunk (delta:")?;
-                self.write(delta)?;
-                self.write(") for ")?;
+                self.buf.write("virtual function thunk (delta:")?;
+                self.buf.write(delta)?;
+                self.buf.write(") for ")?;
                 self.shape(required(node, 0)?)
             }
             Kind::LegacySpecial => {
-                self.write("global ")?;
-                self.write(Self::text(node)?)?;
-                self.write(" keyed to ")?;
+                self.buf.write("global ")?;
+                self.buf.write(Self::text(node)?)?;
+                self.buf.write(" keyed to ")?;
                 self.shape(required(node, 0)?)
             }
             _ => Err(fmt::Error),
@@ -2055,11 +2027,11 @@ impl<'a> Printer<'a> {
 
     fn parameters(&mut self, list: NodeRef<'a>) -> fmt::Result {
         if list.child_count() == 0 {
-            return self.write("void");
+            return self.buf.write("void");
         }
         for (index, parameter) in list.children().iter().enumerate() {
             if index > 0 {
-                self.write(", ")?;
+                self.buf.write(", ")?;
             }
             let ty = match parameter.kind() {
                 Kind::Parameter => required(parameter, 0)?,
@@ -2073,18 +2045,18 @@ impl<'a> Printer<'a> {
     // -- names -------------------------------------------------------------
 
     fn name(&mut self, node: NodeRef<'a>) -> fmt::Result {
-        self.enter()?;
+        self.buf.enter()?;
         let role = self.role(node);
         let before = self.buf.set_role(role);
         let result = self.name_inner(node);
         let _ = self.buf.set_role(before);
-        self.leave();
+        self.buf.leave();
         result
     }
 
     fn name_inner(&mut self, node: NodeRef<'a>) -> fmt::Result {
         match node.kind() {
-            Kind::Identifier => self.write(Self::text(node)?),
+            Kind::Identifier => self.buf.write(Self::text(node)?),
             Kind::UnqualifiedName => self.name(required(node, 0)?),
             Kind::NestedName => self.nested_name(node),
             Kind::Name => {
@@ -2092,10 +2064,10 @@ impl<'a> Printer<'a> {
                 self.name(required(node, 1)?)
             }
             Kind::TemplateArgs => {
-                self.write_char('<')?;
+                self.buf.write_char('<')?;
                 for (index, argument) in node.children().iter().enumerate() {
                     if index > 0 {
-                        self.write(", ")?;
+                        self.buf.write(", ")?;
                     }
                     match argument.kind() {
                         Kind::Literal => {
@@ -2105,21 +2077,21 @@ impl<'a> Printer<'a> {
                                     && Self::text(ty).is_ok_and(|text| text == "bool")
                             });
                             match (is_bool, value) {
-                                (true, "0") => self.write("false")?,
-                                (true, "1") => self.write("true")?,
-                                _ => self.write(value)?,
+                                (true, "0") => self.buf.write("false")?,
+                                (true, "1") => self.buf.write("true")?,
+                                _ => self.buf.write(value)?,
                             }
                         }
                         _ => self.print_type(argument)?,
                     }
                 }
-                self.write_char('>')
+                self.buf.write_char('>')
             }
             Kind::OperatorName => {
                 let spelling = Self::text(node)?;
-                self.write(spelling)?;
+                self.buf.write(spelling)?;
                 if node.child_count() == 1 {
-                    self.write_char(' ')?;
+                    self.buf.write_char(' ')?;
                     self.print_type(required(node, 0)?)?;
                 }
                 Ok(())
@@ -2140,11 +2112,11 @@ impl<'a> Printer<'a> {
             _ => None,
         };
         self.name(prefix)?;
-        self.write("::")?;
+        self.buf.write("::")?;
         if let Some(inner) = ctor_dtor {
             let role = role(inner, self.own);
             if Self::text(inner)?.starts_with('D') {
-                self.write_role(role, "~")?;
+                self.buf.write_role(role, "~")?;
             }
             self.structor = Some(role);
             let result = self.name(leaf_name(prefix)?);
@@ -2166,53 +2138,53 @@ impl<'a> Printer<'a> {
     }
 
     fn type_left(&mut self, node: NodeRef<'a>) -> fmt::Result {
-        self.enter()?;
+        self.buf.enter()?;
         let role = self.role(node);
         let before = self.buf.set_role(role);
         let result = self.type_left_inner(node);
         let _ = self.buf.set_role(before);
-        self.leave();
+        self.buf.leave();
         result
     }
 
     fn type_left_inner(&mut self, node: NodeRef<'a>) -> fmt::Result {
         match node.kind() {
-            Kind::BuiltinType => self.write(Self::text(node)?),
+            Kind::BuiltinType => self.buf.write(Self::text(node)?),
             Kind::QualifiedType => {
                 let inner = required(node, 0)?;
                 self.type_left(inner)?;
-                if !matches!(self.last_char(), Some('*' | '&')) {
-                    self.write_char(' ')?;
+                if !matches!(self.buf.last_char(), Some('*' | '&')) {
+                    self.buf.write_char(' ')?;
                 }
-                self.write(Self::text(node)?)
+                self.buf.write(Self::text(node)?)
             }
             Kind::PointerType | Kind::ReferenceType | Kind::RvalueReferenceType => {
                 let inner = required(node, 0)?;
                 self.type_left(inner)?;
                 if parenthesised(inner) {
-                    if !matches!(self.last_char(), Some(' ' | '*' | '&')) {
-                        self.write_char(' ')?;
+                    if !matches!(self.buf.last_char(), Some(' ' | '*' | '&')) {
+                        self.buf.write_char(' ')?;
                     }
-                    self.write_char('(')?;
+                    self.buf.write_char('(')?;
                 } else if matches!(
-                    self.last_char(),
+                    self.buf.last_char(),
                     Some(ch) if ch.is_alphanumeric() || matches!(ch, '>' | '_' | '$')
                 ) {
-                    self.write_char(' ')?;
+                    self.buf.write_char(' ')?;
                 }
                 let declarator = match node.kind() {
                     Kind::PointerType => "*",
                     Kind::ReferenceType => "&",
                     _ => "&&",
                 };
-                self.write(declarator)
+                self.buf.write(declarator)
             }
             Kind::ArrayType => self.type_left(required(node, 0)?),
             Kind::FunctionType => {
                 match node.child(1) {
                     Some(return_type) => self.type_left(return_type)?,
                     // A function type with no encoded return type returns `void`.
-                    None => self.write("void ")?,
+                    None => self.buf.write("void ")?,
                 }
                 Ok(())
             }
@@ -2221,14 +2193,14 @@ impl<'a> Printer<'a> {
                 let member = required(node, 1)?;
                 self.type_left(member)?;
                 if matches!(
-                    self.last_char(),
+                    self.buf.last_char(),
                     Some(ch) if ch.is_alphanumeric() || matches!(ch, '>' | '_' | '$')
                 ) {
-                    self.write_char(' ')?;
+                    self.buf.write_char(' ')?;
                 }
-                self.write_char('(')?;
+                self.buf.write_char('(')?;
                 self.name(class)?;
-                self.write("::*")
+                self.buf.write("::*")
             }
             Kind::Name | Kind::NestedName | Kind::UnqualifiedName | Kind::Identifier => {
                 self.name(node)
@@ -2238,12 +2210,12 @@ impl<'a> Printer<'a> {
     }
 
     fn type_right(&mut self, node: NodeRef<'a>) -> fmt::Result {
-        self.enter()?;
+        self.buf.enter()?;
         let role = self.role(node);
         let before = self.buf.set_role(role);
         let result = self.type_right_inner(node);
         let _ = self.buf.set_role(before);
-        self.leave();
+        self.buf.leave();
         result
     }
 
@@ -2253,38 +2225,38 @@ impl<'a> Printer<'a> {
             Kind::PointerType | Kind::ReferenceType | Kind::RvalueReferenceType => {
                 let inner = required(node, 0)?;
                 if parenthesised(inner) {
-                    self.write_char(')')?;
+                    self.buf.write_char(')')?;
                 }
                 self.type_right(inner)
             }
             Kind::ArrayType => {
                 let inner = required(node, 0)?;
-                if !matches!(self.last_char(), Some(')' | ']')) {
-                    self.write_char(' ')?;
+                if !matches!(self.buf.last_char(), Some(')' | ']')) {
+                    self.buf.write_char(' ')?;
                 }
-                self.write_char('[')?;
+                self.buf.write_char('[')?;
                 if let Some(dimension) = node.text() {
-                    self.write(dimension)?;
+                    self.buf.write(dimension)?;
                 }
-                self.write_char(']')?;
+                self.buf.write_char(']')?;
                 self.type_right(inner)
             }
             Kind::FunctionType => {
-                self.write_char('(')?;
+                self.buf.write_char('(')?;
                 self.parameters(required(node, 0)?)?;
-                self.write_char(')')?;
+                self.buf.write_char(')')?;
                 if let Some(return_type) = node.child(1) {
                     self.type_right(return_type)?;
                 }
                 if let Some(qualifiers) = node.text() {
-                    self.write_char(' ')?;
-                    self.write_role(Role::Qualifier, qualifiers)?;
+                    self.buf.write_char(' ')?;
+                    self.buf.write_role(Role::Qualifier, qualifiers)?;
                 }
                 Ok(())
             }
             Kind::MemberPointerType => {
                 let member = required(node, 1)?;
-                self.write_char(')')?;
+                self.buf.write_char(')')?;
                 self.type_right(member)
             }
             _ => Ok(()),

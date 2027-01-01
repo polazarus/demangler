@@ -77,6 +77,14 @@ impl PrintBuffer {
         core::mem::replace(&mut self.role, role)
     }
 
+    /// Write `text` with `role`.
+    pub(crate) fn write_role(&mut self, role: Role, text: &str) -> fmt::Result {
+        let before = self.set_role(role);
+        let result = self.write(text);
+        let _ = self.set_role(before);
+        result
+    }
+
     /// Write the text to `out`, with the roles if they were recorded.
     pub(crate) fn write_to<W: Sink + ?Sized>(&self, out: &mut W) -> fmt::Result {
         let roles = self.roles.as_deref().unwrap_or_default();
