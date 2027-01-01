@@ -24,11 +24,26 @@ into a mismatch fails review.
 | Oracle tests | Comparison with `cpp_demangle`, `rustc-demangle`, `msvc-demangler` or `c++filt` where an independent implementation exists. |
 | Robustness tests | Oversized, malformed and recursive inputs terminate without panic or unbounded output. |
 | Adversarial corpora | Deterministic symbol bombs: deep nesting, exponential DAGs, long escapes, huge lengths. |
+| Fuzzing | Names built from the Rust v0, Swift and Itanium C++ grammars, and raw bytes for every scheme (`fuzz/`). |
 | Build matrix | All features, no features, every language feature alone, `no_std` and bare metal. |
 
 Corpus files live under `refs/`, which is excluded from the published crate.
 Corpus tests skip with a message when `refs/` is unavailable, so a packaged
 tarball runs the remaining suite.
+
+## Fuzzing
+
+`fuzz/` is a separate crate, run on demand with nightly Rust and `cargo-fuzz`:
+
+```sh
+cargo +nightly fuzz run --target x86_64-unknown-linux-gnu rust_v0   # or swift, itanium, bytes
+cd fuzz && cargo test --release --lib                               # fixed seed, any Rust
+```
+
+The first three targets write whole names from a grammar, with back references to places
+that exist. Each name must give the same text from a new and a reused `Demangler`, never
+fail to print, and never print more than `expansion_bytes`. Rust names are also compared
+with `rustc-demangle`. A finding becomes a unit test of its backend.
 
 ## Scheme and language selection
 

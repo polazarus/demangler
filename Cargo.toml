@@ -12,7 +12,7 @@ categories = ["development-tools::debugging", "no-std"]
 rust-version = "1.100"
 # Reference material, agent instructions and VCS metadata are kept locally but
 # never published.
-exclude = ["refs", ".agents", ".claude", ".plans", "AGENTS.md", ".github", ".gitignore", ".gitattributes", "codecov.yml", "perf-compare", "demangler-cli"]
+exclude = ["refs", ".agents", ".claude", ".plans", "AGENTS.md", ".github", ".gitignore", ".gitattributes", "codecov.yml", "perf-compare", "demangler-cli", "fuzz"]
 
 [workspace]
 members = ["demangler-cli"]

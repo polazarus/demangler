@@ -1,0 +1,52 @@
+[package]
+name = "demangler-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Grammar-based fuzzing of the demangler."
+
+# Not part of the main workspace: libFuzzer needs a C++ compiler and nightly Rust.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary = { version = "1.5", features = ["derive"] }
+demangler = { path = "..", features = ["default"] }
+libfuzzer-sys = "0.4"
+rustc-demangle = { version = "0.1", default-features = false }
+
+# Keep the checks of integer overflow: a wrapped count is a bug here.
+[profile.release]
+debug = 1
+overflow-checks = true
+debug-assertions = true
+
+[[bin]]
+name = "rust_v0"
+path = "fuzz_targets/rust_v0.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "swift"
+path = "fuzz_targets/swift.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "itanium"
+path = "fuzz_targets/itanium.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bytes"
+path = "fuzz_targets/bytes.rs"
+test = false
+doc = false
+bench = false
