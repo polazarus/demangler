@@ -277,6 +277,14 @@ impl<'a> Graph<'a> {
         }
     }
 
+    /// Count `name` once more: here a constructor or destructor may have no class.
+    #[cfg(feature = "cpp-msvc")]
+    pub(super) fn reuse_name(&mut self, name: NodeId) {
+        if is_structor(self.node(name)) {
+            self.open_structors += 1;
+        }
+    }
+
     /// True when a constructor or destructor may have no class to be named after,
     /// which only printing can tell.
     pub(super) const fn has_open_structor(&self) -> bool {

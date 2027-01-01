@@ -111,9 +111,38 @@ const CASES: &[(&str, &str)] = &[
     ),
     (
         "?foo@@YAXPEAPEF__ptrauth20OK@AH@Z",
-        "void __cdecl foo(int *__unaligned __ptrauth(3, 1, 234) *)",
+        "void __cdecl foo(int __unaligned *__ptrauth(3, 1, 234) *)",
     ),
     ("?f@@YAX$$QAH@Z", "void __cdecl f(int &&)"),
+    // `__unaligned` is of what is pointed to, `__restrict` of the pointer.
+    (
+        "?f@@YAXPEIFAH@Z",
+        "void __cdecl f(int __unaligned *__restrict)",
+    ),
+    ("?p@@3PEIAHEIA", "int *__restrict p"),
+    ("?p@@3PEFAHEFA", "int __unaligned *p"),
+    ("?p@@3PEFQA@@HEQ1@", "int __unaligned A::*p"),
+    // `noexcept`, before a reference qualifier.
+    (
+        "?f@@YAXP6AHX_E@Z",
+        "void __cdecl f(int (__cdecl *)(void) noexcept)",
+    ),
+    (
+        "?f@@YAXP8A@@EGBAXX_E@Z",
+        "void __cdecl f(void (__cdecl A::*)(void) const noexcept &)",
+    ),
+    // No access and no return type: nothing before the calling convention.
+    ("??8@YA@XZ", "__cdecl operator==(void)"),
+    // The name of a symbol in the arguments can be named again: here `operator int`,
+    // then `g` of a thunk.
+    (
+        "??$f@$1??BA@@QAEHXZ?2@@@YAXXZ",
+        "void __cdecl f<&public: int __thiscall A::operator int(void), operator int>(void)",
+    ),
+    (
+        "??$f@$1?g@A@@W7AEXXZV1@@@YAXXZ",
+        "void __cdecl f<&[thunk]: public: virtual void __thiscall A::g`adjustor{8}'(void), class g>(void)",
+    ),
     ("?f@@YAXAIAH@Z", "void __cdecl f(int &__restrict)"),
     ("?f@@YAXUA@@@Z", "void __cdecl f(struct A)"),
     (
@@ -153,6 +182,8 @@ const REJECTED: &[&str] = &[
     "??0AvgPool2dImpl@nn@torch@@QEAA@V?$ExpandingArray@$1_J@2@@Z",
     // `$K` is no member-pointer template argument.
     "??$f@$K0@@YAXXZ",
+    // The destructor that `2` names has no class here.
+    "??$f@$1??1A@@QAE@XZV2@@@YAXXZ",
     // A hex number one digit past 64 bits overflows.
     "??$f@$0PPPPPPPPPPPPPPPPP@@@YAXXZ",
     // A thread-safe static guard number must be present and fit 64 bits.

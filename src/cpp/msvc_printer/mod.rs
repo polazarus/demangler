@@ -375,7 +375,7 @@ impl<'a, W: Sink + ?Sized> Printer<'a, '_, W> {
     /// Write a calling convention. The separator before whatever follows is
     /// the caller's job, so the token itself has no trailing space.
     fn calling_conv(&mut self, conv: &str) -> Result<(), PrintError> {
-        if !matches!(self.last, Some(' ' | '(')) {
+        if !matches!(self.last, None | Some(' ' | '(')) {
             self.put(" ")?;
         }
         self.put_role(Role::Qualifier, conv)
@@ -1012,6 +1012,7 @@ impl<'a, W: Sink + ?Sized> Printer<'a, '_, W> {
             | Kind::Name
             | Kind::Identifier
             | Kind::UnnamedType
+            | Kind::OperatorName
             | Kind::LocalName => self.write_name(node),
             Kind::TemplateParam => self.template_param(node),
             _ => Err(error_at(node, PrintErrorKind::Unsupported)),
@@ -1173,9 +1174,6 @@ impl<'a, W: Sink + ?Sized> Printer<'a, '_, W> {
         self.put(")(")?;
         self.parameters(params)?;
         self.put(")")?;
-        if let Some(ret) = function_return(member)? {
-            self.post(ret)?;
-        }
         let modifiers = split_modifiers(member.text());
         for token in modifiers
             .trailing
@@ -1184,6 +1182,9 @@ impl<'a, W: Sink + ?Sized> Printer<'a, '_, W> {
         {
             self.put(" ")?;
             self.put_role(Role::Qualifier, token)?;
+        }
+        if let Some(ret) = function_return(member)? {
+            self.post(ret)?;
         }
         Ok(())
     }

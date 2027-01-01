@@ -106,6 +106,7 @@ struct Signature {
     params: NodeId,
     calling_conv: &'static str,
     quals: Quals,
+    noexcept: bool,
     ref_qual: Option<&'static str>,
 }
 
@@ -134,6 +135,7 @@ impl FuncClass {
             class: self,
             calling_conv: signature.calling_conv,
             quals: signature.quals,
+            noexcept: signature.noexcept,
             ref_qual: signature.ref_qual,
         }
     }
@@ -145,6 +147,7 @@ struct Modifiers {
     class: FuncClass,
     calling_conv: &'static str,
     quals: Quals,
+    noexcept: bool,
     ref_qual: Option<&'static str>,
 }
 
@@ -174,6 +177,7 @@ impl fmt::Display for Modifiers {
         }
         words.word(self.calling_conv)?;
         words.quals(self.quals)?;
+        words.word_if(self.noexcept, "noexcept")?;
         words.word(self.ref_qual.unwrap_or_default())
     }
 }
@@ -429,9 +433,19 @@ impl<'a> Parser<'a> {
 
     fn backref_name(&mut self) -> Result<NodeId, ParseError> {
         let index = self.backref_index()?;
-        self.names
+        let name = self
+            .names
             .get(index)
-            .ok_or_else(|| self.error(ParseErrorKind::Invalid))
+            .ok_or_else(|| self.error(ParseErrorKind::Invalid))?;
+        // What a template argument names can be a symbol without a name of its own.
+        if !matches!(
+            self.graph.node(name).kind(),
+            Kind::UnqualifiedName | Kind::Name | Kind::OperatorName
+        ) {
+            return Err(self.error(ParseErrorKind::Invalid));
+        }
+        self.graph.reuse_name(name);
+        Ok(name)
     }
 
     fn backref_type(&mut self) -> Result<NodeId, ParseError> {
@@ -1553,14 +1567,24 @@ impl<'a> Parser<'a> {
         if pointer_kind == Some(Kind::MemberPointerType) {
             let _ = self.parse_fully_qualified_type_name()?;
         }
-        let quals = ext.union(quals);
-        if quals.is_empty() {
-            return Ok(ty);
-        }
+        // `__restrict` is of the pointer itself.
+        let pointer = Quals {
+            restrict: ext.restrict,
+            ..Quals::default()
+        };
+        let target = Quals {
+            restrict: false,
+            ..ext.union(quals)
+        };
         // The trailing qualifiers repeat the qualifiers of the pointed-to
         // type. Applying them to the pointer itself would turn
         // `char const *` into `char const *const`, so wrap the pointee.
-        self.apply_pointee_quals(ty, quals)
+        let ty = if target.is_empty() {
+            ty
+        } else {
+            self.apply_pointee_quals(ty, target)?
+        };
+        self.apply_quals(ty, pointer)
     }
 
     /// Apply a variable's trailing qualifiers to the type they repeat.
@@ -1683,6 +1707,7 @@ impl<'a> Parser<'a> {
                 params: self.empty_parameter_list()?,
                 calling_conv: "",
                 quals: Quals::default(),
+                noexcept: false,
                 ref_qual: None,
             }
         } else {
@@ -1736,12 +1761,13 @@ impl<'a> Parser<'a> {
             Some(self.parse_type(TypeMode::Result)?)
         };
         let params = self.parse_function_params()?;
-        let _noexcept = self.read_throw_specification()?;
+        let noexcept = self.read_throw_specification()?;
         Ok(Signature {
             ret,
             params,
             calling_conv,
             quals,
+            noexcept,
             ref_qual,
         })
     }
@@ -1981,7 +2007,13 @@ impl<'a> Parser<'a> {
     }
 
     fn memorize_symbol_identifier(&mut self, symbol: NodeId) -> Result<(), ParseError> {
-        let Some(name) = self.graph.node(symbol).child(0) else {
+        let mut symbol = self.graph.node(symbol);
+        if symbol.kind() == Kind::Thunk
+            && let Some(function) = symbol.child(0)
+        {
+            symbol = function;
+        }
+        let Some(name) = symbol.child(0) else {
             return Ok(());
         };
         let identifier = innermost_name(name).id;
@@ -2139,6 +2171,7 @@ impl<'a> Parser<'a> {
         let ext = self.read_pointer_ext_qualifiers();
         let auth = self.read_pointer_auth()?;
         let pointee = self.parse_type(TypeMode::Mangle)?;
+        let (ext, pointee) = self.align_pointee(ext, pointee)?;
         let node = match affinity {
             PointerAffinity::Pointer => self.make(Kind::PointerType, None, start, [pointee])?,
             PointerAffinity::Reference => self.make(Kind::ReferenceType, None, start, [pointee])?,
@@ -2159,20 +2192,37 @@ impl<'a> Parser<'a> {
         let start = self.pos;
         let (pointer_quals, _affinity) = self.read_pointer_cv_qualifiers()?;
         let ext = self.read_pointer_ext_qualifiers();
-        let pointer_quals = pointer_quals.union(ext);
         if self.eat(b'8') {
             let class = self.parse_fully_qualified_type_name()?;
             let signature = self.parse_function_type(true)?;
             let function = self.make_function_type_node(start, signature)?;
             let node = self.make(Kind::MemberPointerType, None, start, [class, function])?;
-            return self.apply_quals(node, pointer_quals);
+            return self.apply_quals(node, pointer_quals.union(ext));
         }
         let (target_quals, _member) = self.read_qualifiers()?;
         let class = self.parse_fully_qualified_type_name()?;
         let pointee = self.parse_type(TypeMode::Drop)?;
         let pointee = self.apply_quals(pointee, target_quals)?;
+        let (ext, pointee) = self.align_pointee(ext, pointee)?;
         let node = self.make(Kind::MemberPointerType, None, start, [class, pointee])?;
-        self.apply_quals(node, pointer_quals)
+        self.apply_quals(node, pointer_quals.union(ext))
+    }
+
+    /// Move `__unaligned` from a pointer, where it is encoded, to what it points to.
+    fn align_pointee(
+        &mut self,
+        ext: Quals,
+        pointee: NodeId,
+    ) -> Result<(Quals, NodeId), ParseError> {
+        let unaligned = Quals {
+            unaligned: ext.unaligned,
+            ..Quals::default()
+        };
+        let ext = Quals {
+            unaligned: false,
+            ..ext
+        };
+        Ok((ext, self.apply_quals(pointee, unaligned)?))
     }
 
     fn read_pointer_cv_qualifiers(&mut self) -> Result<(Quals, PointerAffinity), ParseError> {
