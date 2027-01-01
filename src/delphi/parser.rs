@@ -451,5 +451,5 @@ pub fn is_local_data(symbol: &[u8]) -> bool {
 /// the dispatch parse.
 #[must_use]
 pub fn is_delphi(symbol: &[u8]) -> bool {
-    super::parse_bytes_with_budget(symbol, crate::Scheme::Delphi.default_budget()).is_ok()
+    super::parse(symbol, crate::Budget::new()).is_ok()
 }

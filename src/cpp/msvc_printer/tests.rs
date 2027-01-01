@@ -4,7 +4,7 @@ use crate::cpp::Dialect;
 use crate::cpp::graph::Graph;
 
 fn render(symbol: &str) -> Result<String, PrintError> {
-    let ast = cpp::parse_bytes_with_budget(symbol.as_bytes(), cpp::DEFAULT_BUDGET)
+    let ast = cpp::parse_pooled(symbol.as_bytes(), crate::Budget::new(), None)
         .expect("symbol should parse");
     let mut out = String::new();
     print_msvc(&ast, &mut out)?;

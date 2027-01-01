@@ -1,9 +1,9 @@
 use alloc::string::String;
 
-use crate::cpp::{DEFAULT_BUDGET, parse_bytes_with_budget};
+use crate::cpp::parse_pooled;
 
 fn render(symbol: &str) -> String {
-    let ast = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+    let ast = parse_pooled(symbol.as_bytes(), crate::Budget::new(), None)
         .unwrap_or_else(|error| panic!("{symbol}: {error}"));
     let mut out = String::new();
     core::fmt::write(&mut out, format_args!("{ast}"))
@@ -542,7 +542,7 @@ fn throw_takes_an_expression_operand() {
     );
     assert_eq!(render("_Z1fIiEvDTtrE"), "void f<int>(decltype(throw))");
     // `tw` is not followed by a type.
-    assert!(parse_bytes_with_budget(b"_Z1fIiEvDTtwiE", DEFAULT_BUDGET).is_err());
+    assert!(parse_pooled(b"_Z1fIiEvDTtwiE", crate::Budget::new(), None).is_err());
 }
 
 #[test]

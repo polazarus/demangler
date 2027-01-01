@@ -1,4 +1,4 @@
-use crate::budget::{DEFAULT_INPUT, DEFAULT_WORK, HARD_INPUT, HARD_WORK, ParseLimits};
+use crate::budget::{DEFAULT_INPUT, DEFAULT_WORK, HARD_INPUT, HARD_WORK};
 use alloc::string::{String, ToString};
 
 use super::*;
@@ -10,7 +10,7 @@ const MAX_DEPTH: usize = 32;
 
 /// Parse `symbol` with `budget` resolved for [`Scheme::Jni`].
 fn parse_with(symbol: &[u8], budget: Budget) -> Result<Ast<'_>, crate::ParseError> {
-    parse_bytes_with_budget(symbol, budget.effective(Scheme::Jni))
+    parse_stripped(symbol, budget)
 }
 
 /// Whether `symbol` parses with one budget dimension set to `value`.
@@ -116,7 +116,7 @@ fn the_depth_ceiling_is_the_generic_hard_cap() {
         over_hard.effective(Scheme::Jni).parse_depth,
         Some(Limit::Bounded(1024))
     );
-    let limits = ParseLimits::new(over_hard.effective(Scheme::Jni), Scheme::Jni);
+    let limits = over_hard.limits(Scheme::Jni);
     assert_eq!(limits.depth, 1024);
 
     let deepest = array_of(1024);
@@ -158,7 +158,7 @@ fn clamping_keeps_the_hard_ceilings() {
     let budget = Budget::new()
         .with_input_bytes(usize::MAX)
         .with_work(usize::MAX);
-    let limits = ParseLimits::new(budget.effective(Scheme::Jni), Scheme::Jni);
+    let limits = budget.limits(Scheme::Jni);
     assert_eq!(limits.input, HARD_INPUT);
     assert_eq!(limits.work, HARD_WORK);
     assert_eq!(

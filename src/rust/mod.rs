@@ -69,7 +69,7 @@ use crate::{BudgetKind, ParseError, ParseErrorKind};
 use core::fmt;
 
 use crate::arena::NodeId;
-use crate::budget::{EffectiveBudget, ParseLimits};
+use crate::budget::ParseLimits;
 use arena::{Arena, Scratch, Tree};
 
 /// Memory kept from one Rust symbol to the next.
@@ -220,7 +220,7 @@ impl Ast<'_> {
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, ParseError> {
     let scheme = scheme_of(symbol);
     let symbol = crate::scheme::strip_linker_suffixes(symbol, scheme);
-    parse_bytes_with_budget(symbol, budget.effective(scheme))
+    parse_with_scratch(symbol, budget, None, &mut Scratch::default())
 }
 
 /// The scheme whose parser reads `symbol`, by its prefix.
@@ -299,27 +299,11 @@ pub(crate) fn is_legacy_hash_bytes(symbol: &[u8]) -> bool {
         .is_some_and(|digits| digits.len() == 16 && digits.iter().all(u8::is_ascii_hexdigit))
 }
 
-/// Parse a raw symbol byte string with one scheme's resolved budget.
-///
-/// Lengths and backrefs are byte offsets, and text that is not UTF-8 is
-/// escaped by the printer, never rejected or replaced.
-///
-/// Printing is
-/// not part of the budget, so the printer has no limit; the two expansion gates
-/// and the fixed AST printability ceiling are checked here, after the tree is
-/// built, so an accepted tree always prints completely.
-pub(crate) fn parse_bytes_with_budget(
-    symbol: &[u8],
-    budget: EffectiveBudget,
-) -> Result<Ast<'_>, ParseError> {
-    parse_with_scratch(symbol, budget, None, &mut Scratch::default())
-}
-
-/// [`parse_bytes_with_budget`] in memory from `pool`, to which the tree returns
-/// it.
+/// [`parse`] for a symbol without linker suffixes, in memory from `pool` when there is
+/// one, to which the tree returns it.
 pub(crate) fn parse_pooled<'a>(
     symbol: &'a [u8],
-    budget: EffectiveBudget,
+    budget: crate::Budget,
     pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
     let mut loan = crate::arena::Loan::new(pool);
@@ -329,11 +313,11 @@ pub(crate) fn parse_pooled<'a>(
 /// The parse behind both entry points.
 fn parse_with_scratch<'a>(
     symbol: &'a [u8],
-    budget: EffectiveBudget,
+    budget: crate::Budget,
     pool: Option<&Pool>,
     scratch: &mut Scratch,
 ) -> Result<Ast<'a>, ParseError> {
-    let limits = ParseLimits::new(budget, scheme_of(symbol));
+    let limits = budget.limits(scheme_of(symbol));
     if symbol.len() > limits.input {
         return Err(ParseError::budget(BudgetKind::Input));
     }

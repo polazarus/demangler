@@ -2,13 +2,12 @@ use alloc::format;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
-use crate::rust::parse_bytes_with_budget;
+use crate::rust::parse_pooled;
 use crate::rust::{Encoding, Kind, NodeData};
 
 /// Assert both renderings, and cross-check them with the reference decoder.
 fn check(symbol: &str, display: &str, alternate: &str) {
-    let ast =
-        parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget()).unwrap();
+    let ast = parse_pooled(symbol.as_bytes(), crate::Budget::new(), None).unwrap();
     assert_eq!(ast.encoding(), Encoding::Legacy);
     assert_eq!(ast.to_string(), display, "{symbol}");
     assert_eq!(format!("{ast:#}"), alternate, "{symbol}");
@@ -24,7 +23,7 @@ fn check_oracle(symbol: &str, display: &str, alternate: &str) {
 
 /// Demangle raw symbol bytes, which the public `parse` cannot express.
 fn check_bytes(symbol: &[u8], display: &str) {
-    let ast = parse_bytes_with_budget(symbol, crate::Scheme::RustV0.default_budget()).unwrap();
+    let ast = parse_pooled(symbol, crate::Budget::new(), None).unwrap();
     assert_eq!(ast.to_string(), display, "{symbol:?}");
 }
 
@@ -85,24 +84,19 @@ fn unknown_escapes_stop_decoding() {
 
 #[test]
 fn elements_borrow_unless_rewritten() {
-    let ast = parse_bytes_with_budget(b"_ZN3fooE", crate::Scheme::RustV0.default_budget()).unwrap();
+    let ast = parse_pooled(b"_ZN3fooE", crate::Budget::new(), None).unwrap();
     let element = ast.root().children().first().unwrap();
     assert_eq!(element.kind(), Kind::LegacyElement);
     assert_eq!(element.text(), Some(&b"foo"[..]));
 
-    let ast =
-        parse_bytes_with_budget(b"_ZN8foo..barE", crate::Scheme::RustV0.default_budget()).unwrap();
+    let ast = parse_pooled(b"_ZN8foo..barE", crate::Budget::new(), None).unwrap();
     let element = ast.root().children().first().unwrap();
     assert_eq!(element.text(), Some(&b"foo::bar"[..]));
 }
 
 #[test]
 fn hash_flag_is_recorded() {
-    let ast = parse_bytes_with_budget(
-        b"_ZN3foo17h05af221e174051e9E",
-        crate::Scheme::RustV0.default_budget(),
-    )
-    .unwrap();
+    let ast = parse_pooled(b"_ZN3foo17h05af221e174051e9E", crate::Budget::new(), None).unwrap();
     let children = ast.root().children();
     assert_eq!(children.len(), 2);
     assert_eq!(children.get(0).unwrap().data(), NodeData::Hash(false));
@@ -112,8 +106,7 @@ fn hash_flag_is_recorded() {
 #[test]
 fn spans_cover_the_element_bytes() {
     let symbol = "_ZN3foo3barE";
-    let ast =
-        parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget()).unwrap();
+    let ast = parse_pooled(symbol.as_bytes(), crate::Budget::new(), None).unwrap();
     let first = ast.root().children().first().unwrap();
     let span = first.span().unwrap();
     assert_eq!(
@@ -132,7 +125,7 @@ fn malformed_symbols_are_rejected() {
         "_ZN99999999999999999999fooE",
     ] {
         assert!(
-            matches!(parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none()),
+            matches!(parse_pooled(symbol.as_bytes(), crate::Budget::new(), None).unwrap_err(), e if e.budget_kind().is_none()),
             "{symbol}"
         );
     }
@@ -154,11 +147,11 @@ fn invalid_utf8_elements_are_escaped() {
 fn truncations_are_rejected() {
     let symbol = b"_ZN4test4main17h1234567890abcdefE";
     for end in 0..symbol.len() {
-        let _ = parse_bytes_with_budget(&symbol[..end], crate::Scheme::RustV0.default_budget());
+        let _ = parse_pooled(&symbol[..end], crate::Budget::new(), None);
     }
     // Dropping the terminator leaves the path unterminated.
     assert!(
-        matches!(parse_bytes_with_budget(&symbol[..symbol.len() - 1], crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none())
+        matches!(parse_pooled(&symbol[..symbol.len() - 1], crate::Budget::new(), None).unwrap_err(), e if e.budget_kind().is_none())
     );
 }
 
@@ -168,12 +161,12 @@ fn truncations_are_rejected() {
 fn length_prefixes_must_fit() {
     for symbol in [&b"_ZN9fooE"[..], b"_ZN4fooE", b"_ZN2E"] {
         assert!(
-            matches!(parse_bytes_with_budget(symbol, crate::Scheme::RustV0.default_budget()).unwrap_err(), e if e.budget_kind().is_none()),
+            matches!(parse_pooled(symbol, crate::Budget::new(), None).unwrap_err(), e if e.budget_kind().is_none()),
             "{symbol:?}"
         );
     }
     // The same bytes with a matching length parse.
-    assert!(parse_bytes_with_budget(b"_ZN3fooE", crate::Scheme::RustV0.default_budget()).is_ok());
+    assert!(parse_pooled(b"_ZN3fooE", crate::Budget::new(), None).is_ok());
 }
 
 /// The text of a one-element path, and whether it is the symbol's own bytes.
@@ -181,7 +174,7 @@ fn element_text(element: &[u8]) -> (Vec<u8>, bool) {
     let mut symbol = alloc::format!("_ZN{}", element.len()).into_bytes();
     symbol.extend_from_slice(element);
     symbol.push(b'E');
-    let ast = parse_bytes_with_budget(&symbol, crate::Scheme::RustV0.default_budget()).unwrap();
+    let ast = parse_pooled(&symbol, crate::Budget::new(), None).unwrap();
     let text = ast.root().children().first().unwrap().text().unwrap();
     (
         text.to_vec(),

@@ -1,22 +1,19 @@
-use crate::budget::{DEFAULT_INPUT, ParseLimits};
+use crate::budget::DEFAULT_INPUT;
 use alloc::string::{String, ToString};
 
 use super::*;
-use crate::go::parse_bytes_with_budget;
+use crate::go::parse;
 
 /// The default nesting depth.
 const MAX_DEPTH: usize = 32;
 
 /// Parse with the compiled-in budget, the way the public entry point does.
 fn parse_with(symbol: &[u8]) -> Result<Ast<'_>, ParseError> {
-    parse_bytes(
-        symbol,
-        ParseLimits::new(crate::Scheme::Go.default_budget(), crate::Scheme::Go),
-    )
+    parse_bytes(symbol, crate::Budget::new().limits(crate::Scheme::Go))
 }
 
 fn text(name: &str) -> String {
-    parse_bytes_with_budget(name.as_bytes(), crate::Scheme::Go.default_budget())
+    parse(name.as_bytes(), crate::Budget::new())
         .unwrap()
         .to_string()
 }
@@ -103,8 +100,7 @@ fn parses_compiler_symbols() {
 
 /// Check the root of `name` and the kinds and texts of its children.
 fn check(name: &str, root: (Kind, NodeData, Option<&str>), parts: &[(Kind, &str)]) {
-    let parsed =
-        parse_bytes_with_budget(name.as_bytes(), crate::Scheme::Go.default_budget()).unwrap();
+    let parsed = parse(name.as_bytes(), crate::Budget::new()).unwrap();
     let (kind, data, text) = root;
     let root = parsed.root();
     assert_eq!((root.kind(), root.data()), (kind, data), "{name}");
@@ -257,17 +253,14 @@ fn parses_other_local_symbols() {
 #[test]
 fn splits_object_file_versions() {
     let version = |name: &str| {
-        let parsed =
-            parse_bytes_with_budget(name.as_bytes(), crate::Scheme::Go.default_budget()).unwrap();
+        let parsed = parse(name.as_bytes(), crate::Budget::new()).unwrap();
         parsed.version().map(String::from)
     };
     assert_eq!(version("fmt.Println"), None);
     assert_eq!(version("fmt.Println<1>").as_deref(), Some("1"));
     assert_eq!(text("fmt.Println<1>"), "fmt.Println<1>");
-    assert!(
-        parse_bytes_with_budget(b"fmt.Println<x>", crate::Scheme::Go.default_budget()).is_err()
-    );
-    assert!(parse_bytes_with_budget(b"fmt.Println<>", crate::Scheme::Go.default_budget()).is_err());
+    assert!(parse(b"fmt.Println<x>", crate::Budget::new()).is_err());
+    assert!(parse(b"fmt.Println<>", crate::Budget::new()).is_err());
 }
 
 #[test]
@@ -302,31 +295,25 @@ fn parses_specials() {
 #[test]
 fn strips_abi_markers() {
     assert_eq!(
-        parse_bytes_with_budget(b"runtime.memmove.abi0", crate::Scheme::Go.default_budget())
+        parse(b"runtime.memmove.abi0", crate::Budget::new())
             .unwrap()
             .abi(),
         Some(Abi::Abi0)
     );
     assert_eq!(
-        parse_bytes_with_budget(
-            b"runtime.memmove.abiinternal",
-            crate::Scheme::Go.default_budget()
-        )
-        .unwrap()
-        .abi(),
+        parse(b"runtime.memmove.abiinternal", crate::Budget::new())
+            .unwrap()
+            .abi(),
         Some(Abi::Internal)
     );
     assert_eq!(
-        parse_bytes_with_budget(
-            b"runtime.memmove.abiwrap",
-            crate::Scheme::Go.default_budget()
-        )
-        .unwrap()
-        .abi(),
+        parse(b"runtime.memmove.abiwrap", crate::Budget::new())
+            .unwrap()
+            .abi(),
         Some(Abi::Wrap)
     );
     assert_eq!(
-        parse_bytes_with_budget(b"runtime.memmove", crate::Scheme::Go.default_budget())
+        parse(b"runtime.memmove", crate::Budget::new())
             .unwrap()
             .abi(),
         None
@@ -336,9 +323,7 @@ fn strips_abi_markers() {
 
 #[test]
 fn parses_constants() {
-    let parsed =
-        parse_bytes_with_budget(b"$f64.3ff0000000000000", crate::Scheme::Go.default_budget())
-            .unwrap();
+    let parsed = parse(b"$f64.3ff0000000000000", crate::Budget::new()).unwrap();
     let root = parsed.root();
     assert_eq!(root.kind(), Kind::Constant);
     assert_eq!(root.data(), NodeData::Constant(ConstantClass::F64));
@@ -368,7 +353,7 @@ fn rejects_malformed_names() {
         "main.123",
     ] {
         assert!(
-            parse_bytes_with_budget(name.as_bytes(), crate::Scheme::Go.default_budget()).is_err(),
+            parse(name.as_bytes(), crate::Budget::new()).is_err(),
             "{name}"
         );
     }
@@ -379,7 +364,7 @@ fn input_budget_is_enforced() {
     let mut name = String::from("fmt.");
     name.push_str(&"a".repeat(DEFAULT_INPUT));
     assert!(
-        matches!(parse_bytes_with_budget(name.as_bytes(), crate::Scheme::Go.default_budget()).unwrap_err(), e if e.budget_kind().is_some())
+        matches!(parse(name.as_bytes(), crate::Budget::new()).unwrap_err(), e if e.budget_kind().is_some())
     );
 }
 
@@ -389,26 +374,20 @@ fn depth_budget_is_enforced() {
     name.push_str(&"[".repeat(MAX_DEPTH + 1));
     name.push_str(&"]".repeat(MAX_DEPTH + 1));
     assert!(
-        matches!(parse_bytes_with_budget(name.as_bytes(), crate::Scheme::Go.default_budget()).unwrap_err(), e if e.budget_kind() == Some(BudgetKind::ParseDepth))
+        matches!(parse(name.as_bytes(), crate::Budget::new()).unwrap_err(), e if e.budget_kind() == Some(BudgetKind::ParseDepth))
     );
 }
 
 #[test]
 fn suffix_lists_are_bounded_by_the_input_budget() {
     let name = alloc::format!("pkg.F{}", ".func1".repeat(1024));
-    assert!(parse_bytes_with_budget(name.as_bytes(), crate::Scheme::Go.default_budget()).is_ok());
+    assert!(parse(name.as_bytes(), crate::Budget::new()).is_ok());
 }
 
 #[test]
 fn rejects_unbalanced_groups() {
-    assert!(parse_bytes_with_budget(b"pkg.F[)]", crate::Scheme::Go.default_budget()).is_err());
-    assert!(
-        parse_bytes_with_budget(
-            b"pkg.F[go.shape.struct { x int })",
-            crate::Scheme::Go.default_budget()
-        )
-        .is_err()
-    );
+    assert!(parse(b"pkg.F[))", crate::Budget::new()).is_err());
+    assert!(parse(b"pkg.F[go.shape.struct { x int })", crate::Budget::new()).is_err());
 }
 
 #[test]
@@ -418,11 +397,7 @@ fn middle_dot_separators_are_accepted() {
 
 #[test]
 fn package_paths_are_decoded() {
-    let parsed = parse_bytes_with_budget(
-        b"gopkg.in/yaml%2ev3.F[go.shape.int]",
-        crate::Scheme::Go.default_budget(),
-    )
-    .unwrap();
+    let parsed = parse(b"gopkg.in/yaml%2ev3.F[go.shape.int]", crate::Budget::new()).unwrap();
     let package = parsed.root().child(0).unwrap();
     assert_eq!(package.text(), Some(&b"gopkg.in/yaml%2ev3"[..]));
     assert_eq!(parsed.to_string(), "gopkg.in/yaml.v3.F[go.shape.int]");
@@ -443,7 +418,7 @@ fn byte_path_matches_the_text_path() {
     ] {
         assert_eq!(
             parse_with(name.as_bytes()).unwrap().to_string(),
-            parse_bytes_with_budget(name.as_bytes(), crate::Scheme::Go.default_budget())
+            parse(name.as_bytes(), crate::Budget::new())
                 .unwrap()
                 .to_string(),
             "{name}"
@@ -467,9 +442,7 @@ fn byte_path_replays_the_corpus() {
             if name.is_empty() {
                 continue;
             }
-            let Ok(text) =
-                parse_bytes_with_budget(name.as_bytes(), crate::Scheme::Go.default_budget())
-            else {
+            let Ok(text) = parse(name.as_bytes(), crate::Budget::new()) else {
                 continue;
             };
             let bytes = parse_with(name.as_bytes()).unwrap_or_else(|error| {

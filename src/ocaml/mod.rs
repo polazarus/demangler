@@ -120,7 +120,6 @@ mod printer;
 
 use crate::flat::flat_ast;
 
-use crate::budget::{EffectiveBudget, ParseLimits};
 use node::Tree;
 pub use node::{ChildIter, Children, Kind, MarkerJoin, NodeData, NodeRef};
 pub use parser::is_ocaml;
@@ -144,15 +143,7 @@ flat_ast! {
 /// the module docs), and [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) when the input, work or
 /// path-segment budget is exceeded.
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, crate::ParseError> {
-    parse_bytes_with_budget(symbol, budget.effective(crate::Scheme::OCaml))
-}
-
-/// Parse a raw symbol byte string with one scheme's resolved budget.
-pub(crate) fn parse_bytes_with_budget(
-    symbol: &[u8],
-    budget: EffectiveBudget,
-) -> Result<Ast<'_>, crate::ParseError> {
-    parser::parse_bytes(symbol, ParseLimits::new(budget, crate::Scheme::OCaml))
+    parser::parse_bytes(symbol, budget.limits(crate::Scheme::OCaml))
 }
 
 #[cfg(test)]

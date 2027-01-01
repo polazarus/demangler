@@ -113,7 +113,7 @@ impl Demangler {
     /// Each override is clamped to the scheme's [`Scheme::hard_budget`]; an
     /// unset dimension keeps [`Scheme::default_budget`].
     #[must_use]
-    pub fn effective_budget(&self, scheme: Scheme) -> EffectiveBudget {
+    pub const fn effective_budget(&self, scheme: Scheme) -> EffectiveBudget {
         self.budget.effective(scheme)
     }
 
@@ -440,7 +440,7 @@ impl Demangler {
         let _ = allow_rust_fallback;
         let cpp_error = match parsed {
             Ok(parsed) if crate::scheme::scheme_for_cpp_dialect(parsed.dialect()) == scheme => {
-                match parsed.printable(self.effective_budget(scheme)) {
+                match parsed.printable(self.budget) {
                     Ok(()) => return finish(scheme, Ok(parsed)),
                     Err(error) => Some(error),
                 }
@@ -449,9 +449,7 @@ impl Demangler {
             Err(error) => Some(error),
         };
         #[cfg(feature = "rust")]
-        if allow_rust_fallback
-            && let Ok(parsed) = self.parse_rust(symbol, self.rust_fallback_budget(symbol))
-        {
+        if allow_rust_fallback && let Ok(parsed) = self.parse_rust(symbol) {
             let scheme = crate::scheme::scheme_for_rust_encoding(parsed.encoding());
             return Ok(Demangled::parsed(scheme, parsed));
         }
@@ -464,29 +462,10 @@ impl Demangler {
         })
     }
 
-    /// The Rust budget the C++ fallback parses with.
-    ///
-    /// The fallback does not know the encoding before parsing, so it resolves
-    /// the budget for the encoding the mangling prefix announces. That keeps
-    /// v0's tighter input ceiling even when the failed candidate was C++.
-    #[cfg(all(feature = "rust", feature = "_cpp"))]
-    fn rust_fallback_budget(&self, symbol: &[u8]) -> EffectiveBudget {
-        let scheme = if crate::rust::is_v0_prefix_bytes(symbol) {
-            Scheme::RustV0
-        } else {
-            Scheme::RustLegacy
-        };
-        self.effective_budget(scheme)
-    }
-
     /// Parse a Rust symbol in this demangler's memory.
     #[cfg(feature = "rust")]
-    fn parse_rust<'a>(
-        &self,
-        symbol: &'a [u8],
-        budget: EffectiveBudget,
-    ) -> Result<crate::rust::Ast<'a>, crate::ParseError> {
-        crate::rust::parse_pooled(symbol, budget, self.pools.rust.get().as_ref())
+    fn parse_rust<'a>(&self, symbol: &'a [u8]) -> Result<crate::rust::Ast<'a>, crate::ParseError> {
+        crate::rust::parse_pooled(symbol, self.budget, self.pools.rust.get().as_ref())
     }
 
     /// Dispatch an already selected scheme to its backend.
@@ -528,8 +507,6 @@ impl Demangler {
     ) -> Result<Demangled<'a>, Error> {
         #[cfg(not(feature = "_cpp"))]
         let _ = allow_rust_fallback;
-        #[cfg(feature = "_any")]
-        let budget = self.effective_budget(scheme);
         match scheme {
             Scheme::C | Scheme::Unknown => core::str::from_utf8(stripped).map_or_else(
                 |_| Ok(Demangled::bytes(scheme, stripped)),
@@ -538,7 +515,7 @@ impl Demangler {
             #[cfg(feature = "rust")]
             Scheme::RustLegacy | Scheme::RustV0 => finish_exact(
                 scheme,
-                self.parse_rust(stripped, budget),
+                self.parse_rust(stripped),
                 |tree| crate::scheme::scheme_for_rust_encoding(tree.encoding()),
                 || crate::rust::may_be(stripped, scheme),
             ),
@@ -550,62 +527,44 @@ impl Demangler {
             | Scheme::CppEdg
             | Scheme::CppHp => {
                 let parsed =
-                    crate::cpp::parse_pooled(stripped, budget, self.pools.cpp.get().as_ref());
+                    crate::cpp::parse_pooled(stripped, self.budget, self.pools.cpp.get().as_ref());
                 self.finish_cpp(scheme, parsed, stripped, allow_rust_fallback)
             }
             #[cfg(feature = "swift")]
             Scheme::SwiftStable | Scheme::SwiftLegacy => finish_exact(
                 scheme,
-                crate::swift::parse_pooled(stripped, budget, self.pools.swift.get().as_ref()),
+                crate::swift::parse_pooled(stripped, self.budget, self.pools.swift.get().as_ref()),
                 |tree| crate::scheme::scheme_for_swift_encoding(tree.encoding()),
                 || crate::swift::may_be(stripped, scheme),
             ),
             #[cfg(feature = "go")]
-            Scheme::Go => finish(scheme, crate::go::parse_bytes_with_budget(stripped, budget)),
+            Scheme::Go => finish(scheme, crate::go::parse(stripped, self.budget)),
             #[cfg(feature = "kotlin-native")]
             Scheme::KotlinNative => finish(
                 scheme,
                 crate::kotlin_native::parse_pooled(
                     stripped,
-                    budget,
+                    self.budget,
                     self.pools.kotlin_native.get().as_ref(),
                 ),
             ),
             #[cfg(feature = "d")]
             Scheme::D => finish(
                 scheme,
-                crate::d::parse_pooled(stripped, budget, self.pools.d.get().as_ref()),
+                crate::d::parse_pooled(stripped, self.budget, self.pools.d.get().as_ref()),
             ),
             #[cfg(feature = "jni")]
-            Scheme::Jni => finish(
-                scheme,
-                crate::jni::parse_bytes_with_budget(stripped, budget),
-            ),
+            Scheme::Jni => finish(scheme, crate::jni::parse_stripped(stripped, self.budget)),
             #[cfg(feature = "ada")]
-            Scheme::Ada => finish(
-                scheme,
-                crate::ada::parse_bytes_with_budget(stripped, budget),
-            ),
+            Scheme::Ada => finish(scheme, crate::ada::parse(stripped, self.budget)),
             #[cfg(feature = "fortran")]
-            Scheme::Fortran => finish(
-                scheme,
-                crate::fortran::parse_bytes_with_budget(stripped, budget),
-            ),
+            Scheme::Fortran => finish(scheme, crate::fortran::parse(stripped, self.budget)),
             #[cfg(feature = "delphi")]
-            Scheme::Delphi => finish(
-                scheme,
-                crate::delphi::parse_bytes_with_budget(stripped, budget),
-            ),
+            Scheme::Delphi => finish(scheme, crate::delphi::parse(stripped, self.budget)),
             #[cfg(feature = "ocaml")]
-            Scheme::OCaml => finish(
-                scheme,
-                crate::ocaml::parse_bytes_with_budget(stripped, budget),
-            ),
+            Scheme::OCaml => finish(scheme, crate::ocaml::parse(stripped, self.budget)),
             #[cfg(feature = "objc")]
-            Scheme::ObjC => finish(
-                scheme,
-                crate::objc::parse_bytes_with_budget(stripped, budget),
-            ),
+            Scheme::ObjC => finish(scheme, crate::objc::parse_stripped(stripped, self.budget)),
             #[allow(
                 unreachable_patterns,
                 reason = "reachable when a backend feature is disabled"

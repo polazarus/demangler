@@ -91,7 +91,7 @@ pub use node::{
 };
 
 use crate::arena::NodeId;
-use crate::budget::{EffectiveBudget, ParseLimits};
+use crate::budget::ParseLimits;
 use crate::parse::{Cursor, State};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
 use graph::{Envelope, Tree};
@@ -144,8 +144,7 @@ pub fn is_swift(symbol: &[u8]) -> bool {
         return false;
     }
     if symbol.starts_with(b"_T") && !symbol.starts_with(b"_T0") {
-        parse_bytes_with_budget(symbol, crate::Scheme::SwiftLegacy.default_budget()).is_ok()
-            || legacy_claimed_bytes(symbol)
+        parse_pooled(symbol, crate::Budget::new(), None).is_ok() || legacy_claimed_bytes(symbol)
     } else {
         true
     }
@@ -171,7 +170,7 @@ pub(crate) fn legacy_claimed_bytes(symbol: &[u8]) -> bool {
 /// without claiming unrelated `_T`-prefixed C names.
 pub(crate) fn parse_legacy_if_with<'a>(
     symbol: &'a [u8],
-    budget: EffectiveBudget,
+    budget: crate::Budget,
     pool: Option<&Pool>,
 ) -> Option<Ast<'a>> {
     if symbol.starts_with(b"_T") && !symbol.starts_with(b"_T0") {
@@ -372,41 +371,18 @@ fn parse_counted<'a>(
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, ParseError> {
     // A ThinLTO `.llvm.<hex>` ending is a linker suffix, not mangling.
     let symbol = crate::scheme::strip_thin_lto_bytes(symbol);
-    let scheme = if symbol.starts_with(b"_T") && !symbol.starts_with(b"_T0") {
-        crate::Scheme::SwiftLegacy
-    } else {
-        crate::Scheme::SwiftStable
-    };
-    parse_bytes_with_budget(symbol, budget.effective(scheme))
-}
-
-/// Parse a raw symbol byte string with one scheme's resolved budget.
-///
-/// The two expansion gates are checked here, after the tree is built: an
-/// expanded visit or rendered-byte estimate outside the resolved
-/// `expansion_visits`/`expansion_bytes` rejects the symbol, and so does a tree
-/// deeper than `MAX_PRINT_DEPTH`. Printing is not part of the budget, so the
-/// printer itself has no limit; an accepted tree always prints completely.
-///
-/// # Errors
-///
-/// Returns a [`ParseError`] for the same reasons as [`parse`], including a
-/// symbol outside the expansion gates.
-pub(crate) fn parse_bytes_with_budget(
-    symbol: &[u8],
-    budget: EffectiveBudget,
-) -> Result<Ast<'_>, ParseError> {
     parse_pooled(symbol, budget, None)
 }
 
-/// [`parse_bytes_with_budget`] in memory from `pool`, to which the tree returns
-/// it.
+/// [`parse`] for a symbol without linker suffixes, in memory from `pool` when there is
+/// one, to which the tree returns it.
 pub(crate) fn parse_pooled<'a>(
     symbol: &'a [u8],
-    budget: EffectiveBudget,
+    budget: crate::Budget,
     pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
-    let limits = ParseLimits::new(budget, crate::Scheme::SwiftStable);
+    // Both encodings have the same limits.
+    let limits = budget.limits(crate::Scheme::SwiftStable);
     let parsed = parse_inner(symbol, limits, pool)?;
     // The printer has no caps, so the parser is the only place that can reject
     // a tree it could not render: the two expansion gates bound a DAG's

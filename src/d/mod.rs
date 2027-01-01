@@ -91,7 +91,6 @@ use crate::role::Sink;
 use core::fmt;
 
 use crate::arena::NodeId;
-use crate::budget::{EffectiveBudget, ParseLimits};
 use node::Tree;
 pub use node::{
     Attribute, CharWidth, ChildIter, Children, Convention, IntegerSuffix, Kind, Modifier, NodeData,
@@ -151,27 +150,19 @@ impl Ast<'_> {
 /// grammar, a [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) error of kind [`BudgetKind::ParseDepth`](crate::BudgetKind::ParseDepth) when nesting is too deep, and [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) when an input, work or
 /// node budget is exceeded.
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, crate::ParseError> {
-    parse_bytes_with_budget(symbol, budget.effective(crate::Scheme::D))
-}
-
-/// Parse a D symbol with one scheme's resolved budget.
-pub(crate) fn parse_bytes_with_budget(
-    symbol: &[u8],
-    budget: EffectiveBudget,
-) -> Result<Ast<'_>, crate::ParseError> {
     parse_pooled(symbol, budget, None)
 }
 
-/// [`parse_bytes_with_budget`] in memory from `pool`, to which the tree returns
+/// [`parse`] in memory from `pool`, to which the tree returns
 /// it.
 pub(crate) fn parse_pooled<'a>(
     symbol: &'a [u8],
-    budget: EffectiveBudget,
+    budget: crate::Budget,
     pool: Option<&Pool>,
 ) -> Result<Ast<'a>, crate::ParseError> {
     parser::parse_bytes(
         crate::scheme::strip_decorations_bytes(symbol),
-        ParseLimits::new(budget, crate::Scheme::D),
+        budget.limits(crate::Scheme::D),
         pool,
     )
 }
@@ -192,7 +183,7 @@ pub(crate) fn has_prefix(symbol: &[u8]) -> bool {
 /// budget instead of reusing this tree.
 #[must_use]
 pub fn is_d(symbol: &[u8]) -> bool {
-    parse_bytes_with_budget(symbol, crate::Scheme::D.default_budget()).is_ok()
+    parse(symbol, crate::Budget::new()).is_ok()
 }
 
 #[cfg(test)]

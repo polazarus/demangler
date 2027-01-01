@@ -100,7 +100,6 @@ mod text;
 
 use crate::flat::flat_ast;
 
-use crate::budget::{EffectiveBudget, ParseLimits};
 use node::Tree;
 
 pub use node::{Abi, ChildIter, Children, ConstantClass, Kind, NodeData, NodeRef, TypeKind};
@@ -151,15 +150,7 @@ impl Ast<'_> {
 /// list nests too deeply, and [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) when the input,
 /// work or suffix budget is exceeded.
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, crate::ParseError> {
-    parse_bytes_with_budget(symbol, budget.effective(crate::Scheme::Go))
-}
-
-/// Parse a Go symbol name with one scheme's resolved budget.
-pub(crate) fn parse_bytes_with_budget(
-    symbol: &[u8],
-    budget: EffectiveBudget,
-) -> Result<Ast<'_>, crate::ParseError> {
-    parser::parse_bytes(symbol, ParseLimits::new(budget, crate::Scheme::Go))
+    parser::parse_bytes(symbol, budget.limits(crate::Scheme::Go))
 }
 
 /// Constants and static initializers that LLVM names, as macOS spells them:

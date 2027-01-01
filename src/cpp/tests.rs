@@ -1,6 +1,7 @@
 use alloc::format;
 
 use super::*;
+use crate::Limit;
 use crate::{Budget, Demangler};
 #[test]
 fn corpus_print_envelope_holds() {
@@ -76,7 +77,7 @@ fn corpus_print_envelope_holds() {
 }
 
 fn check_cpp_envelope(symbol: &str) -> usize {
-    let Ok(ast) = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET) else {
+    let Ok(ast) = parse_pooled(symbol.as_bytes(), Budget::new(), None) else {
         return 0;
     };
     let mut out = alloc::string::String::new();
@@ -135,7 +136,7 @@ fn recognises_prefixes() {
 
 #[test]
 fn rejects_non_itanium() {
-    let error = parse_bytes_with_budget(b"main", DEFAULT_BUDGET).unwrap_err();
+    let error = parse_pooled(b"main", Budget::new(), None).unwrap_err();
     assert_eq!(error.kind(), ParseErrorKind::NotThisScheme);
     assert_eq!(error.offset(), None);
 }
@@ -143,7 +144,7 @@ fn rejects_non_itanium() {
 #[cfg(feature = "cpp-itanium")]
 #[test]
 fn root_is_an_encoding() {
-    let ast = parse_bytes_with_budget(b"_Z1A", DEFAULT_BUDGET).unwrap();
+    let ast = parse_pooled(b"_Z1A", Budget::new(), None).unwrap();
     assert_eq!(ast.root().kind(), Kind::Encoding);
     assert_eq!(ast.root().child_count(), 1);
     assert_eq!(ast.root().child(0).unwrap().kind(), Kind::Data);
@@ -152,7 +153,7 @@ fn root_is_an_encoding() {
 #[cfg(feature = "cpp-itanium")]
 #[test]
 fn a_cloned_ast_is_another_tree() {
-    let ast = parse_bytes_with_budget(b"_Z1fv", DEFAULT_BUDGET).unwrap();
+    let ast = parse_pooled(b"_Z1fv", Budget::new(), None).unwrap();
     let cloned = ast.clone();
     assert_ne!(ast.root(), cloned.root());
     drop(ast);
@@ -162,7 +163,7 @@ fn a_cloned_ast_is_another_tree() {
 #[cfg(feature = "cpp-itanium")]
 #[test]
 fn ast_debug_is_bounded() {
-    let ast = parse_bytes_with_budget(b"_Z1fPPPPi", DEFAULT_BUDGET).unwrap();
+    let ast = parse_pooled(b"_Z1fPPPPi", Budget::new(), None).unwrap();
     let rendered = alloc::format!("{ast:?}");
     assert!(rendered.contains("Ast"));
     assert!(rendered.contains("Encoding"));
@@ -194,7 +195,7 @@ fn texts_of(ast: &Ast<'_>, kind: Kind) -> alloc::vec::Vec<alloc::string::String>
 fn byte_path_accepts_invalid_utf8_in_source_names() {
     // The source name is length-prefixed by bytes, so the `\xff` byte is
     // part of the identifier even though it is not UTF-8.
-    let ast = parse_bytes_with_budget(b"_ZN4F\xffoo3barEv", DEFAULT_BUDGET).unwrap();
+    let ast = parse_pooled(b"_ZN4F\xffoo3barEv", Budget::new(), None).unwrap();
     let texts = texts_of(&ast, Kind::Identifier);
     assert!(texts.iter().any(|text| text == "F\\xffoo"), "{texts:?}");
     assert!(texts.iter().any(|text| text == "bar"), "{texts:?}");
@@ -215,7 +216,7 @@ fn byte_path_accepts_invalid_utf8_in_source_names() {
 #[cfg(feature = "cpp-gnu-v2")]
 #[test]
 fn byte_path_accepts_invalid_utf8_in_legacy_names() {
-    let ast = parse_bytes_with_budget(b"f\xffoo__Fiv", DEFAULT_BUDGET).unwrap();
+    let ast = parse_pooled(b"f\xffoo__Fiv", Budget::new(), None).unwrap();
     assert_eq!(ast.dialect(), Dialect::GnuV2);
     let texts = texts_of(&ast, Kind::Identifier);
     assert!(texts.iter().any(|text| text == "f\\xffoo"), "{texts:?}");
@@ -224,7 +225,7 @@ fn byte_path_accepts_invalid_utf8_in_legacy_names() {
 #[cfg(feature = "cpp-msvc")]
 #[test]
 fn byte_path_accepts_invalid_utf8_in_msvc_names() {
-    let ast = parse_bytes_with_budget(b"?F\xffoo@@YAXXZ", DEFAULT_BUDGET).unwrap();
+    let ast = parse_pooled(b"?F\xffoo@@YAXXZ", Budget::new(), None).unwrap();
     assert_eq!(ast.dialect(), Dialect::Msvc);
     let texts = texts_of(&ast, Kind::Identifier);
     assert!(texts.iter().any(|text| text == "F\\xffoo"), "{texts:?}");
@@ -234,8 +235,8 @@ fn byte_path_accepts_invalid_utf8_in_msvc_names() {
 #[test]
 fn byte_path_keeps_valid_text_unchanged() {
     for ast in [
-        parse_bytes_with_budget(b"_ZN3Foo3barEv", DEFAULT_BUDGET).unwrap(),
-        parse_bytes_with_budget(b"_ZN3Foo3barEv", DEFAULT_BUDGET).unwrap(),
+        parse_pooled(b"_ZN3Foo3barEv", Budget::new(), None).unwrap(),
+        parse_pooled(b"_ZN3Foo3barEv", Budget::new(), None).unwrap(),
     ] {
         let texts = texts_of(&ast, Kind::Identifier);
         assert!(texts.iter().any(|text| text == "Foo"), "{texts:?}");
@@ -269,18 +270,13 @@ fn ceiling(dimension: Option<Limit>) -> usize {
 #[test]
 fn public_parse_matches_the_default_budget() {
     for (symbol, scheme) in budget_symbols() {
-        let public = parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+        let public = parse(symbol.as_bytes(), Budget::new())
             .unwrap_or_else(|error| panic!("{symbol}: {error}"));
-        let budgeted = parse_bytes_with_budget(symbol.as_bytes(), Budget::new().effective(scheme))
+        let budgeted = parse_pooled(symbol.as_bytes(), Budget::new(), None)
             .unwrap_or_else(|error| panic!("{symbol}: {error}"));
         assert_eq!(public.dialect(), budgeted.dialect(), "{symbol}");
         assert_eq!(format!("{public}"), format!("{budgeted}"), "{symbol}");
-        let effective = Budget::new().effective(scheme);
-        assert_eq!(
-            public.printable(effective).is_ok(),
-            budgeted.printable(effective).is_ok(),
-            "{symbol}"
-        );
+        assert_eq!(public.scheme(), scheme, "{symbol}");
     }
 }
 
@@ -290,21 +286,16 @@ fn public_parse_matches_the_default_budget() {
 fn lowering_each_dimension_rejects_at_the_boundary() {
     fn assert_boundary(
         symbol: &str,
-        scheme: Scheme,
         name: &str,
         expected: ParseErrorKind,
         limit: usize,
         budget: &dyn Fn(usize) -> Budget,
     ) {
         let needed = (0..=limit)
-            .find(|&value| {
-                parse_bytes_with_budget(symbol.as_bytes(), budget(value).effective(scheme)).is_ok()
-            })
+            .find(|&value| parse_pooled(symbol.as_bytes(), budget(value), None).is_ok())
             .unwrap_or_else(|| panic!("{symbol}: no {name} within {limit} parses"));
         assert!(needed > 0, "{symbol}: {name} is not bounded");
-        let error =
-            parse_bytes_with_budget(symbol.as_bytes(), budget(needed - 1).effective(scheme))
-                .unwrap_err();
+        let error = parse_pooled(symbol.as_bytes(), budget(needed - 1), None).unwrap_err();
         assert_eq!(
             error.kind(),
             expected,
@@ -317,7 +308,6 @@ fn lowering_each_dimension_rejects_at_the_boundary() {
         let hard = scheme.hard_budget();
         assert_boundary(
             symbol,
-            scheme,
             "input",
             ParseErrorKind::Budget(BudgetKind::Input),
             ceiling(hard.input_bytes),
@@ -325,7 +315,6 @@ fn lowering_each_dimension_rejects_at_the_boundary() {
         );
         assert_boundary(
             symbol,
-            scheme,
             "depth",
             ParseErrorKind::Budget(BudgetKind::ParseDepth),
             ceiling(hard.parse_depth),
@@ -333,7 +322,6 @@ fn lowering_each_dimension_rejects_at_the_boundary() {
         );
         assert_boundary(
             symbol,
-            scheme,
             "work",
             ParseErrorKind::Budget(BudgetKind::Work),
             ceiling(hard.work),
@@ -341,7 +329,6 @@ fn lowering_each_dimension_rejects_at_the_boundary() {
         );
         assert_boundary(
             symbol,
-            scheme,
             "nodes",
             ParseErrorKind::Budget(BudgetKind::Nodes),
             ceiling(hard.nodes),
@@ -358,15 +345,14 @@ fn raising_the_input_budget_accepts_longer_symbols() {
     // One long source name: few nodes, so only the input budget binds.
     let symbol = long_identifier_symbol();
     assert_eq!(
-        parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+        parse_pooled(symbol.as_bytes(), Budget::new(), None)
             .unwrap_err()
             .kind(),
         ParseErrorKind::Budget(BudgetKind::Input)
     );
 
     let budget = Budget::new().with_input_bytes(2 * crate::budget::DEFAULT_INPUT);
-    let ast = parse_bytes_with_budget(symbol.as_bytes(), budget.effective(Scheme::CppItanium))
-        .expect("raised input budget");
+    let ast = parse_pooled(symbol.as_bytes(), budget, None).expect("raised input budget");
     assert_eq!(ast.dialect(), Dialect::Itanium);
 }
 
@@ -388,15 +374,14 @@ fn long_identifier_symbol() -> alloc::string::String {
 fn raising_the_node_budget_accepts_wider_trees() {
     let symbol = wide_parameter_symbol();
     assert_eq!(
-        parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+        parse_pooled(symbol.as_bytes(), Budget::new(), None)
             .unwrap_err()
             .kind(),
         ParseErrorKind::Budget(BudgetKind::Nodes)
     );
 
     let raised = Budget::new().with_nodes(0x8000);
-    let ast = parse_bytes_with_budget(symbol.as_bytes(), raised.effective(Scheme::CppItanium))
-        .expect("raised node budget");
+    let ast = parse_pooled(symbol.as_bytes(), raised, None).expect("raised node budget");
     assert_eq!(ast.dialect(), Dialect::Itanium);
 }
 
@@ -427,7 +412,7 @@ fn over_hard_budgets_are_clamped_to_the_hard_caps() {
 
     #[cfg(feature = "cpp-itanium")]
     {
-        let limits = ParseLimits::new(itanium, Scheme::CppItanium);
+        let limits = budget.limits(Scheme::CppItanium);
         assert_eq!(limits.input, 16 * 1024 * 1024);
         // The demangler applies the separate structural printability gate.
         assert_eq!(limits.depth, 256);
@@ -436,7 +421,7 @@ fn over_hard_budgets_are_clamped_to_the_hard_caps() {
     }
     #[cfg(feature = "cpp-gnu-v2")]
     {
-        let limits = ParseLimits::new(legacy, Scheme::CppGnuV2);
+        let limits = budget.limits(Scheme::CppGnuV2);
         assert_eq!(limits.depth, 64);
         assert_eq!(limits.nodes, 1024 * 1024);
     }
@@ -450,9 +435,8 @@ fn over_hard_budgets_are_clamped_to_the_hard_caps() {
 fn the_print_envelope_is_not_a_budget() {
     let symbol = wide_parameter_symbol();
     let budget = Budget::new().with_nodes(0x8000).with_expansion_visits(1);
-    let effective = budget.effective(Scheme::CppItanium);
-    let ast = parse_bytes_with_budget(symbol.as_bytes(), effective).expect("raised node budget");
-    assert!(ast.printable(effective).is_err());
+    let ast = parse_pooled(symbol.as_bytes(), budget, None).expect("raised node budget");
+    assert!(ast.printable(budget).is_err());
     assert!(
         Demangler::with_budget(budget)
             .demangle_with_scheme(Scheme::CppItanium, &symbol)

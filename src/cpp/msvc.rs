@@ -24,30 +24,25 @@ use super::graph::{List, Pool, Text};
 use super::node::{Kind, NodeRef};
 use super::{Ast, BudgetKind, Dialect, ParseError, ParseErrorKind, decode, decode_payload};
 use crate::arena::NodeId;
-use crate::budget::EffectiveBudget;
 
 /// Maximum number of names or function parameter types that can be
 /// back-referenced. Microsoft encodes references as a single decimal digit.
 const MAX_BACKREFS: usize = 10;
 
-/// Parse a Microsoft C++ mangled name from raw bytes with a resolved budget.
+/// Parse a Microsoft C++ mangled name, in memory from `pool` when there is one.
 ///
-/// [`super::parse_bytes_with_budget`] dispatches `?` and `.?` names here with
-/// the budget it was given; a [`crate::Demangler`] passes the one it resolved
-/// for [`crate::Scheme::CppMsvc`]. Every dimension is clamped to the scheme's hard
-/// ceiling, so raising one never unbound a recursive descent, a work charge or
-/// an allocation.
-pub fn parse_msvc_bytes_with_budget<'a>(
+/// [`super::parse_pooled`] dispatches `?` and `.?` names here.
+pub fn parse_pooled<'a>(
     symbol: &'a [u8],
-    budget: EffectiveBudget,
+    budget: crate::Budget,
     pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
-    // `cpp::parse_bytes_with_budget` dispatches only `?` and `.?` names
+    // `cpp::parse_pooled` dispatches only `?` and `.?` names
     // and those of tables; anything else is rejected at its first byte.
     if !super::is_msvc(symbol) {
         return Err(ParseError::at(ParseErrorKind::Invalid, 0));
     }
-    let limits = ParseLimits::new(budget, crate::Scheme::CppMsvc);
+    let limits = budget.limits(crate::Scheme::CppMsvc);
     Parser::new(symbol, limits, pool)?.parse()
 }
 

@@ -158,11 +158,8 @@ fn long_text_prints_completely() {
 }
 
 fn demangle(symbol: &str) -> String {
-    let ast = crate::swift::parse_bytes_with_budget(
-        symbol.as_bytes(),
-        crate::Scheme::SwiftStable.default_budget(),
-    )
-    .expect("symbol demangles");
+    let ast = crate::swift::parse_pooled(symbol.as_bytes(), crate::Budget::new(), None)
+        .expect("symbol demangles");
     format!("{ast}")
 }
 
@@ -199,12 +196,9 @@ fn global_variable_once_names_its_variables() {
     );
     // The grammar lists at least one variable.
     assert_eq!(
-        crate::swift::parse_bytes_with_budget(
-            b"$s4mainWZ",
-            crate::Scheme::SwiftStable.default_budget()
-        )
-        .unwrap_err()
-        .kind(),
+        crate::swift::parse_pooled(b"$s4mainWZ", crate::Budget::new(), None)
+            .unwrap_err()
+            .kind(),
         crate::ParseErrorKind::Invalid
     );
 }

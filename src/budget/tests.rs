@@ -87,6 +87,20 @@ fn the_no_override_budget_reports_the_defaults() {
     }
 }
 
+/// The table of defaults is what a budget that says them resolves to.
+#[cfg(feature = "_any")]
+#[test]
+fn the_default_limits_are_the_resolved_ones() {
+    for &scheme in Scheme::ALL {
+        let explicit = scheme.default_overrides();
+        assert_eq!(
+            Budget::new().limits(scheme),
+            explicit.limits(scheme),
+            "{scheme}"
+        );
+    }
+}
+
 #[test]
 fn lowering_overrides_are_kept() {
     let budget = Budget::new()

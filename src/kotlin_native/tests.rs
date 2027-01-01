@@ -9,12 +9,9 @@ const MAX_DEPTH: usize = 32;
 #[test]
 fn parse_is_display() {
     assert_eq!(
-        parse_bytes_with_budget(
-            b"kfun:com.example#main(){}",
-            crate::Scheme::KotlinNative.default_budget()
-        )
-        .unwrap()
-        .to_string(),
+        parse_pooled(b"kfun:com.example#main(){}", crate::Budget::new(), None)
+            .unwrap()
+            .to_string(),
         "com.example.main()"
     );
 }
@@ -22,22 +19,18 @@ fn parse_is_display() {
 #[test]
 fn parse_errors_carry_the_offset() {
     // The bad byte inside a slice-validated path.
-    let error = parse_bytes_with_budget(
-        b"kclass:com.ex!mple.Box",
-        crate::Scheme::KotlinNative.default_budget(),
-    )
-    .unwrap_err();
+    let error = parse_pooled(b"kclass:com.ex!mple.Box", crate::Budget::new(), None).unwrap_err();
     assert_eq!(error.kind(), crate::ParseErrorKind::Invalid);
     assert_eq!(error.offset(), Some(13), "{error}");
     // Where the signature parser stopped.
-    let error = parse_bytes_with_budget(
+    let error = parse_pooled(
         b"kfun:com.example#foo(kotlin.Int",
-        crate::Scheme::KotlinNative.default_budget(),
+        crate::Budget::new(),
+        None,
     )
     .unwrap_err();
     assert!(error.offset().is_some(), "{error}");
-    let error = parse_bytes_with_budget(b"kfoo:bar", crate::Scheme::KotlinNative.default_budget())
-        .unwrap_err();
+    let error = parse_pooled(b"kfoo:bar", crate::Budget::new(), None).unwrap_err();
     assert_eq!(error.kind(), crate::ParseErrorKind::NotThisScheme);
 }
 
@@ -73,11 +66,7 @@ fn outline(node: NodeRef<'_>, out: &mut String) {
 
 fn tree(symbol: &str) -> String {
     let mut out = String::new();
-    let ast = parse_bytes_with_budget(
-        symbol.as_bytes(),
-        crate::Scheme::KotlinNative.default_budget(),
-    )
-    .unwrap();
+    let ast = parse_pooled(symbol.as_bytes(), crate::Budget::new(), None).unwrap();
     outline(ast.root(), &mut out);
     out
 }
@@ -116,11 +105,7 @@ fn ast_exposes_structure() {
 #[test]
 fn a_bridge_stores_one_signature() {
     let symbol = "kfun:a#f(kotlin.A){}kotlin.B(kotlin.C){}kotlin.D";
-    let ast = parse_bytes_with_budget(
-        symbol.as_bytes(),
-        crate::Scheme::KotlinNative.default_budget(),
-    )
-    .unwrap();
+    let ast = parse_pooled(symbol.as_bytes(), crate::Budget::new(), None).unwrap();
     assert_eq!(ast.to_string(), "a.f(kotlin.A): kotlin.B");
     // Path, name, two types, their two parents and the function.
     assert_eq!(ast.tree.arena().len(), 7);
@@ -130,35 +115,15 @@ fn a_bridge_stores_one_signature() {
 fn dropped_trees_give_their_memory_back() {
     let pool = Pool::default();
     let symbol = b"kfun:com.example.Box#get(kotlin.Int){}kotlin.Int";
-    drop(
-        parse_pooled(
-            symbol,
-            crate::Scheme::KotlinNative.default_budget(),
-            Some(&pool),
-        )
-        .unwrap(),
-    );
+    drop(parse_pooled(symbol, crate::Budget::new(), Some(&pool)).unwrap());
     assert_eq!(pool.pooled(), 1);
     assert!(pool.scratch_room() > 0);
     // A failed parse too, and what it left does not show.
-    assert!(
-        parse_pooled(
-            b"kfun:a#f(kotlin.Int",
-            crate::Scheme::KotlinNative.default_budget(),
-            Some(&pool)
-        )
-        .is_err()
-    );
+    assert!(parse_pooled(b"kfun:a#f(kotlin.Int", crate::Budget::new(), Some(&pool)).is_err());
     assert_eq!(pool.pooled(), 1);
-    let reused = parse_pooled(
-        symbol,
-        crate::Scheme::KotlinNative.default_budget(),
-        Some(&pool),
-    )
-    .unwrap();
+    let reused = parse_pooled(symbol, crate::Budget::new(), Some(&pool)).unwrap();
     assert_eq!(pool.pooled(), 0);
-    let fresh =
-        parse_bytes_with_budget(symbol, crate::Scheme::KotlinNative.default_budget()).unwrap();
+    let fresh = parse_pooled(symbol, crate::Budget::new(), None).unwrap();
     assert_eq!(
         alloc::format!("{:?}", reused.root()),
         alloc::format!("{:?}", fresh.root())
@@ -176,7 +141,7 @@ fn depth_budget_reports_recursion() {
     symbol.push('*');
     symbol.push_str(&">".repeat(MAX_DEPTH + 1));
     assert!(
-        matches!(parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::KotlinNative.default_budget()).unwrap_err(), e if e.budget_kind() == Some(crate::BudgetKind::ParseDepth))
+        matches!(parse_pooled(symbol.as_bytes(), crate::Budget::new(), None).unwrap_err(), e if e.budget_kind() == Some(crate::BudgetKind::ParseDepth))
     );
 }
 
@@ -184,11 +149,7 @@ fn depth_budget_reports_recursion() {
 fn printer_is_bounded() {
     // Every accepted input renders, linear in its length.
     let symbol = "kfun:com.example#foo(kotlin.Int){}";
-    let ast = parse_bytes_with_budget(
-        symbol.as_bytes(),
-        crate::Scheme::KotlinNative.default_budget(),
-    )
-    .unwrap();
+    let ast = parse_pooled(symbol.as_bytes(), crate::Budget::new(), None).unwrap();
     let mut out = String::new();
     ast.print(&mut out).unwrap();
     assert!(out.len() <= 4 * symbol.len());

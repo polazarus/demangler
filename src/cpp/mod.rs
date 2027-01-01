@@ -130,9 +130,6 @@ use crate::{BudgetKind, ParseError, ParseErrorKind};
 #[cfg(feature = "cpp-itanium")]
 use parser::Parser;
 
-#[cfg(any(feature = "cpp-itanium", all(test, feature = "cpp-gnu-v2")))]
-use crate::budget::ParseLimits;
-use crate::budget::{EffectiveBudget, Limit};
 use crate::scheme::Scheme;
 
 /// Printer node visits charged per expanded tree visit in the print envelope.
@@ -173,23 +170,12 @@ pub(crate) const fn printer_depth_limit(dialect: Dialect) -> usize {
         _ => return 0,
     };
     match scheme.hard_budget().parse_depth {
-        Some(Limit::Bounded(depth)) => depth
+        Some(crate::Limit::Bounded(depth)) => depth
             .saturating_mul(factor)
             .saturating_add(PRINT_WRAPPER_DEPTH),
         _ => 0,
     }
 }
-
-/// No budget override: every C++ parser fills in the defaults of its own scheme.
-#[cfg(test)]
-const DEFAULT_BUDGET: EffectiveBudget = EffectiveBudget {
-    input_bytes: None,
-    parse_depth: None,
-    work: None,
-    nodes: None,
-    expansion_visits: None,
-    expansion_bytes: None,
-};
 
 /// Length of a recognised Itanium mangling prefix in a byte string.
 pub(crate) fn prefix_len_bytes(symbol: &[u8]) -> Option<usize> {
@@ -321,15 +307,11 @@ impl<'a> Ast<'a> {
     /// once, to see whether the argument or the class is there and how much text the
     /// arguments make. So is an Itanium tree past its envelope, which often
     /// overestimates a name full of substitutions.
-    pub(crate) fn printable(&self, budget: EffectiveBudget) -> Result<(), ParseError> {
+    pub(crate) fn printable(&self, budget: crate::Budget) -> Result<(), ParseError> {
         use crate::ParseErrorKind as Kind;
         let reject = |kind| Err(ParseError::new(kind));
-        let bound = |limit| match limit {
-            Some(Limit::Bounded(value)) => value,
-            _ => usize::MAX,
-        };
-        let visits = bound(budget.expansion_visits);
-        let bytes = bound(budget.expansion_bytes);
+        let limits = budget.limits(crate::scheme::scheme_for_cpp_dialect(self.dialect));
+        let (visits, bytes) = (limits.expansion_visits, limits.expansion_bytes);
         if !self.printer_depth_ok() {
             return reject(Kind::Budget(BudgetKind::ParseDepth));
         }
@@ -485,14 +467,13 @@ pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, ParseError
     } else {
         crate::scheme::strip_version_suffix_bytes(symbol)
     };
-    let effective = budget.effective(dispatch_scheme(symbol));
-    let ast = parse_bytes_with_budget(symbol, effective)?;
-    ast.printable(effective)?;
+    let ast = parse_pooled(symbol, budget, None)?;
+    ast.printable(budget)?;
     Ok(ast)
 }
 
 /// The C++ scheme whose budget applies to `symbol`, chosen by the same prefix
-/// dispatch as [`parse_bytes_with_budget`].
+/// dispatch as [`parse_pooled`].
 #[allow(
     clippy::missing_const_for_fn,
     reason = "const only when the Itanium and Microsoft checks are compiled out"
@@ -522,31 +503,16 @@ pub(crate) fn may_be(symbol: &[u8], scheme: Scheme) -> bool {
     }
 }
 
-/// Parse a C++ mangled name from raw bytes with one scheme's resolved budget.
-///
-/// Each parser resolves the budget again for its own scheme, so a legacy name
-/// keeps the legacy ceilings even when the requested scheme is Itanium.
-///
-/// Printing itself has no cap. The [`crate::Demangler`] checks the resolved
-/// expansion budgets before returning a retained tree, and so does public
-/// `parse`.
-pub(crate) fn parse_bytes_with_budget(
-    symbol: &[u8],
-    budget: EffectiveBudget,
-) -> Result<Ast<'_>, ParseError> {
-    parse_pooled(symbol, budget, None)
-}
-
-/// [`parse_bytes_with_budget`] in memory from `pool`, to which the tree returns
-/// it.
+/// [`parse`] for a symbol without linker suffixes, in memory from `pool` when there is
+/// one, to which the tree returns it.
 pub(crate) fn parse_pooled<'a>(
     symbol: &'a [u8],
-    budget: EffectiveBudget,
+    budget: crate::Budget,
     pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
     #[cfg(feature = "cpp-itanium")]
     if let Some(prefix) = prefix_len_bytes(symbol) {
-        let limits = ParseLimits::new(budget, Scheme::CppItanium);
+        let limits = budget.limits(Scheme::CppItanium);
         return Parser::new(symbol, prefix, limits, pool)?.parse();
     }
     #[cfg(feature = "cpp-itanium")]
@@ -556,12 +522,12 @@ pub(crate) fn parse_pooled<'a>(
             .get(offset..)
             .and_then(prefix_len_bytes)
             .ok_or(ParseError::new(ParseErrorKind::NotThisScheme))?;
-        let limits = ParseLimits::new(budget, Scheme::CppItanium);
+        let limits = budget.limits(Scheme::CppItanium);
         return Parser::new_alloc_token(symbol, offset + prefix, limits, pool)?.parse();
     }
     #[cfg(feature = "cpp-msvc")]
     if is_msvc(symbol) {
-        return msvc::parse_msvc_bytes_with_budget(symbol, budget, pool);
+        return msvc::parse_pooled(symbol, budget, pool);
     }
     #[cfg(feature = "cpp-gnu-v2")]
     if legacy::looks_like_legacy_bytes(symbol) {

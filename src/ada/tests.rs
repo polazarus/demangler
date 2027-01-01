@@ -5,8 +5,7 @@ use super::*;
 
 #[test]
 fn parse_errors_carry_the_offset() {
-    let error =
-        parse_bytes_with_budget(b"foo__b!r", crate::Scheme::Ada.default_budget()).unwrap_err();
+    let error = parse(b"foo__b!r", crate::Budget::new()).unwrap_err();
     assert_eq!(error.kind(), crate::ParseErrorKind::Invalid);
     assert_eq!(error.offset(), Some(6));
     assert_eq!(error.to_string(), "invalid mangling at byte 6");
@@ -24,7 +23,7 @@ fn parses_qualified_names() {
         ("pkg__x1_y2", "pkg.x1_y2"),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Ada.default_budget())
+            parse(symbol.as_bytes(), crate::Budget::new())
                 .unwrap()
                 .to_string(),
             expected,
@@ -44,7 +43,7 @@ fn strips_protected_suffixes() {
         ("pkg__set2N", "pkg.set2"),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Ada.default_budget())
+            parse(symbol.as_bytes(), crate::Budget::new())
                 .unwrap()
                 .to_string(),
             expected,
@@ -65,7 +64,7 @@ fn strips_entry_suffixes() {
         ("ada__prot__wait_B4s", "ada.prot.wait"),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Ada.default_budget())
+            parse(symbol.as_bytes(), crate::Budget::new())
                 .unwrap()
                 .to_string(),
             expected,
@@ -81,7 +80,7 @@ fn strips_task_body_suffix() {
         ("ada_probe__singletonTKB", "ada_probe.singleton"),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Ada.default_budget())
+            parse(symbol.as_bytes(), crate::Budget::new())
                 .unwrap()
                 .to_string(),
             expected,
@@ -99,7 +98,7 @@ fn prints_elaboration_suffixes() {
         ("ada__foo___elabs", "ada.foo'Elab_Spec"),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Ada.default_budget())
+            parse(symbol.as_bytes(), crate::Budget::new())
                 .unwrap()
                 .to_string(),
             expected,
@@ -112,7 +111,7 @@ fn prints_elaboration_suffixes() {
 fn strips_platform_underscores() {
     for symbol in ["_ada__foo", "__ada__foo"] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Ada.default_budget())
+            parse(symbol.as_bytes(), crate::Budget::new())
                 .unwrap()
                 .to_string(),
             "ada.foo",
@@ -124,13 +123,13 @@ fn strips_platform_underscores() {
 #[test]
 fn strips_linker_decorations() {
     assert_eq!(
-        parse_bytes_with_budget(b"ada__foo.llvm.1234", crate::Scheme::Ada.default_budget())
+        parse(b"ada__foo.llvm.1234", crate::Budget::new())
             .unwrap()
             .to_string(),
         "ada.foo"
     );
     assert_eq!(
-        parse_bytes_with_budget(b"ada__foo@@GNAT_1", crate::Scheme::Ada.default_budget())
+        parse(b"ada__foo@@GNAT_1", crate::Budget::new())
             .unwrap()
             .to_string(),
         "ada.foo"
@@ -169,7 +168,7 @@ fn reads_the_encodings_gnat_documents() {
         ),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Ada.default_budget())
+            parse(symbol.as_bytes(), crate::Budget::new())
                 .map(|ast| ast.to_string())
                 .as_deref(),
             Ok(expected),
@@ -213,8 +212,7 @@ fn rejects_unsupported_suffixes() {
         "DW.ref.__gnat_personality_v0",
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Ada.default_budget())
-                .is_err(),
+            parse(symbol.as_bytes(), crate::Budget::new()).is_err(),
             "{symbol} should be rejected"
         );
     }
@@ -234,8 +232,7 @@ fn rejects_malformed_names() {
         "ada__foo bar",
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Ada.default_budget())
-                .is_err(),
+            parse(symbol.as_bytes(), crate::Budget::new()).is_err(),
             "{symbol:?} should be rejected"
         );
     }
@@ -245,13 +242,13 @@ fn rejects_malformed_names() {
 fn budgets_are_enforced() {
     let long = "a".repeat(DEFAULT_INPUT + 1);
     assert!(
-        matches!(parse_bytes_with_budget(long.as_bytes(), crate::Scheme::Ada.default_budget()), Err(e) if e.budget_kind().is_some())
+        matches!(parse(long.as_bytes(), crate::Budget::new()), Err(e) if e.budget_kind().is_some())
     );
 
     // The segment list is bounded by the input budget alone.
     let many = alloc::format!("a{}", "__a".repeat(4096));
     assert_eq!(
-        parse_bytes_with_budget(many.as_bytes(), crate::Scheme::Ada.default_budget())
+        parse(many.as_bytes(), crate::Budget::new())
             .expect("many segments parse")
             .to_string()
             .len(),
@@ -296,8 +293,7 @@ fn the_tree_can_be_inspected() {
             &["a", "b", "c", "d", "e_1", "f"],
         ),
     ] {
-        let ast = parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Ada.default_budget())
-            .unwrap();
+        let ast = parse(symbol.as_bytes(), crate::Budget::new()).unwrap();
         let root = ast.root();
         assert_eq!(
             (root.kind(), root.data(), root.text()),

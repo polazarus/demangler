@@ -105,7 +105,6 @@ use crate::role::Sink;
 use core::fmt;
 
 use crate::arena::NodeId;
-use crate::budget::{EffectiveBudget, ParseLimits};
 use node::Tree;
 pub use node::{ChildIter, Children, Kind, Modifiers, NodeData, NodeRef, Variance};
 pub(crate) use node::{Pool, Storage};
@@ -182,29 +181,17 @@ impl<'a> Ast<'a> {
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, crate::ParseError> {
     // A ThinLTO `.llvm.<hex>` ending is a linker suffix, not mangling.
     let symbol = crate::scheme::strip_thin_lto_bytes(symbol);
-    parse_bytes_with_budget(symbol, budget.effective(crate::Scheme::KotlinNative))
-}
-
-/// Parse a Kotlin/Native symbol with one scheme's resolved budget.
-pub(crate) fn parse_bytes_with_budget(
-    symbol: &[u8],
-    budget: EffectiveBudget,
-) -> Result<Ast<'_>, crate::ParseError> {
     parse_pooled(symbol, budget, None)
 }
 
-/// [`parse_bytes_with_budget`] in memory from `pool`, when there is one, to which
-/// the tree returns it.
+/// [`parse`] for a symbol without linker suffixes, in memory from `pool` when there is
+/// one, to which the tree returns it.
 pub(crate) fn parse_pooled<'a>(
     symbol: &'a [u8],
-    budget: EffectiveBudget,
+    budget: crate::Budget,
     pool: Option<&Pool>,
 ) -> Result<Ast<'a>, crate::ParseError> {
-    parser::parse_bytes(
-        symbol,
-        ParseLimits::new(budget, crate::Scheme::KotlinNative),
-        pool,
-    )
+    parser::parse_bytes(symbol, budget.limits(crate::Scheme::KotlinNative), pool)
 }
 
 #[cfg(test)]

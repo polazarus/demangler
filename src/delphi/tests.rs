@@ -5,8 +5,7 @@ use super::*;
 
 #[test]
 fn parse_errors_carry_the_offset() {
-    let error = parse_bytes_with_budget(b"P$PROG_$$_MA!N", crate::Scheme::Delphi.default_budget())
-        .unwrap_err();
+    let error = parse(b"P$PROG_$$_MA!N", crate::Budget::new()).unwrap_err();
     assert_eq!(error.kind(), crate::ParseErrorKind::Invalid);
     assert_eq!(error.offset(), Some(12), "{error}");
 }
@@ -33,7 +32,7 @@ fn parses_unit_scope_routines() {
         ),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Delphi.default_budget())
+            parse(symbol.as_bytes(), crate::Budget::new())
                 .unwrap_or_else(|error| panic!("{symbol}: {error:?}"))
                 .to_string(),
             expected,
@@ -67,7 +66,7 @@ fn parses_methods_and_nested_types() {
         ),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Delphi.default_budget())
+            parse(symbol.as_bytes(), crate::Budget::new())
                 .unwrap_or_else(|error| panic!("{symbol}: {error:?}"))
                 .to_string(),
             expected,
@@ -97,7 +96,7 @@ fn prints_open_arrays_and_namespaced_units() {
         ),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Delphi.default_budget())
+            parse(symbol.as_bytes(), crate::Budget::new())
                 .unwrap_or_else(|error| panic!("{symbol}: {error:?}"))
                 .to_string(),
             expected,
@@ -109,21 +108,15 @@ fn prints_open_arrays_and_namespaced_units() {
 #[test]
 fn strips_linker_decorations() {
     assert_eq!(
-        parse_bytes_with_budget(
-            b"DELPHI_PROBE_$$_NOARGS.llvm.1234",
-            crate::Scheme::Delphi.default_budget()
-        )
-        .unwrap()
-        .to_string(),
+        parse(b"DELPHI_PROBE_$$_NOARGS.llvm.1234", crate::Budget::new())
+            .unwrap()
+            .to_string(),
         "DELPHI_PROBE.NOARGS()"
     );
     assert_eq!(
-        parse_bytes_with_budget(
-            b"DELPHI_PROBE_$$_NOARGS@@FPC_3.2",
-            crate::Scheme::Delphi.default_budget()
-        )
-        .unwrap()
-        .to_string(),
+        parse(b"DELPHI_PROBE_$$_NOARGS@@FPC_3.2", crate::Budget::new())
+            .unwrap()
+            .to_string(),
         "DELPHI_PROBE.NOARGS()"
     );
 }
@@ -175,7 +168,7 @@ fn parses_compiler_data_symbols() {
         ("RTTI_$$_FOO$LONGINT", "RTTI.FOO(LONGINT)"),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Delphi.default_budget())
+            parse(symbol.as_bytes(), crate::Budget::new())
                 .unwrap_or_else(|error| panic!("{symbol}: {error:?}"))
                 .to_string(),
             expected,
@@ -206,8 +199,7 @@ fn rejects_unsupported_forms() {
         "@System@TObject@Create",
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Delphi.default_budget())
-                .is_err(),
+            parse(symbol.as_bytes(), crate::Budget::new()).is_err(),
             "{symbol} should be rejected"
         );
     }
@@ -250,8 +242,7 @@ fn rejects_malformed_names() {
         "DELPHI_PROBE_$$_init$x",
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Delphi.default_budget())
-                .is_err(),
+            parse(symbol.as_bytes(), crate::Budget::new()).is_err(),
             "{symbol:?} should be rejected"
         );
     }
@@ -261,18 +252,14 @@ fn rejects_malformed_names() {
 fn budgets_are_enforced() {
     let long = "A".repeat(DEFAULT_INPUT + 1);
     assert!(
-        matches!(parse_bytes_with_budget(long.as_bytes(), crate::Scheme::Delphi.default_budget()), Err(e) if e.budget_kind().is_some())
+        matches!(parse(long.as_bytes(), crate::Budget::new()), Err(e) if e.budget_kind().is_some())
     );
 
     // Parameter and scope lists are bounded by the input budget alone.
     let many = alloc::format!("UNIT_$$_PROC{}", "$LONGINT".repeat(1024));
-    assert!(
-        parse_bytes_with_budget(many.as_bytes(), crate::Scheme::Delphi.default_budget()).is_ok()
-    );
+    assert!(parse(many.as_bytes(), crate::Budget::new()).is_ok());
     let scopes = alloc::format!("UNIT$_${}_$$_PROC", "TCLASS_$_".repeat(1024));
-    assert!(
-        parse_bytes_with_budget(scopes.as_bytes(), crate::Scheme::Delphi.default_budget()).is_ok()
-    );
+    assert!(parse(scopes.as_bytes(), crate::Budget::new()).is_ok());
 }
 
 #[test]
@@ -283,18 +270,12 @@ fn rejects_non_identifier_bytes() {
         b"DELPHI_PROBE_$$_\xc3\xa9".as_slice(),
         b"DELPHI_PROBE$_$TCLASS_$__$$_M\x80".as_slice(),
     ] {
-        assert!(
-            parse_bytes_with_budget(symbol, crate::Scheme::Delphi.default_budget()).is_err(),
-            "{symbol:?}"
-        );
+        assert!(parse(symbol, crate::Budget::new()).is_err(), "{symbol:?}");
     }
     assert_eq!(
-        parse_bytes_with_budget(
-            b"DELPHI_PROBE_$$_NOARGS",
-            crate::Scheme::Delphi.default_budget()
-        )
-        .unwrap()
-        .to_string(),
+        parse(b"DELPHI_PROBE_$$_NOARGS", crate::Budget::new())
+            .unwrap()
+            .to_string(),
         "DELPHI_PROBE.NOARGS()"
     );
 }
@@ -359,9 +340,7 @@ fn the_tree_can_be_inspected() {
             &[(Kind::Unit, NodeData::None, Some("UNIT1"))],
         ),
     ] {
-        let ast =
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Delphi.default_budget())
-                .unwrap();
+        let ast = parse(symbol.as_bytes(), crate::Budget::new()).unwrap();
         let root = ast.root();
         assert_eq!((root.kind(), root.data(), root.text()), (kind, data, None));
         let found = root.children().iter();
@@ -424,9 +403,8 @@ fn reads_generics_checksums_and_data() {
             "THREADVARLIST_$P$PROG$indirect",
         ),
     ] {
-        let ast =
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Delphi.default_budget())
-                .unwrap_or_else(|error| panic!("{symbol}: {error:?}"));
+        let ast = parse(symbol.as_bytes(), crate::Budget::new())
+            .unwrap_or_else(|error| panic!("{symbol}: {error:?}"));
         assert_eq!(ast.to_string(), expected, "{symbol}");
         assert_eq!(
             crate::Scheme::detect(symbol),
@@ -453,8 +431,7 @@ fn rejects_malformed_checksums_and_data() {
         "DEBUGSTART_$UNIT1$indirect",
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Delphi.default_budget())
-                .is_err(),
+            parse(symbol.as_bytes(), crate::Budget::new()).is_err(),
             "{symbol} should be rejected"
         );
     }

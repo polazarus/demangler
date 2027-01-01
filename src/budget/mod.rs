@@ -1,4 +1,6 @@
-use crate::scheme::{SCHEME_COUNT, Scheme};
+#[cfg(feature = "_any")]
+use crate::scheme::SCHEME_COUNT;
+use crate::scheme::Scheme;
 
 /// Maximum accepted input length in bytes.
 ///
@@ -312,15 +314,7 @@ impl Budget {
     /// does not have stays `None`, and one its backend does not cap stays
     /// [`Limit::Unbounded`].
     #[must_use]
-    pub(crate) fn effective(self, scheme: Scheme) -> EffectiveBudget {
-        if self == Self::new() {
-            return DEFAULTS[scheme as usize];
-        }
-        self.resolve(scheme)
-    }
-
-    /// [`Self::effective`], computed.
-    const fn resolve(self, scheme: Scheme) -> EffectiveBudget {
+    pub(crate) const fn effective(self, scheme: Scheme) -> EffectiveBudget {
         let default = scheme.default_overrides();
         let hard = scheme.hard_budget();
         EffectiveBudget {
@@ -339,6 +333,18 @@ impl Budget {
                 hard.expansion_bytes,
             ),
         }
+    }
+
+    /// [`Self::effective`] as the parser of `scheme` counts it.
+    ///
+    /// A parser resolves the budget for the scheme that the symbol itself announces, so
+    /// its ceilings hold whatever scheme the caller asks for.
+    #[cfg(feature = "_any")]
+    pub(crate) fn limits(self, scheme: Scheme) -> ParseLimits {
+        if self == Self::new() {
+            return DEFAULTS[scheme as usize];
+        }
+        ParseLimits::new(self.effective(scheme))
     }
 }
 
@@ -364,29 +370,15 @@ pub struct ParseLimits {
 
 #[cfg(feature = "_any")]
 impl ParseLimits {
-    /// The limits of `budget` for the parser of `scheme`.
-    ///
-    /// The budget may be of another scheme with the same parser entry point: a caller
-    /// can ask for Itanium C++ and give a legacy name. The ceilings of `scheme` hold
-    /// all the same, and its defaults stand for a dimension that the other lacks.
-    pub(crate) fn new(budget: EffectiveBudget, scheme: Scheme) -> Self {
-        let default = scheme.default_overrides();
-        let hard = scheme.hard_budget();
+    /// The limits of `budget`.
+    const fn new(budget: EffectiveBudget) -> Self {
         Self {
-            input: limit(budget.input_bytes, default.input_bytes, hard.input_bytes),
-            depth: limit(budget.parse_depth, default.parse_depth, hard.parse_depth),
-            work: limit(budget.work, default.work, hard.work),
-            nodes: limit(budget.nodes, default.nodes, hard.nodes),
-            expansion_visits: limit(
-                budget.expansion_visits,
-                default.expansion_visits,
-                hard.expansion_visits,
-            ),
-            expansion_bytes: limit(
-                budget.expansion_bytes,
-                default.expansion_bytes,
-                hard.expansion_bytes,
-            ),
+            input: limit(budget.input_bytes),
+            depth: limit(budget.parse_depth),
+            work: limit(budget.work),
+            nodes: limit(budget.nodes),
+            expansion_visits: limit(budget.expansion_visits),
+            expansion_bytes: limit(budget.expansion_bytes),
         }
     }
 
@@ -402,14 +394,10 @@ impl ParseLimits {
 
 /// One dimension of [`ParseLimits`].
 #[cfg(feature = "_any")]
-fn limit(dimension: Option<Limit>, default: Option<usize>, hard: Option<Limit>) -> usize {
-    let value = match dimension {
+const fn limit(dimension: Option<Limit>) -> usize {
+    match dimension {
         Some(Limit::Bounded(value)) => value,
-        Some(Limit::Unbounded) | None => default.unwrap_or(usize::MAX),
-    };
-    match hard {
-        Some(Limit::Bounded(ceiling)) => value.min(ceiling),
-        Some(Limit::Unbounded) | None => value,
+        Some(Limit::Unbounded) | None => usize::MAX,
     }
 }
 
@@ -436,15 +424,16 @@ const fn clamp_limit(
 }
 
 /// What the default [`Budget`] allows each scheme, in the order of [`Scheme::ALL`].
-static DEFAULTS: [EffectiveBudget; SCHEME_COUNT] = {
-    let mut budgets = [Budget::new().resolve(Scheme::Unknown); SCHEME_COUNT];
+#[cfg(feature = "_any")]
+static DEFAULTS: [ParseLimits; SCHEME_COUNT] = {
+    let mut limits = [ParseLimits::new(Budget::new().effective(Scheme::Unknown)); SCHEME_COUNT];
     let mut index = 0;
     while index < SCHEME_COUNT {
         let scheme = Scheme::ALL[index];
-        budgets[scheme as usize] = Budget::new().resolve(scheme);
+        limits[scheme as usize] = ParseLimits::new(Budget::new().effective(scheme));
         index += 1;
     }
-    budgets
+    limits
 };
 
 /// Build a [`Budget`] from its four parser dimensions.
@@ -539,7 +528,7 @@ impl Scheme {
     /// reference into many rendered bytes, and `None` for the linear backends
     /// and the pass-through schemes.
     #[must_use]
-    pub fn default_budget(self) -> EffectiveBudget {
+    pub const fn default_budget(self) -> EffectiveBudget {
         Budget::new().effective(self)
     }
 

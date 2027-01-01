@@ -7,7 +7,7 @@ use super::*;
 const MAX_DEPTH: usize = 64;
 
 fn demangle(symbol: &str) -> String {
-    parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::D.default_budget())
+    parse(symbol.as_bytes(), crate::Budget::new())
         .unwrap()
         .to_string()
 }
@@ -92,10 +92,8 @@ fn parses_thunk_wrappers() {
     assert_eq!(demangle("_DThn16_3foo3barFZv"), "foo.bar()");
     assert_eq!(demangle("__DThn24_3foo3barFiZi"), "foo.bar(int)");
     assert!(is_d(b"_DThn16_3foo3barFZv"));
-    assert!(
-        parse_bytes_with_budget(b"_DThn_3foo3barFZv", crate::Scheme::D.default_budget()).is_err()
-    );
-    assert!(parse_bytes_with_budget(b"_DThn16_", crate::Scheme::D.default_budget()).is_err());
+    assert!(parse(b"_DThn_3foo3barFZv", crate::Budget::new()).is_err());
+    assert!(parse(b"_DThn16_", crate::Budget::new()).is_err());
     // GDC puts the whole symbol after the offset; back references are relative to it.
     assert_eq!(demangle("_DTi16_D3foo3barFZv"), "foo.bar()");
     assert_eq!(
@@ -106,12 +104,8 @@ fn parses_thunk_wrappers() {
             "_D3std6digest__T13WrapperDigestTSQBfQBe3sha__T3SHAVki1024Vki384ZQsZQBz6lengthMxFNaNbNdNeZm"
         )
     );
-    assert!(
-        parse_bytes_with_budget(b"_DTi_D3foo3barFZv", crate::Scheme::D.default_budget()).is_err()
-    );
-    assert!(
-        parse_bytes_with_budget(b"_DTi16_3foo3barFZv", crate::Scheme::D.default_budget()).is_err()
-    );
+    assert!(parse(b"_DTi_D3foo3barFZv", crate::Budget::new()).is_err());
+    assert!(parse(b"_DTi16_3foo3barFZv", crate::Budget::new()).is_err());
 }
 
 #[test]
@@ -131,7 +125,7 @@ fn prints_the_suffixes_of_compilers() {
         "_D3foo3barF.5",
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::D.default_budget()).is_err(),
+            parse(symbol.as_bytes(), crate::Budget::new()).is_err(),
             "{symbol}"
         );
     }
@@ -147,17 +141,14 @@ fn parses_backreferenced_function_type() {
     );
     // A reference to a length digit is an identifier back reference, not
     // a function type, so the signature cannot start there.
-    assert!(
-        parse_bytes_with_budget(b"_D3foo3barFDFZvZ1aMQd", crate::Scheme::D.default_budget())
-            .is_err()
-    );
+    assert!(parse(b"_D3foo3barFDFZvZ1aMQd", crate::Budget::new()).is_err());
 }
 
 #[test]
 fn rejects_bare_prefix_and_truncation() {
-    assert!(parse_bytes_with_budget(b"_D", crate::Scheme::D.default_budget()).is_err());
-    assert!(parse_bytes_with_budget(b"_Dfoo", crate::Scheme::D.default_budget()).is_err());
-    assert!(parse_bytes_with_budget(b"_D3foo3bar", crate::Scheme::D.default_budget()).is_err());
+    assert!(parse(b"_D", crate::Budget::new()).is_err());
+    assert!(parse(b"_Dfoo", crate::Budget::new()).is_err());
+    assert!(parse(b"_D3foo3bar", crate::Budget::new()).is_err());
     assert!(!is_d(b"_D"));
     assert!(!is_d(b"_Dfoo"));
 }
@@ -169,8 +160,7 @@ fn accepts_macho_prefix() {
 
 #[test]
 fn parses_raw_bytes() {
-    let ast = parse_bytes_with_budget(b"_D8foo\xff\xfebarFZv", crate::Scheme::D.default_budget())
-        .unwrap();
+    let ast = parse(b"_D8foo\xff\xfebarFZv", crate::Budget::new()).unwrap();
     assert_eq!(ast.to_string(), "foo\\xff\\xfebar()");
 }
 
@@ -178,12 +168,12 @@ fn parses_raw_bytes() {
 fn budgets_are_bounded() {
     let long = alloc::format!("_D{}", "A".repeat(DEFAULT_INPUT));
     assert!(
-        matches!(parse_bytes_with_budget(long.as_bytes(), crate::Scheme::D.default_budget()), Err(e) if e.budget_kind().is_some())
+        matches!(parse(long.as_bytes(), crate::Budget::new()), Err(e) if e.budget_kind().is_some())
     );
 
     let deep = alloc::format!("_D3foo3barF{}iZv", "P".repeat(MAX_DEPTH + 1));
     assert!(
-        matches!(parse_bytes_with_budget(deep.as_bytes(), crate::Scheme::D.default_budget()), Err(e) if e.budget_kind() == Some(crate::BudgetKind::ParseDepth))
+        matches!(parse(deep.as_bytes(), crate::Budget::new()), Err(e) if e.budget_kind() == Some(crate::BudgetKind::ParseDepth))
     );
 }
 
@@ -193,18 +183,12 @@ fn work_budget_bounds_back_reference_rescans() {
     // parameter type, so one re-scan costs twice its target and the work
     // grows as 2^n while the input stays a few hundred bytes. The work
     // budget, not the input or depth budget, has to stop the re-scan.
-    assert!(
-        parse_bytes_with_budget(
-            nested_tuple_params(4).as_bytes(),
-            crate::Scheme::D.default_budget()
-        )
-        .is_ok()
-    );
+    assert!(parse(nested_tuple_params(4).as_bytes(), crate::Budget::new()).is_ok());
 
     let symbol = nested_tuple_params(20);
     assert!(symbol.len() < DEFAULT_INPUT);
     assert!(
-        matches!(parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::D.default_budget()), Err(e) if e.budget_kind().is_some())
+        matches!(parse(symbol.as_bytes(), crate::Budget::new()), Err(e) if e.budget_kind().is_some())
     );
 }
 
@@ -244,8 +228,7 @@ fn backref(value: usize) -> String {
 #[test]
 fn printer_has_no_output_budget() {
     let symbol = "_D3foo3barFZv";
-    let ast =
-        parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::D.default_budget()).unwrap();
+    let ast = parse(symbol.as_bytes(), crate::Budget::new()).unwrap();
     let mut out = String::new();
     ast.print(&mut out).unwrap();
     assert_ne!(out, "");
@@ -265,7 +248,7 @@ fn fake_parent_chain_is_stack_safe() {
     let rendered = std::thread::Builder::new()
         .stack_size(512 * 1024)
         .spawn(move || {
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::D.default_budget())
+            parse(symbol.as_bytes(), crate::Budget::new())
                 .expect("fake-parent chain parses")
                 .to_string()
         })
@@ -278,17 +261,15 @@ fn fake_parent_chain_is_stack_safe() {
 #[test]
 fn parse_errors_carry_the_offset() {
     // `!` is not a parameter type at byte 12.
-    let error =
-        parse_bytes_with_budget(b"_D4test3fooF!Zv", crate::Scheme::D.default_budget()).unwrap_err();
+    let error = parse(b"_D4test3fooF!Zv", crate::Budget::new()).unwrap_err();
     assert_eq!(error.kind(), crate::ParseErrorKind::Invalid);
     assert_eq!(error.offset(), Some(12), "{error}");
-    let error =
-        parse_bytes_with_budget(b"_D4test3fooFZ", crate::Scheme::D.default_budget()).unwrap_err();
+    let error = parse(b"_D4test3fooFZ", crate::Budget::new()).unwrap_err();
     assert_eq!(
         error.kind(),
         crate::ParseErrorKind::UnexpectedEnd,
         "{error}"
     );
-    let error = parse_bytes_with_budget(b"main", crate::Scheme::D.default_budget()).unwrap_err();
+    let error = parse(b"main", crate::Budget::new()).unwrap_err();
     assert_eq!(error.kind(), crate::ParseErrorKind::NotThisScheme);
 }

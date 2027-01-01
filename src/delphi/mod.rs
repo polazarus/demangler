@@ -151,7 +151,6 @@ mod printer;
 
 use crate::flat::flat_ast;
 
-use crate::budget::{EffectiveBudget, ParseLimits};
 use node::Tree;
 pub use node::{ChildIter, Children, Kind, NodeData, NodeRef};
 pub use parser::is_delphi;
@@ -177,15 +176,7 @@ flat_ast! {
 /// [`ParseErrorKind::Budget`](crate::ParseErrorKind::Budget) when the input, work, scope or parameter
 /// budget is exceeded.
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, crate::ParseError> {
-    parse_bytes_with_budget(symbol, budget.effective(crate::Scheme::Delphi))
-}
-
-/// Parse a raw symbol byte string with one scheme's resolved budget.
-pub(crate) fn parse_bytes_with_budget(
-    symbol: &[u8],
-    budget: EffectiveBudget,
-) -> Result<Ast<'_>, crate::ParseError> {
-    parser::parse_bytes(symbol, ParseLimits::new(budget, crate::Scheme::Delphi))
+    parser::parse_bytes(symbol, budget.limits(crate::Scheme::Delphi))
 }
 
 #[cfg(test)]

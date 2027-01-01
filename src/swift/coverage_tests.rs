@@ -9,11 +9,7 @@ fn grammar_examples_parse() {
         "$s5MyKit5PointVMnTwa",
     ] {
         assert!(
-            parse_bytes_with_budget(
-                symbol.as_bytes(),
-                crate::Scheme::SwiftStable.default_budget()
-            )
-            .is_ok(),
+            parse_pooled(symbol.as_bytes(), crate::Budget::new(), None).is_ok(),
             "{symbol}"
         );
     }
@@ -30,11 +26,7 @@ fn malformed_names_are_rejected() {
         "$s4main3foo\x00",
     ] {
         assert!(
-            parse_bytes_with_budget(
-                symbol.as_bytes(),
-                crate::Scheme::SwiftStable.default_budget()
-            )
-            .is_err(),
+            parse_pooled(symbol.as_bytes(), crate::Budget::new(), None).is_err(),
             "{symbol:?} should be rejected"
         );
     }

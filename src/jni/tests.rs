@@ -24,7 +24,7 @@ fn parses_short_and_long_names() {
         ("Java_com_example_Weird_11_m__", "com.example.Weird_1.m()"),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Jni.default_budget())
+            parse_stripped(symbol.as_bytes(), crate::Budget::new())
                 .unwrap()
                 .to_string(),
             expected,
@@ -53,7 +53,7 @@ fn decodes_every_escape() {
         ),
     ] {
         assert_eq!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Jni.default_budget())
+            parse_stripped(symbol.as_bytes(), crate::Budget::new())
                 .unwrap()
                 .to_string(),
             expected,
@@ -95,7 +95,7 @@ fn rejects_malformed_names() {
         "_Java_com_example_Foo_plain",
     ] {
         assert!(
-            matches!(parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Jni.default_budget()).map(|_| ()), Err(e) if e.budget_kind().is_none()),
+            matches!(parse_stripped(symbol.as_bytes(), crate::Budget::new()).map(|_| ()), Err(e) if e.budget_kind().is_none()),
             "{symbol}"
         );
         assert!(!is_jni(symbol.as_bytes()), "{symbol}");
@@ -104,9 +104,9 @@ fn rejects_malformed_names() {
 
 #[test]
 fn exposes_the_parsed_structure() {
-    let ast = parse_bytes_with_budget(
+    let ast = parse_stripped(
         b"Java_com_example_Foo_bar___3Ljava_lang_String_2I",
-        crate::Scheme::Jni.default_budget(),
+        crate::Budget::new(),
     )
     .unwrap();
     assert_eq!(ast.class(), "com.example.Foo");
@@ -143,8 +143,7 @@ fn exposes_the_parsed_structure() {
         ("Java_com_example_Foo_plain", NodeData::None),
         ("Java_com_example_Foo_plain__", NodeData::Signature),
     ] {
-        let ast = parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Jni.default_budget())
-            .unwrap();
+        let ast = parse_stripped(symbol.as_bytes(), crate::Budget::new()).unwrap();
         assert_eq!(ast.root().data(), data);
         assert_eq!(ast.root().child_count(), 2);
     }
@@ -153,7 +152,7 @@ fn exposes_the_parsed_structure() {
 #[test]
 fn escapes_are_decoded_on_request() {
     let symbol = b"Java_a_1b_C_00024D_x_1_000e9";
-    let ast = parse_bytes_with_budget(symbol, crate::Scheme::Jni.default_budget()).unwrap();
+    let ast = parse_stripped(symbol, crate::Budget::new()).unwrap();
     assert_eq!(ast.class(), "a_b.C$D");
     assert_eq!(ast.method(), "x_é");
     let class = ast.root().child(0).unwrap();
@@ -169,7 +168,7 @@ fn budgets_are_enforced() {
     }
     deep.push('I');
     assert!(
-        matches!(parse_bytes_with_budget(deep.as_bytes(), crate::Scheme::Jni.default_budget()).map(|_| ()), Err(e) if e.budget_kind() == Some(crate::BudgetKind::ParseDepth))
+        matches!(parse_stripped(deep.as_bytes(), crate::Budget::new()).map(|_| ()), Err(e) if e.budget_kind() == Some(crate::BudgetKind::ParseDepth))
     );
 
     // One dimension less parses.
@@ -178,9 +177,7 @@ fn budgets_are_enforced() {
         shallow.push_str("_3");
     }
     shallow.push('I');
-    assert!(
-        parse_bytes_with_budget(shallow.as_bytes(), crate::Scheme::Jni.default_budget()).is_ok()
-    );
+    assert!(parse_stripped(shallow.as_bytes(), crate::Budget::new()).is_ok());
 
     // An input longer than DEFAULT_INPUT.
     let mut long = String::from("Java_p_T_baz__");
@@ -188,7 +185,7 @@ fn budgets_are_enforced() {
         long.push('I');
     }
     assert!(
-        matches!(parse_bytes_with_budget(long.as_bytes(), crate::Scheme::Jni.default_budget()).map(|_| ()), Err(e) if e.budget_kind().is_some())
+        matches!(parse_stripped(long.as_bytes(), crate::Budget::new()).map(|_| ()), Err(e) if e.budget_kind().is_some())
     );
     assert!(!is_jni(long.as_bytes()));
 }
@@ -200,7 +197,7 @@ fn output_stays_within_the_budget() {
     while symbol.len() < DEFAULT_INPUT {
         symbol.push('Z');
     }
-    let printed = parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::Jni.default_budget())
+    let printed = parse_stripped(symbol.as_bytes(), crate::Budget::new())
         .unwrap()
         .to_string();
     assert!(printed.len() <= 16 * symbol.len());
@@ -218,8 +215,7 @@ fn never_panics_on_truncated_names() {
     ] {
         for end in 0..=name.len() {
             if let Some(prefix) = name.get(..end) {
-                let _ =
-                    parse_bytes_with_budget(prefix.as_bytes(), crate::Scheme::Jni.default_budget());
+                let _ = parse_stripped(prefix.as_bytes(), crate::Budget::new());
                 let _ = is_jni(prefix.as_bytes());
             }
         }
@@ -242,15 +238,14 @@ fn never_panics_on_arbitrary_bytes() {
         for _ in 0..length {
             bytes.push(CHARSET[next() % CHARSET.len()]);
         }
-        let _ = parse_bytes_with_budget(&bytes, crate::Scheme::Jni.default_budget());
+        let _ = parse_stripped(&bytes, crate::Budget::new());
         let _ = is_jni(&bytes);
     }
 }
 
 #[test]
 fn parse_errors_carry_the_offset() {
-    let error =
-        parse_bytes_with_budget(b"Java_p_C_m!", crate::Scheme::Jni.default_budget()).unwrap_err();
+    let error = parse_stripped(b"Java_p_C_m!", crate::Budget::new()).unwrap_err();
     assert_eq!(error.kind(), crate::ParseErrorKind::Invalid);
     assert_eq!(error.offset(), Some(10), "{error}");
 }

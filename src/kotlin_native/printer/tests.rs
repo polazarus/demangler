@@ -1,14 +1,11 @@
 use alloc::string::ToString;
 
-use crate::kotlin_native::parse_bytes_with_budget;
+use crate::kotlin_native::parse_pooled;
 
 fn text(symbol: &str) -> alloc::string::String {
-    parse_bytes_with_budget(
-        symbol.as_bytes(),
-        crate::Scheme::KotlinNative.default_budget(),
-    )
-    .unwrap()
-    .to_string()
+    parse_pooled(symbol.as_bytes(), crate::Budget::new(), None)
+        .unwrap()
+        .to_string()
 }
 
 #[test]

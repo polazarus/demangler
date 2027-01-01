@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::*;
-use crate::rust::parse_bytes_with_budget;
+use crate::rust::parse_pooled;
 
 /// The default nesting depth.
 const MAX_DEPTH: usize = 500;
@@ -14,8 +14,7 @@ const MAX_DEPTH: usize = 500;
 #[test]
 fn print_envelope_counts_shared_references() {
     // The two elements of the tuple are one node.
-    let ast =
-        parse_bytes_with_budget(b"_RMC0TTmmEB3_E", crate::Scheme::RustV0.default_budget()).unwrap();
+    let ast = parse_pooled(b"_RMC0TTmmEB3_E", crate::Budget::new(), None).unwrap();
     let tuple = ast.root().children().get(1).unwrap();
     let elements = tuple.children();
     assert_eq!(elements.first(), elements.last());
@@ -48,10 +47,9 @@ fn print_bytes_cover_rendered_bytes() {
         "_RNvNtCs1234_4test3foo3bar",
     ] {
         let ast =
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget())
-                .unwrap_or_else(|error| {
-                    panic!("{symbol}: must parse at the default budget: {error:?}")
-                });
+            parse_pooled(symbol.as_bytes(), crate::Budget::new(), None).unwrap_or_else(|error| {
+                panic!("{symbol}: must parse at the default budget: {error:?}")
+            });
         let mut out = alloc::string::String::new();
         core::fmt::Write::write_fmt(&mut out, format_args!("{ast}")).unwrap();
         assert!(
@@ -65,8 +63,7 @@ fn print_bytes_cover_rendered_bytes() {
 
 #[test]
 fn accessors_read_the_payload() {
-    let ast =
-        parse_bytes_with_budget(b"_RNvC3foo3bar", crate::Scheme::RustV0.default_budget()).unwrap();
+    let ast = parse_pooled(b"_RNvC3foo3bar", crate::Budget::new(), None).unwrap();
     let root = ast.root();
     assert_eq!(root.kind(), Kind::Nested);
     assert_eq!(root.namespace(), Some(Namespace::Internal));
@@ -98,7 +95,7 @@ fn namespace_tags_round_trip() {
 
 #[test]
 fn lifetime_index_is_exposed() {
-    let ast = parse_bytes_with_budget(b"_RIC0L_E", crate::Scheme::RustV0.default_budget()).unwrap();
+    let ast = parse_pooled(b"_RIC0L_E", crate::Budget::new(), None).unwrap();
     let lifetime = ast.root().children().get(1).unwrap();
     assert_eq!(lifetime.kind(), Kind::Lifetime);
     assert_eq!(lifetime.lifetime_index(), Some(0));
@@ -115,9 +112,7 @@ fn graph_invariants() {
         "_RNCNCNgCs6DXkGYLi8lr_2cc5spawn00B5_",
         "_RIC0hKj4_E",
     ] {
-        let ast =
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::RustV0.default_budget())
-                .unwrap();
+        let ast = parse_pooled(symbol.as_bytes(), crate::Budget::new(), None).unwrap();
         let mut on_path: Vec<NodeRef<'_>> = Vec::new();
         let mut stack = vec![(ast.root(), 0_usize)];
         let mut entered = 0_usize;
@@ -163,10 +158,7 @@ fn builder_charges_the_resolved_limits() {
     let limits = ParseLimits {
         work: 2,
         nodes: 1,
-        ..ParseLimits::new(
-            crate::Scheme::RustV0.default_budget(),
-            crate::Scheme::RustV0,
-        )
+        ..crate::Budget::new().limits(crate::Scheme::RustV0)
     };
     let (mut arena, mut stack) = (Arena::default(), Vec::new());
     let mut builder = Builder::new(limits, &mut arena, &mut stack);
@@ -187,10 +179,7 @@ fn over_hard_values_are_clamped_to_the_ceilings() {
         .with_nodes(usize::MAX)
         .with_expansion_visits(usize::MAX)
         .with_expansion_bytes(usize::MAX);
-    let limits = ParseLimits::new(
-        budget.effective(crate::Scheme::RustV0),
-        crate::Scheme::RustV0,
-    );
+    let limits = budget.limits(crate::Scheme::RustV0);
     assert_eq!(limits.input, HARD_INPUT_RUST_V0);
     assert_eq!(limits.depth, HARD_DEPTH_RUST);
     assert_eq!(limits.work, HARD_WORK);

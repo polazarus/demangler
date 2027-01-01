@@ -1,4 +1,4 @@
-use crate::budget::{DEFAULT_INPUT, DEFAULT_WORK, HARD_DEPTH, HARD_INPUT, HARD_WORK, ParseLimits};
+use crate::budget::{DEFAULT_INPUT, DEFAULT_WORK, HARD_DEPTH, HARD_INPUT, HARD_WORK};
 use alloc::string::{String, ToString};
 
 use super::*;
@@ -10,7 +10,7 @@ const MAX_DEPTH: usize = 32;
 
 /// Parse `symbol` with `budget` resolved for [`Scheme::KotlinNative`].
 fn parse_with(symbol: &[u8], budget: Budget) -> Result<Ast<'_>, crate::ParseError> {
-    parse_bytes_with_budget(symbol, budget.effective(Scheme::KotlinNative))
+    parse_pooled(symbol, budget, None)
 }
 
 /// Whether `symbol` parses with one budget dimension set to `value`.
@@ -117,7 +117,7 @@ fn clamping_keeps_the_hard_ceilings() {
         .with_input_bytes(usize::MAX)
         .with_parse_depth(usize::MAX)
         .with_work(usize::MAX);
-    let limits = ParseLimits::new(budget.effective(Scheme::KotlinNative), Scheme::KotlinNative);
+    let limits = budget.limits(Scheme::KotlinNative);
     assert_eq!(limits.input, HARD_INPUT);
     assert_eq!(limits.depth, HARD_DEPTH);
     assert_eq!(limits.work, HARD_WORK);

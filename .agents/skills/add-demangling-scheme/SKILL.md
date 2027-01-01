@@ -89,9 +89,8 @@ lands.
 - For a decoration, add the metadata field/accessor instead of a `Scheme`
   variant; apply it by consuming the inner `Demangled`; decorations ignore the
   parser budget.
-- Route configured parses through the same private helper that already takes
-  `Demangler::effective_budget(scheme)`; the forced-scheme, `Selection` and
-  detected paths must all pass it.
+- Give the demangler's `Budget` to the backend on every path: forced scheme,
+  `Selection` and detected.
 
 ### Backend API
 
@@ -99,21 +98,14 @@ Follow the existing shape:
 
 ```rust
 pub struct Ast<'a> { /* retained parse */ }
-pub enum ParseError { Invalid, RecursedTooDeep, BudgetExceeded }
-pub fn parse(symbol: &str) -> Result<Ast<'_>, ParseError>;
-pub(crate) fn parse_bytes(symbol: &[u8]) -> Result<Ast<'_>, ParseError>;
-pub(crate) fn parse_bytes_with_budget(
-    symbol: &[u8],
-    budget: EffectiveBudget,
-) -> Result<Ast<'_>, ParseError>;
+pub fn parse(symbol: &[u8], budget: Budget) -> Result<Ast<'_>, ParseError>;
 pub fn is_<scheme>(symbol: &[u8]) -> bool;
 ```
 
-`parse` and `parse_bytes` keep the compiled-in defaults. Do not add a public
-per-backend `parse_with_budget` unless that is a deliberate API decision; callers
-configure a `Demangler` or `Selection`. `parse_bytes_with_budget` makes
-`crate::budget::ParseLimits::new(budget, scheme)`, already clamped, and gives it to
-the parser. A backend has no limit constants of its own.
+`ParseError` is the crate's. `parse` gives `budget.limits(scheme)`, already clamped, to
+the parser, with the scheme that the symbol itself announces. Add an inner entry point
+only for memory from a pool (`parse_pooled`) or when `parse` strips linker suffixes, which
+the demangler has already done. A backend has no limit constants of its own.
 
 `Display` must be total for anything `parse` accepts, except for a failing
 `fmt::Write` sink. Decide the printer shape explicitly:

@@ -1,5 +1,5 @@
 use crate::Limit;
-use crate::budget::{DEFAULT_INPUT, DEFAULT_WORK, HARD_INPUT, HARD_WORK, ParseLimits};
+use crate::budget::{DEFAULT_INPUT, DEFAULT_WORK, HARD_INPUT, HARD_WORK};
 use alloc::string::ToString;
 
 use super::*;
@@ -7,7 +7,7 @@ use crate::{Budget, Demangler, Scheme};
 
 /// Parse `symbol` with `budget` resolved for [`Scheme::Ada`].
 fn parse_with(symbol: &[u8], budget: Budget) -> Result<Ast<'_>, crate::ParseError> {
-    parse_bytes_with_budget(symbol, budget.effective(Scheme::Ada))
+    parse(symbol, budget)
 }
 
 /// Whether `symbol` parses with one budget dimension set to `value`.
@@ -84,7 +84,7 @@ fn clamping_keeps_the_hard_ceilings() {
     let budget = Budget::new()
         .with_input_bytes(usize::MAX)
         .with_work(usize::MAX);
-    let limits = ParseLimits::new(budget.effective(Scheme::Ada), Scheme::Ada);
+    let limits = budget.limits(Scheme::Ada);
     assert_eq!(limits.input, HARD_INPUT);
     assert_eq!(limits.work, HARD_WORK);
     assert_eq!(
@@ -131,7 +131,7 @@ fn a_zero_budget_rejects_through_every_entry_point() {
 #[test]
 fn the_output_is_linear_in_the_input() {
     let symbol = "a".repeat(DEFAULT_INPUT);
-    let rendered = parse_bytes_with_budget(symbol.as_bytes(), Scheme::Ada.default_budget())
+    let rendered = parse(symbol.as_bytes(), Budget::new())
         .expect("the default input cap parses")
         .to_string();
     assert!(rendered.len() <= symbol.len() + 8);

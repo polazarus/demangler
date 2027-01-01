@@ -144,7 +144,6 @@ use super::node::{Kind, NodeRef};
 use super::print_buffer::PrintBuffer;
 use super::{Ast, BudgetKind, Dialect, ParseError, ParseErrorKind, decode};
 use crate::arena::NodeId;
-use crate::budget::EffectiveBudget;
 use crate::budget::ParseLimits;
 use crate::parse::split_clone_suffix;
 
@@ -167,7 +166,7 @@ const CFRONT_TEMPLATE_MARKERS: [&str; 3] = ["__pt__", "__tm__", "__ps__"];
 /// This predicate is the test-facing form of the same bounded parse.
 #[cfg(test)]
 pub fn is_legacy_name_bytes(symbol: &[u8]) -> bool {
-    parse_if_legacy_with(symbol, crate::Scheme::CppGnuV2.default_budget(), None).is_some()
+    parse_if_legacy_with(symbol, crate::Budget::new(), None).is_some()
 }
 
 /// Parse `symbol` as a complete legacy C++ name with one resolved budget.
@@ -176,7 +175,7 @@ pub fn is_legacy_name_bytes(symbol: &[u8]) -> bool {
 /// AST for dispatch, avoiding a second parse.
 pub fn parse_if_legacy_with<'a>(
     symbol: &'a [u8],
-    budget: EffectiveBudget,
+    budget: crate::Budget,
     pool: Option<&Pool>,
 ) -> Option<Ast<'a>> {
     let (name, _) = split_clone_suffix(symbol);
@@ -273,10 +272,10 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 /// dialect.
 pub fn parse_pooled<'a>(
     symbol: &'a [u8],
-    budget: EffectiveBudget,
+    budget: crate::Budget,
     pool: Option<&Pool>,
 ) -> Result<Ast<'a>, ParseError> {
-    let limits = ParseLimits::new(budget, crate::Scheme::CppGnuV2);
+    let limits = budget.limits(crate::Scheme::CppGnuV2);
     if symbol.len() > limits.input {
         return Err(ParseError::budget(BudgetKind::Input));
     }

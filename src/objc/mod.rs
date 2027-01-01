@@ -110,7 +110,6 @@ mod printer;
 
 use crate::flat::flat_ast;
 
-use crate::budget::{EffectiveBudget, ParseLimits};
 use node::Tree;
 pub use node::{ChildIter, Children, Kind, MetadataKind, MethodKind, NodeData, NodeRef};
 
@@ -137,15 +136,15 @@ flat_ast! {
 /// budget is exceeded.
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, crate::ParseError> {
     let symbol = crate::scheme::strip_linker_suffixes(symbol, crate::Scheme::ObjC);
-    parse_bytes_with_budget(symbol, budget.effective(crate::Scheme::ObjC))
+    parse_stripped(symbol, budget)
 }
 
-/// Parse an Objective-C symbol name with one scheme's resolved budget.
-pub(crate) fn parse_bytes_with_budget(
+/// [`parse`] for an Objective-C symbol name without linker suffixes.
+pub(crate) fn parse_stripped(
     symbol: &[u8],
-    budget: EffectiveBudget,
+    budget: crate::Budget,
 ) -> Result<Ast<'_>, crate::ParseError> {
-    parser::parse_bytes(symbol, ParseLimits::new(budget, crate::Scheme::ObjC))
+    parser::parse_bytes(symbol, budget.limits(crate::Scheme::ObjC))
 }
 
 /// True when `name` is a recognised Objective-C symbol, as raw bytes.
@@ -168,7 +167,7 @@ pub fn is_objc(name: &[u8]) -> bool {
     }
     if let Some(rest) = name.strip_prefix(b"OBJC_") {
         return (rest.is_empty() || has_known_apple_prefix(rest))
-            && parse_bytes_with_budget(name, crate::Scheme::ObjC.default_budget()).is_ok();
+            && parse_stripped(name, crate::Budget::new()).is_ok();
     }
     if let Some(rest) = name.strip_prefix(b"__objc_") {
         if rest.starts_with(b"class_name_")
@@ -178,14 +177,14 @@ pub fn is_objc(name: &[u8]) -> bool {
         {
             return true;
         }
-        return parse_bytes_with_budget(name, crate::Scheme::ObjC.default_budget()).is_ok();
+        return parse_stripped(name, crate::Budget::new()).is_ok();
     }
     if name.starts_with(b"-")
         || name.starts_with(b"+")
         || name.starts_with(b"___block_descriptor_")
         || name.starts_with(b"__block_descriptor_")
     {
-        return parse_bytes_with_budget(name, crate::Scheme::ObjC.default_budget()).is_ok();
+        return parse_stripped(name, crate::Budget::new()).is_ok();
     }
     false
 }

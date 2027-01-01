@@ -2,9 +2,9 @@ use crate::budget::SWIFT_DEFAULT_NODES;
 use alloc::string::ToString;
 
 use super::*;
+use crate::Budget;
 use crate::arena::MAX_KEPT;
-use crate::swift::{Ast, parse_bytes_with_budget, parse_pooled};
-use crate::{Budget, Scheme};
+use crate::swift::{Ast, parse_pooled};
 
 /// Symbols of both grammars, small and large in turn, so that reused memory
 /// shrinks and grows.
@@ -19,16 +19,11 @@ const SYMBOLS: &[&str] = &[
 ];
 
 fn parse<'a>(symbol: &'a str, pool: &Pool) -> Ast<'a> {
-    parse_pooled(
-        symbol.as_bytes(),
-        Scheme::SwiftStable.default_budget(),
-        Some(pool),
-    )
-    .unwrap()
+    parse_pooled(symbol.as_bytes(), Budget::new(), Some(pool)).unwrap()
 }
 
 fn expected(symbol: &str) -> String {
-    parse_bytes_with_budget(symbol.as_bytes(), Scheme::SwiftStable.default_budget())
+    parse_pooled(symbol.as_bytes(), Budget::new(), None)
         .unwrap()
         .to_string()
 }
@@ -80,20 +75,12 @@ fn a_failed_parse_returns_its_memory_clean() {
         "_TtGSaSi",
         "_TTSf4cpfr3foo_",
     ] {
-        let failed = parse_pooled(
-            symbol.as_bytes(),
-            Scheme::SwiftStable.default_budget(),
-            Some(&pool),
-        );
+        let failed = parse_pooled(symbol.as_bytes(), Budget::new(), Some(&pool));
         assert!(failed.is_err(), "{symbol}");
         assert!(pool.pooled() <= 1);
         // These name a word and a substitution the symbol does not have.
         for dangling in ["$s0A3FooyyF", "$sABD", "$s_D", "_TtS_"] {
-            let failed = parse_pooled(
-                dangling.as_bytes(),
-                Scheme::SwiftStable.default_budget(),
-                Some(&pool),
-            );
+            let failed = parse_pooled(dangling.as_bytes(), Budget::new(), Some(&pool));
             assert!(failed.is_err(), "{dangling} after {symbol}");
         }
         for symbol in SYMBOLS {
@@ -109,8 +96,7 @@ fn oversized_memory_is_not_kept() {
     let pool = Pool::default();
     let budget = Budget::new()
         .with_expansion_bytes(1 << 30)
-        .with_expansion_visits(1 << 30)
-        .effective(Scheme::SwiftStable);
+        .with_expansion_visits(1 << 30);
     for symbol in [
         alloc::format!("$sSi_{}tD", "Si".repeat(5000)),
         alloc::format!("_TtT{}_", "Si".repeat(5000)),

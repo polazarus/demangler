@@ -2,7 +2,7 @@ use alloc::string::ToString;
 
 use super::*;
 use crate::arena::MAX_KEPT;
-use crate::cpp::{Ast, DEFAULT_BUDGET, parse_bytes_with_budget, parse_pooled};
+use crate::cpp::{Ast, parse_pooled};
 
 /// Symbols of every dialect, small and large in turn, so that reused memory
 /// shrinks and grows.
@@ -24,11 +24,11 @@ const SYMBOLS: &[&str] = &[
 ];
 
 fn parse<'a>(symbol: &'a str, pool: &Pool) -> Ast<'a> {
-    parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, Some(pool)).unwrap()
+    parse_pooled(symbol.as_bytes(), crate::Budget::new(), Some(pool)).unwrap()
 }
 
 fn expected(symbol: &str) -> String {
-    parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+    parse_pooled(symbol.as_bytes(), crate::Budget::new(), None)
         .unwrap()
         .to_string()
 }
@@ -57,7 +57,7 @@ fn live_trees_never_share_memory() {
 fn a_failed_parse_returns_its_arena() {
     let pool = Pool::default();
     for symbol in ["_ZN3foo3ba", "?x@@3", "foo__", "foo__3ba", "__ct__Zq"] {
-        assert!(parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, Some(&pool)).is_err());
+        assert!(parse_pooled(symbol.as_bytes(), crate::Budget::new(), Some(&pool)).is_err());
         assert!(pool.pooled() <= 1);
     }
     for symbol in SYMBOLS {

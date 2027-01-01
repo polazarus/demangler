@@ -1,6 +1,6 @@
 use crate::budget::{
     DEFAULT_INPUT, HARD_DEPTH_SWIFT, HARD_EXPANSION_BYTES, HARD_EXPANSION_VISITS, HARD_INPUT,
-    HARD_NODES, HARD_WORK, ParseLimits,
+    HARD_NODES, HARD_WORK,
 };
 use alloc::format;
 
@@ -10,43 +10,33 @@ use crate::{Budget, Scheme};
 /// The default nesting depth.
 const MAX_DEPTH: usize = 96;
 
-/// Parse `symbol` with `budget` resolved for `scheme`.
-fn parse_with(symbol: &[u8], budget: Budget, scheme: Scheme) -> Result<Ast<'_>, ParseError> {
-    parse_bytes_with_budget(symbol, budget.effective(scheme))
+/// Parse `symbol` with `budget`.
+fn parse_with(symbol: &[u8], budget: Budget) -> Result<Ast<'_>, ParseError> {
+    parse_pooled(symbol, budget, None)
 }
 
 /// Whether `symbol` parses with one budget dimension lowered to `value`.
-fn parses_with(
-    symbol: &[u8],
-    scheme: Scheme,
-    dimension: impl Fn(usize) -> Budget,
-    value: usize,
-) -> bool {
-    parse_with(symbol, dimension(value), scheme).is_ok()
+fn parses_with(symbol: &[u8], dimension: impl Fn(usize) -> Budget, value: usize) -> bool {
+    parse_with(symbol, dimension(value)).is_ok()
 }
 
 /// Assert that `need` is the exact boundary of one dimension for `symbol`.
 ///
 /// The dimension is the only override, so a failure one unit below the
 /// boundary comes from that dimension and not from another limit.
-fn assert_dimension_boundary(
-    symbol: &str,
-    scheme: Scheme,
-    name: &str,
-    dimension: impl Fn(usize) -> Budget,
-) {
+fn assert_dimension_boundary(symbol: &str, name: &str, dimension: impl Fn(usize) -> Budget) {
     let bytes = symbol.as_bytes();
     let ceiling = bytes.len() + 64;
     let need = (0..=ceiling)
-        .find(|value| parses_with(bytes, scheme, &dimension, *value))
+        .find(|value| parses_with(bytes, &dimension, *value))
         .unwrap_or_else(|| panic!("{symbol}: no {name} budget parses"));
     assert!(need > 0, "{symbol}: {name} boundary is zero");
     assert!(
-        parses_with(bytes, scheme, &dimension, need),
+        parses_with(bytes, &dimension, need),
         "{symbol}: {name} budget {need} must accept"
     );
     assert!(
-        !parses_with(bytes, scheme, &dimension, need - 1),
+        !parses_with(bytes, &dimension, need - 1),
         "{symbol}: {name} budget {} must reject",
         need - 1
     );
@@ -55,22 +45,15 @@ fn assert_dimension_boundary(
 #[test]
 fn each_dimension_rejects_one_unit_below_what_the_symbol_needs() {
     // One stable and one legacy symbol, so both grammars are covered.
-    for (symbol, scheme) in [
-        ("$s4main3fooyySiF", Scheme::SwiftStable),
-        ("_TtC5sugar7MyClass", Scheme::SwiftLegacy),
-    ] {
-        assert_dimension_boundary(symbol, scheme, "input", |value| {
+    for symbol in ["$s4main3fooyySiF", "_TtC5sugar7MyClass"] {
+        assert_dimension_boundary(symbol, "input", |value| {
             Budget::new().with_input_bytes(value)
         });
-        assert_dimension_boundary(symbol, scheme, "depth", |value| {
+        assert_dimension_boundary(symbol, "depth", |value| {
             Budget::new().with_parse_depth(value)
         });
-        assert_dimension_boundary(symbol, scheme, "work", |value| {
-            Budget::new().with_work(value)
-        });
-        assert_dimension_boundary(symbol, scheme, "nodes", |value| {
-            Budget::new().with_nodes(value)
-        });
+        assert_dimension_boundary(symbol, "work", |value| Budget::new().with_work(value));
+        assert_dimension_boundary(symbol, "nodes", |value| Budget::new().with_nodes(value));
     }
 }
 
@@ -80,17 +63,16 @@ fn each_dimension_rejects_one_unit_below_what_the_symbol_needs() {
 /// one unit less is rejected. The dimension is the only override.
 fn assert_expansion_boundary(
     symbol: &str,
-    scheme: Scheme,
     name: &str,
     estimate: usize,
     dimension: impl Fn(usize) -> Budget,
 ) {
     assert!(
-        parses_with(symbol.as_bytes(), scheme, &dimension, estimate),
+        parses_with(symbol.as_bytes(), &dimension, estimate),
         "{symbol}: {name} gate {estimate} must accept"
     );
     assert!(
-        !parses_with(symbol.as_bytes(), scheme, &dimension, estimate - 1),
+        !parses_with(symbol.as_bytes(), &dimension, estimate - 1),
         "{symbol}: {name} gate {} must reject",
         estimate - 1
     );
@@ -102,19 +84,19 @@ fn expansion_gates_accept_the_estimate_and_reject_one_unit_below() {
     // whose text expands when it prints.
     let base = "$s13TangentVector16_Differentiation14DifferentiablePQzAaDQy_SdAFIegnnnr_TJSd";
     let long_subset = format!("{base}{}pSrSUSP", "S".repeat(64));
-    for (symbol, scheme) in [
-        ("$s4main3fooyySiF", Scheme::SwiftStable),
-        ("_TtC5sugar7MyClass", Scheme::SwiftLegacy),
-        ("$s4main1AVSDyACAC_G_ACt", Scheme::SwiftStable),
-        (long_subset.as_str(), Scheme::SwiftStable),
+    for symbol in [
+        "$s4main3fooyySiF",
+        "_TtC5sugar7MyClass",
+        "$s4main1AVSDyACAC_G_ACt",
+        long_subset.as_str(),
     ] {
-        let ast = parse_with(symbol.as_bytes(), Budget::new(), scheme)
+        let ast = parse_with(symbol.as_bytes(), Budget::new())
             .unwrap_or_else(|error| panic!("{symbol}: {error:?}"));
         let envelope = ast.envelope;
-        assert_expansion_boundary(symbol, scheme, "visits", envelope.visits, |value| {
+        assert_expansion_boundary(symbol, "visits", envelope.visits, |value| {
             Budget::new().with_expansion_visits(value)
         });
-        assert_expansion_boundary(symbol, scheme, "bytes", envelope.bytes, |value| {
+        assert_expansion_boundary(symbol, "bytes", envelope.bytes, |value| {
             Budget::new().with_expansion_bytes(value)
         });
     }
@@ -126,18 +108,14 @@ fn raising_the_input_budget_accepts_a_longer_symbol() {
     let base = "$s4main3fooyySiF.";
     let rest = base.len() - 2;
     let symbol = format!("{base}{}", "x".repeat(DEFAULT_INPUT - rest + 1));
-    assert!(
-        parse_bytes_with_budget(symbol.as_bytes(), Scheme::SwiftStable.default_budget()).is_err()
-    );
+    assert!(parse_pooled(symbol.as_bytes(), Budget::new(), None).is_err());
     let raised = Budget::new().with_input_bytes(2 * DEFAULT_INPUT);
-    assert!(parse_with(symbol.as_bytes(), raised, Scheme::SwiftStable).is_ok());
+    assert!(parse_with(symbol.as_bytes(), raised).is_ok());
 
     // The legacy grammar reads the same dimension.
     let legacy = format!("_TtSi{}", "x".repeat(DEFAULT_INPUT));
-    assert!(
-        parse_bytes_with_budget(legacy.as_bytes(), Scheme::SwiftStable.default_budget()).is_err()
-    );
-    assert!(parse_with(legacy.as_bytes(), raised, Scheme::SwiftLegacy).is_ok());
+    assert!(parse_pooled(legacy.as_bytes(), Budget::new(), None).is_err());
+    assert!(parse_with(legacy.as_bytes(), raised).is_ok());
 }
 
 #[test]
@@ -145,24 +123,17 @@ fn raising_the_parse_depth_accepts_a_deeper_tree() {
     // `h` is an iterative shared-type wrapper and `PA__T` nests the legacy
     // parser's recursion: each adds one level, so both chains exercise the
     // depth dimension only.
-    for (symbol, scheme) in [
-        (
-            format!("$sSi{}", "h".repeat(MAX_DEPTH + 1)),
-            Scheme::SwiftStable,
-        ),
-        (
-            format!("_TPA__T{}F3foog3barSi", "PA__T".repeat(100)),
-            Scheme::SwiftLegacy,
-        ),
+    for symbol in [
+        format!("$sSi{}", "h".repeat(MAX_DEPTH + 1)),
+        format!("_TPA__T{}F3foog3barSi", "PA__T".repeat(100)),
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), Scheme::SwiftStable.default_budget())
-                .is_err(),
+            parse_pooled(symbol.as_bytes(), Budget::new(), None).is_err(),
             "{symbol}: the default depth must reject"
         );
         let raised = Budget::new().with_parse_depth(usize::MAX);
         assert!(
-            parse_with(symbol.as_bytes(), raised, scheme).is_ok(),
+            parse_with(symbol.as_bytes(), raised).is_ok(),
             "{symbol}: the hard depth cap must accept"
         );
     }
@@ -180,7 +151,7 @@ fn the_hard_depth_cap_fits_a_modest_stack() {
         .spawn(move || {
             (0..=HARD_DEPTH_SWIFT).rfind(|levels| {
                 let symbol = format!("_TPA__T{}F3foog3barSi", "PA__T".repeat(*levels));
-                parse_with(symbol.as_bytes(), budget, Scheme::SwiftLegacy).is_ok()
+                parse_with(symbol.as_bytes(), budget).is_ok()
             })
         })
         .expect("spawn")
@@ -194,17 +165,14 @@ fn the_hard_depth_cap_fits_a_modest_stack() {
 
 #[test]
 fn clamping_keeps_the_hard_ceilings() {
-    let limits = ParseLimits::new(
-        Budget::new()
-            .with_input_bytes(usize::MAX)
-            .with_parse_depth(usize::MAX)
-            .with_work(usize::MAX)
-            .with_nodes(usize::MAX)
-            .with_expansion_visits(usize::MAX)
-            .with_expansion_bytes(usize::MAX)
-            .effective(Scheme::SwiftStable),
-        Scheme::SwiftStable,
-    );
+    let limits = Budget::new()
+        .with_input_bytes(usize::MAX)
+        .with_parse_depth(usize::MAX)
+        .with_work(usize::MAX)
+        .with_nodes(usize::MAX)
+        .with_expansion_visits(usize::MAX)
+        .with_expansion_bytes(usize::MAX)
+        .limits(Scheme::SwiftStable);
     assert_eq!(limits.input, HARD_INPUT);
     assert_eq!(limits.depth, HARD_DEPTH_SWIFT);
     assert_eq!(limits.work, HARD_WORK);
@@ -216,7 +184,7 @@ fn clamping_keeps_the_hard_ceilings() {
     // for more.
     let deeper = format!("$sSi{}", "h".repeat(HARD_DEPTH_SWIFT + 1));
     let unbounded = Budget::new().with_parse_depth(usize::MAX);
-    assert!(parse_with(deeper.as_bytes(), unbounded, Scheme::SwiftStable).is_err());
+    assert!(parse_with(deeper.as_bytes(), unbounded).is_err());
 }
 
 #[test]
@@ -232,19 +200,17 @@ fn the_ast_printability_ceiling_is_not_a_budget() {
         .with_nodes(usize::MAX)
         .with_expansion_visits(usize::MAX)
         .with_expansion_bytes(usize::MAX);
-    let scheme = Scheme::SwiftStable;
     let ceiling = MAX_PRINT_DEPTH - 3;
     let accepted = format!("$sSi{}", "h".repeat(ceiling));
-    assert!(parse_with(accepted.as_bytes(), all_raised, scheme).is_ok());
+    assert!(parse_with(accepted.as_bytes(), all_raised).is_ok());
     let rejected = format!("$sSi{}", "h".repeat(ceiling + 1));
-    assert!(parse_with(rejected.as_bytes(), all_raised, scheme).is_err());
+    assert!(parse_with(rejected.as_bytes(), all_raised).is_err());
 }
 
 #[test]
 fn parse_errors_name_their_cause() {
     use crate::ParseErrorKind as K;
-    let stable = Scheme::SwiftStable;
-    let error = |symbol: &[u8], budget: Budget| parse_with(symbol, budget, stable).unwrap_err();
+    let error = |symbol: &[u8], budget: Budget| parse_with(symbol, budget).unwrap_err();
     let kind = |symbol: &[u8]| error(symbol, Budget::new()).kind();
     assert_eq!(kind(b"main"), K::NotThisScheme);
     assert_eq!(kind(b"$s"), K::UnexpectedEnd);

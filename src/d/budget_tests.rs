@@ -1,6 +1,5 @@
 use crate::budget::{
     D_DEFAULT_NODES, D_DEFAULT_WORK, DEFAULT_INPUT, HARD_DEPTH, HARD_INPUT, HARD_NODES, HARD_WORK,
-    ParseLimits,
 };
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -14,7 +13,7 @@ const MAX_DEPTH: usize = 64;
 
 /// Parse `symbol` with `budget` resolved for [`Scheme::D`].
 fn parse_with(symbol: &[u8], budget: Budget) -> Result<Ast<'_>, crate::ParseError> {
-    parse_bytes_with_budget(symbol, budget.effective(Scheme::D))
+    parse(symbol, budget)
 }
 
 /// Whether `symbol` parses with one budget dimension set to `value`.
@@ -51,32 +50,6 @@ fn assert_dimension_boundary(
 /// A symbol whose only printed component is `name_len` bytes long.
 fn long_name(name_len: usize) -> String {
     format!("_D{name_len}{}Z", "a".repeat(name_len))
-}
-
-#[test]
-fn the_default_budget_matches_the_public_parse() {
-    for symbol in [
-        "_Dmain",
-        "_D3foo3barFZv",
-        "_D3foo3barFAiG5iHAyaiZi",
-        "_D3app__T3BoxTiZQh3getMFZi",
-        "_DThn16_3foo3barFZv",
-        "_D4test3Foo6__initZ",
-        "_D3foo3barFDFZvZ1aMQh",
-        "_D",
-        "_D3foo3bar",
-    ] {
-        let expected = parse_bytes_with_budget(symbol.as_bytes(), Scheme::D.default_budget());
-        let explicit = parse_with(symbol.as_bytes(), Budget::new());
-        assert_eq!(
-            expected.is_ok(),
-            explicit.is_ok(),
-            "{symbol}: the default budget changes acceptance"
-        );
-        if let (Ok(expected), Ok(explicit)) = (expected, explicit) {
-            assert_eq!(expected.to_string(), explicit.to_string(), "{symbol}");
-        }
-    }
 }
 
 #[test]
@@ -184,7 +157,7 @@ fn clamping_keeps_the_hard_ceilings() {
     assert_eq!(effective.work, Some(Limit::Bounded(HARD_WORK)));
     assert_eq!(effective.nodes, Some(Limit::Bounded(HARD_NODES)));
 
-    let limits = ParseLimits::new(effective, Scheme::D);
+    let limits = budget.limits(Scheme::D);
     assert_eq!(limits.input, HARD_INPUT);
     assert_eq!(limits.depth, HARD_DEPTH);
     assert_eq!(limits.work, HARD_WORK);
@@ -238,8 +211,7 @@ fn the_printer_has_no_output_cap() {
     symbol.push_str("Zv");
     assert!(symbol.len() < DEFAULT_INPUT);
 
-    let ast = parse_bytes_with_budget(symbol.as_bytes(), Scheme::D.default_budget())
-        .expect("the parser accepts the signature");
+    let ast = parse(symbol.as_bytes(), Budget::new()).expect("the parser accepts the signature");
     let mut out = String::new();
     ast.print(&mut out).expect("the printer has no cap");
     assert!(out.len() > 4 * DEFAULT_INPUT);

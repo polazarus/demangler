@@ -1,14 +1,11 @@
-use crate::budget::{DEFAULT_INPUT, ParseLimits};
+use crate::budget::DEFAULT_INPUT;
 use alloc::string::ToString;
 
 use super::*;
 
 /// Parse with the compiled-in budget, the way the public entry point does.
 fn parse_with(symbol: &[u8]) -> Result<Ast<'_>, ParseError> {
-    parse_bytes(
-        symbol,
-        ParseLimits::new(crate::Scheme::ObjC.default_budget(), crate::Scheme::ObjC),
-    )
+    parse_bytes(symbol, crate::Budget::new().limits(crate::Scheme::ObjC))
 }
 
 fn text(symbol: &str) -> alloc::string::String {
@@ -31,12 +28,9 @@ fn byte_path_matches_the_text_path() {
     ] {
         assert_eq!(
             text(symbol),
-            crate::objc::parse_bytes_with_budget(
-                symbol.as_bytes(),
-                crate::Scheme::ObjC.default_budget()
-            )
-            .unwrap()
-            .to_string()
+            crate::objc::parse_stripped(symbol.as_bytes(), crate::Budget::new())
+                .unwrap()
+                .to_string()
         );
     }
 }

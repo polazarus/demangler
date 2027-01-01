@@ -6,8 +6,7 @@ use super::*;
 
 #[test]
 fn parse_errors_carry_the_offset() {
-    let error = parse_bytes_with_budget(b"camlFoo__b!r_12", crate::Scheme::OCaml.default_budget())
-        .unwrap_err();
+    let error = parse(b"camlFoo__b!r_12", crate::Budget::new()).unwrap_err();
     assert_eq!(error.kind(), crate::ParseErrorKind::Invalid);
     assert_eq!(error.offset(), Some(10), "{error}");
 }
@@ -190,8 +189,7 @@ fn rejects_unsupported_forms() {
         "caml_hot__entry_1",
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::OCaml.default_budget())
-                .is_err(),
+            parse(symbol.as_bytes(), crate::Budget::new()).is_err(),
             "{symbol} should be rejected"
         );
     }
@@ -230,8 +228,7 @@ fn rejects_malformed_names() {
         "_RNvNtCs1234_7mycrate3foo",
     ] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::OCaml.default_budget())
-                .is_err(),
+            parse(symbol.as_bytes(), crate::Budget::new()).is_err(),
             "{symbol:?} should be rejected"
         );
     }
@@ -241,14 +238,12 @@ fn rejects_malformed_names() {
 fn budgets_are_enforced() {
     let long = format!("caml{}", "A".repeat(DEFAULT_INPUT));
     assert!(
-        matches!(parse_bytes_with_budget(long.as_bytes(), crate::Scheme::OCaml.default_budget()), Err(e) if e.budget_kind().is_some())
+        matches!(parse(long.as_bytes(), crate::Budget::new()), Err(e) if e.budget_kind().is_some())
     );
 
     // The module path is bounded by the input budget alone.
     let deep = alloc::format!("camlA{}", ".A".repeat(4096));
-    assert!(
-        parse_bytes_with_budget(deep.as_bytes(), crate::Scheme::OCaml.default_budget()).is_ok()
-    );
+    assert!(parse(deep.as_bytes(), crate::Budget::new()).is_ok());
 }
 
 #[test]
@@ -260,18 +255,12 @@ fn rejects_non_identifier_bytes() {
         b"camlPro\xc3\xa9be.entry".as_slice(),
         b"caml_alloc\x00".as_slice(),
     ] {
-        assert!(
-            parse_bytes_with_budget(symbol, crate::Scheme::OCaml.default_budget()).is_err(),
-            "{symbol:?}"
-        );
+        assert!(parse(symbol, crate::Budget::new()).is_err(), "{symbol:?}");
     }
     assert_eq!(
-        parse_bytes_with_budget(
-            b"camlProbe.unit_proc_271",
-            crate::Scheme::OCaml.default_budget()
-        )
-        .unwrap()
-        .to_string(),
+        parse(b"camlProbe.unit_proc_271", crate::Budget::new())
+            .unwrap()
+            .to_string(),
         "Probe.unit_proc"
     );
 }
@@ -309,7 +298,7 @@ fn detection_requires_a_full_parse() {
 
 /// Render a symbol, panicking with the symbol on a parse error.
 fn render(symbol: &str) -> String {
-    parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::OCaml.default_budget())
+    parse(symbol.as_bytes(), crate::Budget::new())
         .unwrap_or_else(|error| panic!("{symbol}: {error:?}"))
         .to_string()
 }
@@ -353,8 +342,7 @@ fn trees_are_inspectable() {
         ),
     ];
     for (symbol, kind, data, parts) in forms {
-        let ast = parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::OCaml.default_budget())
-            .unwrap();
+        let ast = parse(symbol.as_bytes(), crate::Budget::new()).unwrap();
         let root = ast.root();
         assert_eq!((root.kind(), root.data()), (kind, data), "{symbol}");
         assert_eq!(root.text().is_some(), root.is_leaf(), "{symbol}");
@@ -373,8 +361,7 @@ fn trees_are_inspectable() {
 #[test]
 fn trees_are_values() {
     fn is_send_and_sync<T: Send + Sync>(_: &T) {}
-    let ast =
-        parse_bytes_with_budget(b"camlProbe.entry", crate::Scheme::OCaml.default_budget()).unwrap();
+    let ast = parse(b"camlProbe.entry", crate::Budget::new()).unwrap();
     is_send_and_sync(&ast);
     let copy = ast.clone();
     assert_eq!(ast.root(), ast.root());
@@ -422,8 +409,7 @@ fn reads_the_members_of_ocaml_4() {
     }
     for symbol in ["camlFoo__bar_12_closure", "camlFoo__map_11.cold"] {
         assert!(
-            parse_bytes_with_budget(symbol.as_bytes(), crate::Scheme::OCaml.default_budget())
-                .is_err(),
+            parse(symbol.as_bytes(), crate::Budget::new()).is_err(),
             "{symbol}"
         );
     }

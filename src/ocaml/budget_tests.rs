@@ -1,5 +1,5 @@
 use crate::Limit;
-use crate::budget::{DEFAULT_INPUT, DEFAULT_WORK, HARD_INPUT, HARD_WORK, ParseLimits};
+use crate::budget::{DEFAULT_INPUT, DEFAULT_WORK, HARD_INPUT, HARD_WORK};
 use alloc::format;
 use alloc::string::ToString;
 
@@ -8,7 +8,7 @@ use crate::{Budget, Demangler, Scheme};
 
 /// Parse `symbol` with `budget` resolved for [`Scheme::OCaml`].
 fn parse_with(symbol: &[u8], budget: Budget) -> Result<Ast<'_>, crate::ParseError> {
-    parse_bytes_with_budget(symbol, budget.effective(Scheme::OCaml))
+    parse(symbol, budget)
 }
 
 /// Whether `symbol` parses with one budget dimension set to `value`.
@@ -94,7 +94,7 @@ fn clamping_keeps_the_hard_ceilings() {
     let budget = Budget::new()
         .with_input_bytes(usize::MAX)
         .with_work(usize::MAX);
-    let limits = ParseLimits::new(budget.effective(Scheme::OCaml), Scheme::OCaml);
+    let limits = budget.limits(Scheme::OCaml);
     assert_eq!(limits.input, HARD_INPUT);
     assert_eq!(limits.work, HARD_WORK);
     assert_eq!(
@@ -146,7 +146,7 @@ fn a_zero_budget_rejects_through_every_entry_point() {
 fn the_output_is_linear_in_the_input() {
     let symbol = module_with_segment_len(DEFAULT_INPUT - 4);
     assert_eq!(symbol.len(), DEFAULT_INPUT);
-    let rendered = parse_bytes_with_budget(symbol.as_bytes(), Scheme::OCaml.default_budget())
+    let rendered = parse(symbol.as_bytes(), Budget::new())
         .expect("the default input cap parses")
         .to_string();
     assert!(rendered.len() < symbol.len());

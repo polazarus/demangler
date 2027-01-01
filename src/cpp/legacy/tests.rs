@@ -2,10 +2,10 @@ use alloc::string::String;
 
 use super::*;
 use crate::budget::DEFAULT_INPUT;
-use crate::cpp::{self, DEFAULT_BUDGET, Dialect};
+use crate::cpp::{self, Dialect};
 
 fn parse(symbol: &str) -> Result<Ast<'_>, ParseError> {
-    parse_pooled(symbol.as_bytes(), DEFAULT_BUDGET, None)
+    parse_pooled(symbol.as_bytes(), crate::Budget::new(), None)
 }
 
 /// Parse `symbol` with one dialect.
@@ -15,7 +15,7 @@ fn parse_with(symbol: &[u8], dialect: Dialect, limits: ParseLimits) -> Result<As
 
 /// The compiled-in legacy limits, for tests that pick a dialect directly.
 fn default_limits() -> ParseLimits {
-    ParseLimits::new(DEFAULT_BUDGET, crate::Scheme::CppGnuV2)
+    crate::Budget::new().limits(crate::Scheme::CppGnuV2)
 }
 
 fn rendered(symbol: &str) -> String {
@@ -227,7 +227,7 @@ fn reports_cfront_dialects() {
         ("__ct__3fooXSP5_Fv", Dialect::Hp),
         ("__vtbl__3fooXSP5", Dialect::Hp),
     ] {
-        let ast = cpp::parse_bytes_with_budget(symbol.as_bytes(), DEFAULT_BUDGET)
+        let ast = cpp::parse_pooled(symbol.as_bytes(), crate::Budget::new(), None)
             .unwrap_or_else(|error| panic!("{symbol}: {error}"));
         assert_eq!(ast.dialect(), dialect, "{symbol}");
     }
@@ -501,7 +501,7 @@ fn cfront_budgets_are_enforced() {
 
 #[test]
 fn reports_the_dialect_and_shape() {
-    let ast = cpp::parse_bytes_with_budget(b"foo__Fiv", DEFAULT_BUDGET)
+    let ast = cpp::parse_pooled(b"foo__Fiv", crate::Budget::new(), None)
         .expect("legacy name should parse");
     assert_eq!(ast.dialect(), Dialect::GnuV2);
     assert_eq!(ast.root().kind(), Kind::Encoding);
@@ -556,9 +556,9 @@ fn rejects_unsupported_productions() {
 
 #[test]
 fn cpp_parse_reports_non_legacy_names() {
-    let error = cpp::parse_bytes_with_budget(b"main", DEFAULT_BUDGET).unwrap_err();
+    let error = cpp::parse_pooled(b"main", crate::Budget::new(), None).unwrap_err();
     assert_eq!(error.kind(), ParseErrorKind::NotThisScheme);
-    let error = cpp::parse_bytes_with_budget(b"foo__Fzzz", DEFAULT_BUDGET).unwrap_err();
+    let error = cpp::parse_pooled(b"foo__Fzzz", crate::Budget::new(), None).unwrap_err();
     assert_ne!(error.kind(), ParseErrorKind::NotThisScheme);
 }
 

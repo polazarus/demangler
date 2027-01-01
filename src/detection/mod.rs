@@ -5,17 +5,6 @@
 //! parsing the same symbol again.
 
 use crate::budget::Budget;
-#[cfg(any(
-    feature = "d",
-    feature = "swift",
-    feature = "delphi",
-    feature = "ocaml",
-    feature = "jni",
-    feature = "cpp-gnu-v2",
-    feature = "ada",
-    feature = "fortran"
-))]
-use crate::budget::EffectiveBudget;
 use crate::parse::split_clone_suffix;
 use crate::pools::Pools;
 #[cfg(feature = "_any")]
@@ -130,8 +119,8 @@ fn detect_prefixed<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
 
     #[cfg(feature = "d")]
     if crate::d::has_prefix(parse_symbol)
-        && let Some(tree) = probe(budget, Scheme::D, |limits| {
-            crate::d::parse_pooled(parse_symbol, limits, pools.d.get().as_ref()).ok()
+        && let Some(tree) = probe(budget, Scheme::D, |budget| {
+            crate::d::parse_pooled(parse_symbol, budget, pools.d.get().as_ref()).ok()
         })
     {
         return probed(Scheme::D, name, parse_symbol, tree);
@@ -182,15 +171,15 @@ fn detect_prefixed<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
     }
 
     #[cfg(feature = "delphi")]
-    if let Some(tree) = probe(budget, Scheme::Delphi, |limits| {
-        crate::delphi::parse_bytes_with_budget(parse_symbol, limits).ok()
+    if let Some(tree) = probe(budget, Scheme::Delphi, |budget| {
+        crate::delphi::parse(parse_symbol, budget).ok()
     }) {
         return probed(Scheme::Delphi, name, parse_symbol, tree);
     }
 
     #[cfg(feature = "ocaml")]
-    if let Some(tree) = probe(budget, Scheme::OCaml, |limits| {
-        crate::ocaml::parse_bytes_with_budget(parse_symbol, limits).ok()
+    if let Some(tree) = probe(budget, Scheme::OCaml, |budget| {
+        crate::ocaml::parse(parse_symbol, budget).ok()
     }) {
         return probed(Scheme::OCaml, name, parse_symbol, tree);
     }
@@ -201,15 +190,15 @@ fn detect_prefixed<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
     }
 
     #[cfg(feature = "jni")]
-    if let Some(tree) = probe(budget, Scheme::Jni, |limits| {
-        crate::jni::parse_bytes_with_budget(parse_symbol, limits).ok()
+    if let Some(tree) = probe(budget, Scheme::Jni, |budget| {
+        crate::jni::parse_stripped(parse_symbol, budget).ok()
     }) {
         return probed(Scheme::Jni, name, parse_symbol, tree);
     }
 
     #[cfg(feature = "ada")]
-    if probe(budget, Scheme::Ada, |limits| {
-        crate::ada::is_ada_with_budget(parse_symbol, limits).then_some(())
+    if probe(budget, Scheme::Ada, |budget| {
+        crate::ada::is_ada_with_budget(parse_symbol, budget).then_some(())
     })
     .is_some()
     {
@@ -217,8 +206,8 @@ fn detect_prefixed<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
     }
 
     #[cfg(feature = "fortran")]
-    if probe(budget, Scheme::Fortran, |limits| {
-        crate::fortran::is_fortran_with_budget(parse_symbol, limits).then_some(())
+    if probe(budget, Scheme::Fortran, |budget| {
+        crate::fortran::is_fortran_with_budget(parse_symbol, budget).then_some(())
     })
     .is_some()
     {
@@ -226,8 +215,8 @@ fn detect_prefixed<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
     }
 
     #[cfg(feature = "cpp-gnu-v2")]
-    if let Some(tree) = probe(budget, Scheme::CppGnuV2, |limits| {
-        crate::cpp::legacy::parse_if_legacy_with(parse_symbol, limits, pools.cpp.get().as_ref())
+    if let Some(tree) = probe(budget, Scheme::CppGnuV2, |budget| {
+        crate::cpp::legacy::parse_if_legacy_with(parse_symbol, budget, pools.cpp.get().as_ref())
     }) {
         let scheme = scheme_for_cpp_dialect(tree.0.dialect());
         return probed(scheme, name, parse_symbol, tree);
@@ -260,14 +249,13 @@ fn detect_prefixed<'a>(name: &'a [u8], budget: Budget, pools: &Pools) -> Detecti
 fn probe<T>(
     budget: Budget,
     scheme: Scheme,
-    parse: impl Fn(EffectiveBudget) -> Option<T>,
+    parse: impl Fn(Budget) -> Option<T>,
 ) -> Option<(T, bool)> {
-    let configured = budget.effective(scheme);
-    if let Some(found) = parse(configured) {
+    if let Some(found) = parse(budget) {
         return Some((found, true));
     }
-    let default = scheme.default_budget();
-    if configured == default {
+    let default = Budget::new();
+    if budget.limits(scheme) == default.limits(scheme) {
         return None;
     }
     parse(default).map(|found| (found, false))
@@ -321,8 +309,8 @@ fn swift_scheme_bytes<'a>(
         return None;
     }
     if prefix == 2 && name.starts_with(b"_T") {
-        if let Some(tree) = probe(budget, Scheme::SwiftLegacy, |limits| {
-            crate::swift::parse_legacy_if_with(name, limits, pools.swift.get().as_ref())
+        if let Some(tree) = probe(budget, Scheme::SwiftLegacy, |budget| {
+            crate::swift::parse_legacy_if_with(name, budget, pools.swift.get().as_ref())
         }) {
             return Some((Scheme::SwiftLegacy, Some(tree)));
         }

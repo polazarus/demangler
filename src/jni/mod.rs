@@ -97,7 +97,6 @@ mod printer;
 use crate::flat::flat_ast;
 use alloc::string::String;
 
-use crate::budget::{EffectiveBudget, ParseLimits};
 use node::Tree;
 pub use node::{ChildIter, Children, Kind, NodeData, NodeRef, Primitive};
 
@@ -148,15 +147,15 @@ impl Ast<'_> {
 /// or work budget is exceeded.
 pub fn parse(symbol: &[u8], budget: crate::Budget) -> Result<Ast<'_>, crate::ParseError> {
     let symbol = crate::scheme::strip_linker_suffixes(symbol, crate::Scheme::Jni);
-    parse_bytes_with_budget(symbol, budget.effective(crate::Scheme::Jni))
+    parse_stripped(symbol, budget)
 }
 
-/// Parse a JNI native-method name with one scheme's resolved budget.
-pub(crate) fn parse_bytes_with_budget(
+/// [`parse`] for a JNI native-method name without linker suffixes.
+pub(crate) fn parse_stripped(
     symbol: &[u8],
-    budget: EffectiveBudget,
+    budget: crate::Budget,
 ) -> Result<Ast<'_>, crate::ParseError> {
-    parser::parse_bytes(symbol, ParseLimits::new(budget, crate::Scheme::Jni))
+    parser::parse_bytes(symbol, budget.limits(crate::Scheme::Jni))
 }
 
 /// True when `symbol` is a fully valid JNI native-method name.
@@ -166,7 +165,7 @@ pub(crate) fn parse_bytes_with_budget(
 /// not JNI and stays [`crate::Scheme::C`].
 #[must_use]
 pub fn is_jni(symbol: &[u8]) -> bool {
-    parse_bytes_with_budget(symbol, crate::Scheme::Jni.default_budget()).is_ok()
+    parse_stripped(symbol, crate::Budget::new()).is_ok()
 }
 
 #[cfg(test)]
