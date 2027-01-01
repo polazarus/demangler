@@ -77,8 +77,8 @@
 //! rejects a parsed tree outside that envelope.
 //!
 //! [`crate::Scheme::detect`] keeps the compiled-in limits. A
-//! [`crate::Demangler`] passes the configured budget to the legacy C++ prefilter
-//! and re-parses a retained legacy tree, so enforcement is exact.
+//! [`crate::Demangler`] passes the configured budget to the legacy C++ prefilter,
+//! and never uses a tree that only the defaults accept, so enforcement is exact.
 //!
 //! # Example
 //!

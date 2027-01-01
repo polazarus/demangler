@@ -415,8 +415,7 @@ symbol), so the D parser charges that expansion to the expansion gates.
 budget-aware detection pass: parse-based prefilters try the configured limits
 first, and fall back to the defaults only for classification when that parse
 fails, so a too-small budget cannot silently turn a known scheme into plain C.
-The dispatch then re-parses any retained tree under the configured budget, so
-enforcement is exact.
+A tree that only the defaults accept is not used, so enforcement is exact.
 
 ## `no_std` callers
 

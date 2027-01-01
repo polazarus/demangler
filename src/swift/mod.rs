@@ -61,7 +61,8 @@
 //!
 //! [`crate::Scheme::detect`] keeps the compiled-in defaults. A
 //! [`crate::Demangler`] passes the configured budget to the legacy `_T`
-//! prefilter and re-parses a retained tree, so enforcement is exact.
+//! prefilter, and never uses a tree that only the defaults accept, so enforcement is
+//! exact.
 //!
 //! # Inspecting a tree
 //!

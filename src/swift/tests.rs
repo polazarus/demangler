@@ -29,16 +29,15 @@ fn ast_is_inspectable() {
 #[test]
 fn envelope_bounds_rendered_bytes() {
     // `IndexSubset` text is the one kind whose printer writes more than its
-    // own text: each `S` byte becomes an index. A maximal subset keeps the
-    // byte estimate an upper bound.
+    // own text: each `S` byte becomes an index, which has more digits in a
+    // longer subset.
     let base = "$s13TangentVector16_Differentiation14DifferentiablePQzAaDQy_SdAFIegnnnr_TJSd";
-    let long_subset = format!("{base}{}pSrSUSP", "S".repeat(64));
-    for symbol in [
-        "$s4main3fooyySiF",
-        "_TtSi",
-        "_TtGSqGSaC5sugar7MyClass__",
-        long_subset.as_str(),
-    ] {
+    let subset = |len: usize| format!("{base}{}pSrSUSP", "S".repeat(len));
+    let subsets = [1, 64, 100, 101, 1000, 20_000].map(subset);
+    for symbol in ["$s4main3fooyySiF", "_TtSi", "_TtGSqGSaC5sugar7MyClass__"]
+        .into_iter()
+        .chain(subsets.iter().map(String::as_str))
+    {
         let ast = parse_pooled(symbol.as_bytes(), crate::Budget::new(), None).unwrap();
         let mut out = String::new();
         ast.print(&mut out).unwrap();

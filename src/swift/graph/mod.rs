@@ -33,12 +33,6 @@ child_list!(Swift);
 /// labels and separators. The longest literal in the Swift printer is 62 bytes.
 const PRINT_NODE_OVERHEAD: usize = 128;
 
-/// Bytes one `IndexSubset` text byte can render as.
-///
-/// The printer writes one index per `S` byte as `<number>, `, and the parser
-/// keeps at most 64 text bytes, so an index is at most two digits.
-const INDEX_SUBSET_BYTE_FACTOR: usize = 4;
-
 /// Rendered bytes charged per generic parameter name a
 /// `DependentGenericParamCount` prints: a base-26 name of up to seven letters
 /// for a `u32` index, up to ten depth digits and a `, ` separator.
@@ -759,13 +753,15 @@ impl fmt::Debug for Context<'_> {
 ///
 /// Text is escaped when the parser stores it, so it normally prints verbatim.
 /// An `IndexSubset` is the one kind whose printer writes more than its text:
-/// one index per `S` byte.
-const fn text_bytes(node: &Node) -> usize {
-    let factor = match node.kind {
-        Kind::IndexSubset => INDEX_SUBSET_BYTE_FACTOR,
-        _ => 1,
-    };
-    node.text().len().saturating_mul(factor)
+/// `<index>, ` per `S` byte.
+fn text_bytes(node: &Node) -> usize {
+    let len = node.text().len();
+    if node.kind != Kind::IndexSubset {
+        return len;
+    }
+    // No index has more digits than the length.
+    let digits = len.checked_ilog10().map_or(0, |log| log as usize + 1);
+    len.saturating_mul(digits + ", ".len())
 }
 
 /// What printing `root` costs at most.

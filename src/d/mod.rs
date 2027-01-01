@@ -178,9 +178,7 @@ pub(crate) fn has_prefix(symbol: &[u8]) -> bool {
 /// This parses the whole symbol, so a bare `_D` prefix, a truncated name or a
 /// grammar production this backend rejects is not claimed.
 ///
-/// Detection classifies with the configured budget when it can; a
-/// [`crate::Demangler`] re-parses the retained bytes with the configured
-/// budget instead of reusing this tree.
+/// It keeps the compiled-in limits; a [`crate::Demangler`] uses its own.
 #[must_use]
 pub fn is_d(symbol: &[u8]) -> bool {
     parse(symbol, crate::Budget::new()).is_ok()
