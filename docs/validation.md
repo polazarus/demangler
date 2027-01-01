@@ -24,7 +24,7 @@ into a mismatch fails review.
 | Oracle tests | Comparison with `cpp_demangle`, `rustc-demangle`, `msvc-demangler` or `c++filt` where an independent implementation exists. |
 | Robustness tests | Oversized, malformed and recursive inputs terminate without panic or unbounded output. |
 | Adversarial corpora | Deterministic symbol bombs: deep nesting, exponential DAGs, long escapes, huge lengths. |
-| Fuzzing | Names built from the Rust v0, Swift and Itanium C++ grammars, and raw bytes for every scheme (`fuzz/`). |
+| Fuzzing | Names built from the grammar of each scheme, and raw bytes (`fuzz/`). |
 | Build matrix | All features, no features, every language feature alone, `no_std` and bare metal. |
 
 Corpus files live under `refs/`, which is excluded from the published crate.
@@ -36,14 +36,23 @@ tarball runs the remaining suite.
 `fuzz/` is a separate crate, run on demand with nightly Rust and `cargo-fuzz`:
 
 ```sh
-cargo +nightly fuzz run --target x86_64-unknown-linux-gnu rust_v0   # or swift, itanium, bytes
-cd fuzz && cargo test --release --lib                               # fixed seed, any Rust
+cargo +nightly fuzz run --target x86_64-unknown-linux-gnu msvc
+cd fuzz && cargo test --release --lib      # every grammar with a fixed seed, any Rust
 ```
 
-The first three targets write whole names from a grammar, with back references to places
-that exist. Each name must give the same text from a new and a reused `Demangler`, never
-fail to print, and never print more than `expansion_bytes`. Rust names are also compared
-with `rustc-demangle`. A finding becomes a unit test of its backend.
+| Target | Names |
+|---|---|
+| `rust_v0`, `swift`, `itanium`, `msvc`, `d`, `kotlin` | The scheme of that name. |
+| `legacy_cpp` | GNU v2, ARM, EDG and HP C++. |
+| `legacy_swift` | Swift before its stable ABI. |
+| `small` | Legacy Rust, Objective-C, Go, JNI, Ada, Fortran, Delphi and OCaml. |
+| `bytes` | Any bytes, for every scheme. |
+
+All but the last write whole names from a grammar, with back references to places that
+exist. Each name must give the same text from a new and a reused `Demangler`, never fail
+to print, and never print more than `expansion_bytes`, or 32 times its length where that
+budget does not apply. Rust names are also compared with `rustc-demangle`, and at most
+one legacy C++ dialect may take a name. A finding becomes a unit test of its backend.
 
 ## Scheme and language selection
 

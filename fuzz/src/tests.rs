@@ -52,3 +52,39 @@ fn itanium_names_demangle() {
     let share = accepted(crate::check_itanium);
     assert!(share >= 75, "{share}%");
 }
+
+#[test]
+fn msvc_names_demangle() {
+    let share = accepted(crate::check_msvc);
+    assert!(share >= 75, "{share}%");
+}
+
+#[test]
+fn d_names_demangle() {
+    let share = accepted(crate::check_d);
+    assert!(share >= 85, "{share}%");
+}
+
+#[test]
+fn legacy_cpp_names_demangle() {
+    let share = accepted(crate::check_legacy_cpp);
+    assert!(share >= 80, "{share}%");
+}
+
+#[test]
+fn legacy_swift_names_demangle() {
+    let share = accepted(crate::check_legacy_swift);
+    assert!(share >= 85, "{share}%");
+}
+
+#[test]
+fn kotlin_names_demangle() {
+    let share = accepted(crate::check_kotlin);
+    assert!(share >= 90, "{share}%");
+}
+
+#[test]
+fn small_names_demangle() {
+    let share = accepted(crate::check_small);
+    assert!(share >= 85, "{share}%");
+}

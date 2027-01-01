@@ -1,6 +1,7 @@
 //! Itanium C++ names, as in
 //! <https://itanium-cxx-abi.github.io/cxx-abi/abi.html#mangling>.
 
+use crate::pick;
 use arbitrary::Arbitrary;
 use std::fmt;
 
@@ -154,11 +155,6 @@ impl fmt::Display for Symbol {
         writer.encoding(&self.encoding);
         write!(f, "_Z{}", writer.out)
     }
-}
-
-/// One of `choices`.
-fn pick<'a>(choices: &[&'a str], choice: u8) -> &'a str {
-    choices[usize::from(choice) % choices.len()]
 }
 
 impl Writer {

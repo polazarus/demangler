@@ -3,6 +3,7 @@
 //!
 //! The grammar is postfix: operands come before the operator that takes them.
 
+use crate::pick;
 use arbitrary::Arbitrary;
 use std::fmt;
 
@@ -146,11 +147,6 @@ impl fmt::Display for Symbol {
         self.thunks.iter().for_each(|thunk| writer.thunk(thunk));
         write!(f, "$s{}", writer.out)
     }
-}
-
-/// One of `choices`.
-fn pick<'a>(choices: &[&'a str], choice: u8) -> &'a str {
-    choices[usize::from(choice) % choices.len()]
 }
 
 impl Writer {

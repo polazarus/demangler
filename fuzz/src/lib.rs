@@ -5,14 +5,26 @@
 //! nearly always well formed, with back references to places that exist, so the
 //! fuzzer explores the printers and not only the first error of the parsers.
 
+pub mod d;
 pub mod itanium;
+pub mod kotlin;
+pub mod legacy_cpp;
+pub mod legacy_swift;
+pub mod msvc;
 pub mod rust_v0;
+pub mod small;
 pub mod swift;
 
 #[cfg(test)]
 mod tests;
 
 use demangler::{Budget, Demangler, Scheme};
+use std::fmt::Display;
+
+/// One of `choices`.
+fn pick<'a>(choices: &[&'a str], choice: u8) -> &'a str {
+    choices[usize::from(choice) % choices.len()]
+}
 
 /// The text of `symbol`, after the checks that hold for every name.
 ///
@@ -51,16 +63,31 @@ fn check(scheme: Scheme, symbol: &[u8], slack: usize) -> Option<String> {
     let _ = demangled.without_parameters().without_hash().to_string();
 
     // The printers have no cap: the parser must refuse what would print more
-    // than `expansion_bytes`.
-    if let Some(short) = text.len().checked_sub(1 + slack) {
-        let budget = Budget::new().with_expansion_bytes(short);
-        let limited = Demangler::with_budget(budget);
-        assert!(
-            limited.demangle_with_scheme_bytes(scheme, symbol).is_err(),
-            "{} bytes printed with a limit of {short}: {name}",
-            text.len(),
-        );
+    // than `expansion_bytes`, where there is a budget for it.
+    let length = symbol.len();
+    let Some(short) = text.len().checked_sub(1 + slack) else {
+        return Some(text);
+    };
+    if scheme.default_budget().expansion_bytes.is_none() {
+        // Each node prints once.
+        assert!(text.len() <= 32 * length, "{} bytes: {name}", text.len());
+        return Some(text);
     }
+    let short = if scheme == Scheme::D {
+        // The budget of D counts the bytes that are read again.
+        match (text.len() / 32).checked_sub(1 + length) {
+            Some(short) => short,
+            None => return Some(text),
+        }
+    } else {
+        short
+    };
+    let limited = Demangler::with_budget(Budget::new().with_expansion_bytes(short));
+    assert!(
+        limited.demangle_with_scheme_bytes(scheme, symbol).is_err(),
+        "{} bytes printed with a limit of {short}: {name}",
+        text.len(),
+    );
     Some(text)
 }
 
@@ -106,14 +133,74 @@ pub fn differs_from_rustc(symbol: &str, ours: Option<&str>) -> Option<String> {
     }
 }
 
+/// Check a name of `scheme`, also when it has to be detected.
+fn check_as(scheme: Scheme, symbol: &impl Display) -> Option<String> {
+    let symbol = symbol.to_string();
+    let forced = check(scheme, symbol.as_bytes(), 0);
+    if let Ok(detected) = Demangler::new().demangle(&symbol)
+        && detected.scheme() == scheme
+    {
+        assert_eq!(forced, Some(detected.to_string()), "detected: {symbol}");
+    }
+    forced
+}
+
 /// Check a Swift name.
 pub fn check_swift(symbol: &swift::Symbol) -> Option<String> {
-    check(Scheme::SwiftStable, symbol.to_string().as_bytes(), 0)
+    check_as(Scheme::SwiftStable, symbol)
+}
+
+/// Check a Swift name from before the stable ABI.
+pub fn check_legacy_swift(symbol: &legacy_swift::Symbol) -> Option<String> {
+    check_as(Scheme::SwiftLegacy, symbol)
 }
 
 /// Check an Itanium C++ name.
 pub fn check_itanium(symbol: &itanium::Symbol) -> Option<String> {
-    check(Scheme::CppItanium, symbol.to_string().as_bytes(), 0)
+    check_as(Scheme::CppItanium, symbol)
+}
+
+/// Check a Microsoft C++ name.
+pub fn check_msvc(symbol: &msvc::Symbol) -> Option<String> {
+    check_as(Scheme::CppMsvc, symbol)
+}
+
+/// Check a name of one of the older C++ dialects: only one may take it.
+pub fn check_legacy_cpp(symbol: &legacy_cpp::Symbol) -> Option<String> {
+    let mut texts = [
+        Scheme::CppGnuV2,
+        Scheme::CppArm,
+        Scheme::CppEdg,
+        Scheme::CppHp,
+    ]
+    .into_iter()
+    .filter_map(|scheme| check_as(scheme, symbol));
+    let text = texts.next();
+    assert_eq!(texts.next(), None, "of two dialects: {symbol}");
+    text
+}
+
+/// Check a D name.
+pub fn check_d(symbol: &d::Symbol) -> Option<String> {
+    check_as(Scheme::D, symbol)
+}
+
+/// Check a Kotlin/Native name.
+pub fn check_kotlin(symbol: &kotlin::Symbol) -> Option<String> {
+    check_as(Scheme::KotlinNative, symbol)
+}
+
+/// Check a name of the languages with no nested grammar. Older Rust names are
+/// also compared with `rustc-demangle`.
+pub fn check_small(symbol: &small::Symbol) -> Option<String> {
+    let ours = check_as(symbol.scheme(), symbol);
+    if symbol.scheme() == Scheme::RustLegacy {
+        let symbol = symbol.to_string();
+        if let Some(reason) = differs_from_rustc(&symbol, ours.as_deref()) {
+            panic!("{reason}: {symbol}");
+        }
+    }
+    ours
 }
 
 /// Check any bytes: with detection, then as the scheme it finds.

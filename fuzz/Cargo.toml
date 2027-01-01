@@ -50,3 +50,45 @@ path = "fuzz_targets/bytes.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "msvc"
+path = "fuzz_targets/msvc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "d"
+path = "fuzz_targets/d.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "legacy_cpp"
+path = "fuzz_targets/legacy_cpp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "legacy_swift"
+path = "fuzz_targets/legacy_swift.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kotlin"
+path = "fuzz_targets/kotlin.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "small"
+path = "fuzz_targets/small.rs"
+test = false
+doc = false
+bench = false
