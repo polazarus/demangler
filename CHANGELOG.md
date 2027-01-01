@@ -5,7 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.4] - 2027-01-01
+
+Fixes names that could crash a program, found by fuzzing. Update if you demangle untrusted
+names. Includes the speed and memory gains of 0.6.3, which was not published.
 
 ### Fixed
 
@@ -20,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.6.3] - 2027-01-01
 
-Faster, with less memory for the results you keep.
+Not published: use 0.6.4. Faster, with less memory for the results you keep.
 
 ### Changed
 
@@ -541,7 +544,8 @@ in 0.6.0.
 - Runtime demangler dependencies and native FFI.
 - Unreleased deprecation aliases; use the named scheme entry points.
 
-[0.6.3]: https://github.com/polazarus/demangler/releases/tag/v0.6.3
+[0.6.4]: https://github.com/polazarus/demangler/releases/tag/v0.6.4
+[0.6.3]: https://github.com/polazarus/demangler/tree/v0.6.3
 [0.6.2]: https://github.com/polazarus/demangler/releases/tag/v0.6.2
 [0.6.1]: https://github.com/polazarus/demangler/releases/tag/v0.6.1
 [0.6.0]: https://github.com/polazarus/demangler/releases/tag/v0.6.0

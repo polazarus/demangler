@@ -1,6 +1,6 @@
 [package]
 name = "demangler-cli"
-version = "0.6.3"
+version = "0.6.4"
 edition = "2024"
 description = "Demangle symbol names of any language on the command line, in any text or explained piece by piece."
 license = "MIT OR Apache-2.0"
@@ -17,7 +17,7 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-demangler = { version = "0.6.3", path = ".." }
+demangler = { version = "0.6.4", path = ".." }
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 clap_complete = "4.6"
 
