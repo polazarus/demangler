@@ -28,6 +28,12 @@ back-referenced function type. The parser follows the oracle for `TypeTuple`
 (`B Number Types`) and accepts `V` (Pascal) as a calling convention; the
 specification page spells tuple as `B Parameters Z`.
 
+The qualifiers of `this` (`M` then `x`, `y`, `O` or `Ng`) are printed after the parameters
+of every function: `foo(foo.Bar.baz() const.S)`. `c++filt` drops them for a function inside
+a type or a template argument that is not a whole `_D` symbol; 45 rows of the Phobos corpus
+and one of `field/names.tsv` differ for that reason only. `core.demangle` (LDC 1.43) shows them there, as `bazconst ()`,
+and drops them for an enclosing function.
+
 ### LDC and Phobos
 
 - Upstream: <https://github.com/ldc-developers/ldc> and

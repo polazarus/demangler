@@ -57,6 +57,20 @@ const CASES: &[(&str, &str)] = &[
     ("_D3foo3barFLiZv", "foo.bar(lazy int)"),
     ("_D3foo3barFMiZv", "foo.bar(scope int)"),
     ("_D3foo3barFxiZv", "foo.bar(const(int))"),
+    // The qualifiers of `this`, also of a function inside a template argument or a type.
+    (
+        "_D3foo3Bar3bazMOFZ3quxMNgFZv",
+        "foo.Bar.baz() shared.qux() inout",
+    ),
+    (
+        "_D__T3barS_D3foo3Bar3bazMxFZ1xiZ3quxFZv",
+        "bar!(foo.Bar.baz() const.x).qux()",
+    ),
+    (
+        "_D__T3barS3foo3Bar3bazMyFZ1xZ3quxFZv",
+        "bar!(foo.Bar.baz() immutable.x).qux()",
+    ),
+    ("_D3fooFS3foo3Bar3bazMxFZ1SZv", "foo(foo.Bar.baz() const.S)"),
     ("_D3foo3barFyiZv", "foo.bar(immutable(int))"),
     ("_D3foo3barFOiZv", "foo.bar(shared(int))"),
     ("_D3foo3barFNgiZv", "foo.bar(inout(int))"),

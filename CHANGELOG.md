@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Some crafted Microsoft C++ names also panicked in `to_string()`. They now print or are rejected.
 - Microsoft C++ function types show `noexcept`, and `__unaligned` and `__restrict` are written
   where LLVM writes them: `int __unaligned *`.
+- D functions inside a type or a template argument show their `const`, `immutable`, `shared`
+  or `inout`, which `c++filt` can drop: `foo(foo.Bar.baz() const.S)`.
 
 ## [0.6.3] - 2027-01-01
 

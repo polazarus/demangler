@@ -96,7 +96,7 @@ The detailed grammar and counts are in [coverage](coverage.md). The main gates:
 | Go | 79 compiler-object names, 3,326 binary names, 12,626 archive names; plus rejection and idempotence checks. |
 | Objective-C | Apple/GNUstep metadata, method display forms, ELF/COFF ABI-2 names and 18,931 Mattermost app names. |
 | Kotlin/Native | 8,917 toolchain symbols plus a 33-name hand corpus for the remaining markers. |
-| D | 10,927 exact rows, zero oracle gaps, two documented unsupported productions. |
+| D | 10,927 rows, 45 of them with nested `const` that `c++filt` drops, zero oracle gaps, two documented unsupported productions. |
 | Java JNI | 42 JDK-generated rows, 16 hand rows, 35 rejections, 1,037 real native names. |
 | Ada/GNAT | 51 exact, 46 unsupported, 12 oracle gaps; GNAT 14.2 fixture. |
 | Fortran | 57 exact, 41 unsupported; gfortran 14.2 fixture. |

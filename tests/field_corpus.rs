@@ -30,6 +30,14 @@ const NAMES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/refs/field/names.tsv")
 const ROWS: usize = 4_298;
 const CONFIRMED: usize = 2_609;
 
+/// A part of the text of the tool that we write in another way, on purpose, and the number
+/// of rows with it: `c++filt` drops the `const` of a D function inside a type.
+const DIVERGENCE: (&str, &str, usize) = (
+    "std.bitmanip.BitArray.bitsSet().__lambda1",
+    "std.bitmanip.BitArray.bitsSet() const.__lambda1",
+    1,
+);
+
 #[test]
 fn field_names_are_detected_and_printed() {
     let Ok(text) = std::fs::read_to_string(NAMES) else {
@@ -39,6 +47,7 @@ fn field_names_are_detected_and_printed() {
     let demangler = Demangler::default();
     let mut rows = 0_usize;
     let mut confirmed = 0_usize;
+    let mut divergent = 0_usize;
     let mut failures = Vec::new();
     for line in text.lines().filter(|line| !line.starts_with('#')) {
         let mut fields = line.split('\t');
@@ -58,6 +67,11 @@ fn field_names_are_detected_and_printed() {
             Ok(result) => {
                 let detected = format!("{:?}", result.scheme());
                 let printed = result.to_string();
+                let (theirs, ours, _) = DIVERGENCE;
+                if scheme == "D" && expected.contains(theirs) {
+                    divergent += 1;
+                }
+                let expected = expected.replace(theirs, ours);
                 if detected != scheme || printed != expected {
                     failures.push(format!(
                         "{name}\n  expected {scheme}: {expected}\n  got {detected}: {printed}"
@@ -79,4 +93,5 @@ fn field_names_are_detected_and_printed() {
             .join("\n")
     );
     assert_eq!((rows, confirmed), (ROWS, CONFIRMED));
+    assert_eq!(divergent, DIVERGENCE.2);
 }

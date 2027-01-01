@@ -42,8 +42,7 @@ fn required(child: Option<NodeRef<'_>>) -> Result<NodeRef<'_>, fmt::Error> {
     child.ok_or(fmt::Error)
 }
 
-/// Write a qualified name. `is_own` is true for the one of the symbol itself, which
-/// prints the modifiers of its functions.
+/// Write a qualified name. `is_own` is true for the one of the symbol itself.
 fn print_symbol<W: Sink + ?Sized>(symbol: NodeRef<'_>, out: &mut W, is_own: bool) -> fmt::Result {
     let mut components = symbol.children().iter();
     if let Some(prefix) = components
@@ -66,7 +65,7 @@ fn print_symbol<W: Sink + ?Sized>(symbol: NodeRef<'_>, out: &mut W, is_own: bool
         } else {
             Role::Scope
         };
-        print_component(component, role, out, is_own)
+        print_component(component, role, out)
     })
 }
 
@@ -102,7 +101,6 @@ fn print_component<W: Sink + ?Sized>(
     component: NodeRef<'_>,
     role: Role,
     out: &mut W,
-    is_own: bool,
 ) -> fmt::Result {
     if component.kind() != Kind::Function {
         return print_name(component, role, out);
@@ -112,10 +110,7 @@ fn print_component<W: Sink + ?Sized>(
         return Ok(());
     }
     print_signature(component, out)?;
-    if is_own {
-        print_modifiers(component.children(), out)?;
-    }
-    Ok(())
+    print_modifiers(component.children(), out)
 }
 
 fn print_name<W: Sink + ?Sized>(name: NodeRef<'_>, role: Role, out: &mut W) -> fmt::Result {
@@ -362,7 +357,7 @@ fn print_value<W: Sink + ?Sized>(value: NodeRef<'_>, out: &mut W) -> fmt::Result
             print_separated(children.iter(), ", ", out, print_value)?;
             out.write_char(')')
         }
-        Kind::FunctionValue => print_symbol(value, out, true),
+        Kind::FunctionValue => print_symbol(value, out, false),
         _ => Err(fmt::Error),
     }
 }

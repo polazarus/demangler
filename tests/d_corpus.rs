@@ -21,6 +21,8 @@ const HAND_ROWS: usize = 173;
 /// Pinned generated-corpus sizes (LDC probe object and libphobos).
 const LDC_ROWS: usize = 36;
 const PHOBOS_ROWS: usize = 10_718;
+/// Rows where a function inside a type is `const`, which `c++filt` does not show.
+const NESTED_QUALIFIER_ROWS: usize = 45;
 const GENERATED_ROWS: usize = LDC_ROWS + PHOBOS_ROWS;
 
 /// Pinned rejection and oracle-gap corpus sizes.
@@ -104,17 +106,32 @@ fn read_rejections(path: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Check every exact row and return the row count and category counts.
-fn check_exact(path: &Path) -> (usize, BTreeMap<String, usize>) {
+/// `text` without the qualifiers of `this` that follow parameters.
+fn without_qualifiers(text: &str) -> String {
+    let mut text = text.to_owned();
+    for qualifier in [" shared", " inout", " const", " immutable"] {
+        text = text.replace(&format!("){qualifier}"), ")");
+    }
+    text
+}
+
+/// Check every exact row and return the row count and category counts. Exactly `nested`
+/// rows must differ from `c++filt` by the qualifiers of nested functions.
+fn check_exact(path: &Path, nested: usize) -> (usize, BTreeMap<String, usize>) {
     let rows = read_rows(path);
     let mut counts = BTreeMap::new();
     let mut failures = Vec::new();
+    let mut qualified = 0;
 
     for row in &rows {
         match d::parse(row.symbol.as_bytes(), demangler::Budget::default()) {
             Ok(ast) => {
                 let actual = ast.to_string();
-                if actual != row.expected {
+                if actual.len() > row.expected.len()
+                    && without_qualifiers(&actual) == without_qualifiers(&row.expected)
+                {
+                    qualified += 1;
+                } else if actual != row.expected {
                     failures.push(format!(
                         "{}: expected {:?}, got {:?}",
                         row.symbol, row.expected, actual
@@ -140,6 +157,7 @@ fn check_exact(path: &Path) -> (usize, BTreeMap<String, usize>) {
             .collect::<Vec<_>>()
             .join("\n")
     );
+    assert_eq!(qualified, nested, "{}", path.display());
     (rows.len(), counts)
 }
 
@@ -151,7 +169,7 @@ fn hand_corpus_is_exact() {
     };
     let rows = read_rows(&root.join("hand.tsv"));
     assert_eq!(rows.len(), HAND_ROWS, "hand corpus row count changed");
-    let _ = check_exact(&root.join("hand.tsv"));
+    let _ = check_exact(&root.join("hand.tsv"), 0);
 }
 
 #[test]
@@ -161,8 +179,9 @@ fn generated_corpus_is_exact() {
         return;
     };
 
-    let (app_rows, app) = check_exact(&root.join("ldc-1.40-app.tsv"));
-    let (phobos_rows, phobos) = check_exact(&root.join("libphobos-2.110.0.tsv"));
+    let (app_rows, app) = check_exact(&root.join("ldc-1.40-app.tsv"), 0);
+    let (phobos_rows, phobos) =
+        check_exact(&root.join("libphobos-2.110.0.tsv"), NESTED_QUALIFIER_ROWS);
 
     assert_eq!(app_rows, LDC_ROWS, "LDC corpus row count changed");
     assert_eq!(
