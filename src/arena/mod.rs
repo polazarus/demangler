@@ -14,6 +14,8 @@ use alloc::vec::Vec;
 use core::fmt::Debug;
 use core::panic::{RefUnwindSafe, UnwindSafe};
 
+#[cfg(any(feature = "_cpp", feature = "rust", feature = "swift"))]
+mod envelope;
 #[cfg(any(
     feature = "_cpp",
     feature = "swift",
@@ -34,6 +36,8 @@ mod pool;
 mod siblings;
 mod text;
 
+#[cfg(any(feature = "_cpp", feature = "rust", feature = "swift"))]
+pub use envelope::Envelope;
 #[cfg(any(
     feature = "_cpp",
     feature = "swift",

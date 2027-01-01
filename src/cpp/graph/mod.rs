@@ -9,7 +9,7 @@ use core::fmt;
 use super::decode;
 use super::node::{Kind, NodeRef};
 pub use crate::arena::List;
-use crate::arena::{self, Links, Loan, NodeId, Place, Room, Siblings, child_list};
+use crate::arena::{self, Envelope, Links, Loan, NodeId, Place, Room, Siblings, child_list};
 
 /// The C++ backend's [`Storage`](arena::Storage).
 #[derive(Debug, Clone, Copy, Default)]
@@ -90,20 +90,6 @@ impl Room for Scratch {
             .max(self.literal.capacity());
         room
     }
-}
-
-/// Conservative printer envelope of a node.
-///
-/// Visits count a shared child once per reference and depth is the structural
-/// nesting. Bytes are an upper bound. Every sum saturates.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Envelope {
-    /// Expanded printer visits.
-    pub(super) visits: usize,
-    /// Structural printer depth.
-    pub(super) depth: u32,
-    /// Conservative expanded output bytes.
-    pub(super) bytes: usize,
 }
 
 /// The children a parser gives a new node.
@@ -359,25 +345,13 @@ fn extend_envelopes(tree: &Tree<'_>, last: NodeId, flat_scopes: bool, done: &mut
     let nodes = arena.nodes_to(last).get(done.len()..).unwrap_or_default();
     done.reserve(nodes.len());
     for node in nodes {
-        let own = Envelope {
-            visits: 1,
-            depth: 1,
-            bytes: node
-                .text
-                .len()
-                .saturating_mul(4)
-                .saturating_add(PRINT_NODE_OVERHEAD),
-        };
+        let text = node.text.len().saturating_mul(4);
+        let own = Envelope::leaf(text.saturating_add(PRINT_NODE_OVERHEAD));
         let flat_prefix = flat_scopes && node.kind == Kind::NestedName;
         let children = arena.siblings(node.children()).iter().enumerate();
         let envelope = children.fold(own, |sum, (index, child)| {
-            let child = done[child.index()];
-            let frame = u32::from(!(flat_prefix && index == 0));
-            Envelope {
-                visits: sum.visits.saturating_add(child.visits),
-                depth: sum.depth.max(child.depth.saturating_add(frame)),
-                bytes: sum.bytes.saturating_add(child.bytes),
-            }
+            let frames = u32::from(!(flat_prefix && index == 0));
+            sum.with_child(done[child.index()], frames)
         });
         done.push(envelope);
     }

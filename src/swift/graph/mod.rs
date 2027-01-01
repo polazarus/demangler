@@ -10,7 +10,7 @@ use super::node::{
     GlobalOperand, KeyPathKind, Kind, LayoutCode, MacroRole, NodeData, NodeRef, ResumeStyle,
 };
 pub use crate::arena::List;
-use crate::arena::{self, Links, Loan, NodeId, Place, Range, Room, child_list};
+use crate::arena::{self, Envelope, Links, Loan, NodeId, Place, Range, Room, child_list};
 
 /// The Swift backend's [`Storage`](arena::Storage).
 #[derive(Debug, Clone, Copy, Default)]
@@ -325,23 +325,6 @@ pub struct Param {
     pub(super) is_return: bool,
     /// Its kinds, each followed by its operands, last first.
     pub(super) reversed: List,
-}
-
-/// Conservative printer envelope of a node.
-///
-/// Visits count a shared child once per reference and depth is the structural
-/// nesting; both are exact. Bytes are an upper bound: a node's own text is
-/// charged at the factor its printer expands it by, every kind contributes a
-/// fixed [`PRINT_NODE_OVERHEAD`] charge for its labels and separators, and the
-/// children add their own charges. Every sum saturates.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Envelope {
-    /// Expanded printer visits.
-    pub(super) visits: usize,
-    /// Structural printer depth.
-    pub(super) depth: u16,
-    /// Conservative expanded output bytes.
-    pub(super) bytes: usize,
 }
 
 /// One node under construction.
@@ -787,18 +770,15 @@ const fn text_bytes(node: &Node) -> usize {
 
 /// What printing `root` costs at most.
 ///
-/// Children come before their parents, so one pass up to `root` has every
-/// child's cost before it is needed.
+/// A node's own text is charged at the factor its printer expands it by, and every kind
+/// at [`PRINT_NODE_OVERHEAD`] for its labels and separators. Children come before their
+/// parents, so one pass up to `root` has every child's cost before it is needed.
 fn envelope(tree: &Tree<'_>, root: NodeId, done: &mut Vec<Envelope>) -> Envelope {
     let arena = tree.arena();
     done.clear();
     done.reserve(root.index() + 1);
     for node in arena.nodes_to(root) {
-        let mut own = Envelope {
-            visits: 1,
-            depth: 1,
-            bytes: text_bytes(node).saturating_add(PRINT_NODE_OVERHEAD),
-        };
+        let mut own = Envelope::leaf(text_bytes(node).saturating_add(PRINT_NODE_OVERHEAD));
         // A parameter count prints one generic parameter name per counted
         // parameter, so its output is charged here rather than capped in the
         // printer.
@@ -812,14 +792,7 @@ fn envelope(tree: &Tree<'_>, root: NodeId, done: &mut Vec<Envelope>) -> Envelope
                 .saturating_add(names.saturating_mul(GENERIC_PARAM_BYTES));
         }
         let children = arena.edges(node.children).iter();
-        done.push(children.fold(own, |sum, child| {
-            let child = done[child.index()];
-            Envelope {
-                visits: sum.visits.saturating_add(child.visits),
-                depth: sum.depth.max(child.depth.saturating_add(1)),
-                bytes: sum.bytes.saturating_add(child.bytes),
-            }
-        }));
+        done.push(children.fold(own, |sum, child| sum.with_child(done[child.index()], 1)));
     }
     done.last().copied().unwrap_or_default()
 }

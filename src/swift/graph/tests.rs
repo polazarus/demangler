@@ -155,7 +155,7 @@ fn the_envelope_saturates() {
     let (_, envelope) = context.finish(root);
     assert_eq!(envelope.visits, usize::MAX);
     assert_eq!(envelope.bytes, usize::MAX);
-    assert_eq!(envelope.depth, u16::MAX);
+    assert_eq!(envelope.depth, 70_001);
 }
 
 #[test]

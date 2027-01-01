@@ -4,10 +4,10 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use super::node::{
-    ConstValueKind, Envelope, ImplKind, Kind, Namespace, NodeData, NodeRef, PatternKind, Span,
+    ConstValueKind, ImplKind, Kind, Namespace, NodeData, NodeRef, PatternKind, Span, envelope,
 };
 use super::v0::{Production, basic_type, number};
-use crate::arena::{self, NodeId, Range, Room, child_list};
+use crate::arena::{self, Envelope, NodeId, Range, Room, child_list};
 
 /// The Rust backend's [`Storage`](arena::Storage).
 #[derive(Debug, Clone, Copy, Default)]
@@ -179,7 +179,7 @@ impl Tree<'_> {
         done.reserve(root.index() + 1);
         for node in arena.nodes_to(root) {
             let children = arena.edges(node.children).iter();
-            let envelope = Envelope::new(
+            done.push(envelope(
                 node.kind,
                 arena.text_of(self.symbol(), node).map_or(0, <[u8]>::len),
                 match node.data {
@@ -189,8 +189,7 @@ impl Tree<'_> {
                     _ => 0,
                 },
                 children.map(|child| done[child.index()]),
-            );
-            done.push(envelope);
+            ));
         }
         done.last().copied().unwrap_or_default()
     }

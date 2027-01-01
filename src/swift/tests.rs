@@ -86,7 +86,7 @@ fn corpus_print_envelope_holds() {
                 envelope.visits
             );
             assert!(
-                depth <= envelope.depth,
+                u32::from(depth) <= envelope.depth,
                 "{symbol}: depth {depth} > {}",
                 envelope.depth
             );

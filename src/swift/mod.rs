@@ -90,11 +90,11 @@ pub use node::{
     GlobalOperand, KeyPathKind, Kind, LayoutCode, MacroRole, NodeData, NodeRef, ResumeStyle,
 };
 
-use crate::arena::NodeId;
+use crate::arena::{Envelope, NodeId};
 use crate::budget::ParseLimits;
 use crate::parse::{Cursor, State};
 use crate::{BudgetKind, ParseError, ParseErrorKind};
-use graph::{Envelope, Tree};
+use graph::Tree;
 use parser::Parser;
 use printer::Printer;
 
@@ -175,19 +175,6 @@ pub(crate) fn parse_legacy_if_with<'a>(
 ) -> Option<Ast<'a>> {
     if symbol.starts_with(b"_T") && !symbol.starts_with(b"_T0") {
         parse_pooled(symbol, budget, pool).ok()
-    } else {
-        None
-    }
-}
-
-/// The gate a tree with this `envelope` does not pass, if any.
-const fn excess(limits: &ParseLimits, envelope: Envelope) -> Option<BudgetKind> {
-    if envelope.visits > limits.expansion_visits {
-        Some(BudgetKind::ExpansionVisits)
-    } else if envelope.bytes > limits.expansion_bytes {
-        Some(BudgetKind::ExpansionBytes)
-    } else if envelope.depth as usize > MAX_PRINT_DEPTH {
-        Some(BudgetKind::ParseDepth)
     } else {
         None
     }
@@ -387,7 +374,10 @@ pub(crate) fn parse_pooled<'a>(
     // The printer has no caps, so the parser is the only place that can reject
     // a tree it could not render: the two expansion gates bound a DAG's
     // expanded output and the fixed ceiling bounds the printer's recursion.
-    excess(&limits, parsed.envelope).map_or(Ok(parsed), |kind| Err(ParseError::budget(kind)))
+    parsed
+        .envelope
+        .excess(&limits, MAX_PRINT_DEPTH)
+        .map_or(Ok(parsed), |kind| Err(ParseError::budget(kind)))
 }
 
 /// What remains of the containing parse's budget for one payload symbol.
@@ -472,7 +462,7 @@ pub(crate) fn demangle_payload(
     };
     outcome.expansion_visits = ast.envelope.visits;
     outcome.expansion_bytes = ast.envelope.bytes;
-    if let Some(kind) = excess(&nested, ast.envelope) {
+    if let Some(kind) = ast.envelope.excess(&nested, MAX_PRINT_DEPTH) {
         outcome.text = PayloadText::Exhausted(kind);
         return outcome;
     }

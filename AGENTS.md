@@ -42,7 +42,7 @@ behaviour lives in `docs/`; grammar provenance and corpora in `refs/`.
   (`input_bytes`, `parse_depth`, `work`, `nodes`, plus the parse-time
   `expansion_visits`/`expansion_bytes` gates for Rust, Swift, C++ and D),
   resolved per scheme through `Scheme::default_budget`/`hard_budget` and
-  `Budget::effective`. Exhaustion is a `ParseErrorKind::Budget(kind)` parse
+  `Budget::limits`. Exhaustion is a `ParseErrorKind::Budget(kind)` parse
   error (`Error::budget_kind()`). Never
   add a fixed limit outside these dimensions: bound lists by input/work/nodes,
   share the budget with nested re-parses, and charge input-driven repeat

@@ -117,8 +117,8 @@ pub(crate) use text::decode;
 #[cfg(feature = "cpp-msvc")]
 pub(crate) use text::decode_payload;
 
-use crate::arena::NodeId;
-use graph::{Envelope, Graph, Tree};
+use crate::arena::{Envelope, NodeId};
+use graph::{Graph, Tree};
 #[cfg(feature = "cpp-itanium")]
 use print_buffer::PrintLimits;
 

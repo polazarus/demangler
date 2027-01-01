@@ -19,7 +19,7 @@ use crate::budget::ParseLimits;
 use crate::{BudgetKind, ParseError};
 
 use super::arena::{Arena, Text, Tree};
-use crate::arena::NodeId;
+use crate::arena::{Envelope, NodeId};
 
 /// AST printability limit: the deepest tree the recursive printer may descend
 /// into.
@@ -474,47 +474,24 @@ impl<'p> Builder<'p> {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct List(usize);
 
-/// Conservative printer envelope of a node.
+/// The envelope of a node from its text length, the lifetimes it binds and its
+/// children's envelopes.
 ///
-/// Visits count a shared child once per reference and depth is the structural
-/// nesting; both are exact. Bytes are an upper bound, not an estimate: node
-/// text can expand to [`ESCAPED_BYTE_FACTOR`] bytes per input byte, each kind
-/// contributes a fixed [`syntax_bytes`] charge and a `for<...>` binder adds its
-/// own. The vendor suffix is printed outside the tree and is bounded by the
-/// input budget. Every sum saturates.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Envelope {
-    /// Expanded printer visits.
-    pub(super) visits: usize,
-    /// Structural printer depth.
-    pub(super) depth: u32,
-    /// Upper bound on the rendered bytes.
-    pub(super) bytes: usize,
-}
-
-impl Envelope {
-    /// The envelope of a node from its text length, the lifetimes it binds and
-    /// its children's envelopes.
-    pub(super) fn new(
-        kind: Kind,
-        text: usize,
-        bound: u64,
-        children: impl Iterator<Item = Self>,
-    ) -> Self {
-        let own = Self {
-            visits: 1,
-            depth: 1,
-            bytes: text
-                .saturating_mul(ESCAPED_BYTE_FACTOR)
-                .saturating_add(syntax_bytes(kind))
-                .saturating_add(binder_bytes(bound)),
-        };
-        children.fold(own, |sum, child| Self {
-            visits: sum.visits.saturating_add(child.visits),
-            depth: sum.depth.max(child.depth.saturating_add(1)),
-            bytes: sum.bytes.saturating_add(child.bytes),
-        })
-    }
+/// Node text can expand to [`ESCAPED_BYTE_FACTOR`] bytes per input byte, each kind
+/// contributes a fixed [`syntax_bytes`] charge and a `for<...>` binder adds its own. The
+/// vendor suffix is printed outside the tree and is bounded by the input budget.
+pub(super) fn envelope(
+    kind: Kind,
+    text: usize,
+    bound: u64,
+    children: impl Iterator<Item = Envelope>,
+) -> Envelope {
+    let own = Envelope::leaf(
+        text.saturating_mul(ESCAPED_BYTE_FACTOR)
+            .saturating_add(syntax_bytes(kind))
+            .saturating_add(binder_bytes(bound)),
+    );
+    children.fold(own, |sum, child| sum.with_child(child, 1))
 }
 
 /// Bytes one input byte can render as: `\xNN` for a byte that is not UTF-8.

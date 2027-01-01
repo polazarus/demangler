@@ -147,7 +147,7 @@ impl<'a> Ast<'a> {
 
     /// What printing the tree costs at most.
     #[cfg(test)]
-    pub(super) fn envelope(&self) -> node::Envelope {
+    pub(super) fn envelope(&self) -> crate::arena::Envelope {
         self.tree.envelope(self.root, &mut Scratch::default())
     }
 
@@ -350,14 +350,8 @@ fn parse_with_scratch<'a>(
     // a tree it could not render: the two expansion gates bound a DAG's
     // expanded output and the fixed ceiling bounds the printer's recursion.
     let envelope = tree.envelope(root, scratch);
-    if envelope.visits > limits.expansion_visits {
-        return Err(ParseError::budget(BudgetKind::ExpansionVisits));
-    }
-    if envelope.bytes > limits.expansion_bytes {
-        return Err(ParseError::budget(BudgetKind::ExpansionBytes));
-    }
-    if envelope.depth as usize > node::MAX_PRINT_DEPTH {
-        return Err(ParseError::budget(BudgetKind::ParseDepth));
+    if let Some(kind) = envelope.excess(&limits, node::MAX_PRINT_DEPTH) {
+        return Err(ParseError::budget(kind));
     }
     Ok(Ast {
         encoding,

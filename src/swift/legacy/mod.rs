@@ -30,10 +30,10 @@ use alloc::string::String;
 use core::fmt;
 
 use crate::BudgetKind;
-use crate::arena::NodeId;
+use crate::arena::{Envelope, NodeId};
 use crate::budget::ParseLimits;
 use crate::parse::{Cursor, Escape, State};
-use crate::swift::graph::{Builder, Context, Envelope, List, NameBuffer, Pool, Tree};
+use crate::swift::graph::{Builder, Context, List, NameBuffer, Pool, Tree};
 use crate::swift::node::{
     Accessor, AttributeKind, DeinitializerKind, GenericSpecializationKind, Global, GlobalOperand,
     Kind,
