@@ -55,6 +55,8 @@ mod error;
 mod escape;
 #[cfg(test)]
 mod output_tests;
+#[cfg(any(feature = "rust", feature = "swift"))]
+mod punycode;
 mod search;
 mod span;
 // The text helpers need `alloc`, which the core-only build does not link; only
@@ -74,6 +76,8 @@ pub use error::{Fail, FailMode, PResult};
 pub use escape::{Escape, write_escaped};
 #[cfg(test)]
 pub use output_tests::LimitedWriter;
+#[cfg(any(feature = "rust", feature = "swift"))]
+pub use punycode::decode_punycode;
 pub use search::{find, rfind};
 pub use span::Span;
 #[cfg(any(

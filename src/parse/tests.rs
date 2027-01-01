@@ -276,3 +276,68 @@ fn clone_suffixes_are_split_from_the_end() {
     write_clone_suffix(&mut out, ".cold").unwrap();
     assert_eq!(out, " (.cold)");
 }
+
+#[cfg(any(feature = "rust", feature = "swift"))]
+#[test]
+fn punycode_is_bounded_by_its_charges() {
+    use super::decode_punycode;
+    use std::vec::Vec;
+
+    let digit = |byte: u8| match byte {
+        b'a'..=b'z' => Some(u32::from(byte - b'a')),
+        b'0'..=b'9' => Some(u32::from(byte - b'0') + 26),
+        _ => None,
+    };
+    let decode = |basic: &str, encoded: &str, limit: usize| {
+        let mut points: Vec<u32> = basic.chars().map(u32::from).collect();
+        let mut left = limit;
+        let done = decode_punycode(&mut points, encoded.bytes().map(digit), |units| {
+            left = left.checked_sub(units).ok_or("work")?;
+            Ok(())
+        });
+        done.map(|valid| {
+            valid.then(|| {
+                let chars = points.into_iter().filter_map(char::from_u32);
+                chars.collect::<String>()
+            })
+        })
+    };
+    // Written by Python's encoder.
+    for (basic, encoded, text) in [
+        ("bcher", "kva", "b\u{fc}cher"),
+        (
+            "",
+            "ihqwcrb4cv8a8dqg056pqjye",
+            "\u{4ed6}\u{4eec}\u{4e3a}\u{4ec0}\u{4e48}\u{4e0d}\u{8bf4}\u{4e2d}\u{6587}",
+        ),
+        (
+            "Proprostnemluvesky",
+            "uyb24dma41a",
+            "Pro\u{10d}prost\u{11b}nemluv\u{ed}\u{10d}esky",
+        ),
+        ("", "tda", "\u{fc}"),
+        (
+            "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "b0c4a",
+            "a\u{e9}bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\u{e9}",
+        ),
+        ("a", "iv3sba", "\u{1f600}a\u{1f600}"),
+        ("", "bckg9lpd", "\u{30d5}\u{30a1}\u{30a4}\u{30eb}"),
+    ] {
+        assert_eq!(decode(basic, encoded, 1000), Ok(Some(text.into())));
+    }
+    assert_eq!(decode("abc", "", 0), Ok(Some("abc".into())));
+    // `\u{fc}` goes before four letters.
+    assert_eq!(decode("bcher", "kva", 4), Err("work"));
+    assert_eq!(decode("bcher", "kva", 5), Ok(Some("b\u{fc}cher".into())));
+    for malformed in [
+        "k",
+        "kv!",
+        "-",
+        "9",
+        "99999999999999999999999999",
+        "zzzzzzzzzzzzzzzzzzzz",
+    ] {
+        assert_eq!(decode("bcher", malformed, 1000), Ok(None), "{malformed}");
+    }
+}

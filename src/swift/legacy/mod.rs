@@ -33,11 +33,12 @@ use crate::BudgetKind;
 use crate::arena::NodeId;
 use crate::budget::ParseLimits;
 use crate::parse::{Cursor, Escape, State};
-use crate::swift::graph::{Builder, Context, Envelope, List, Pool, Tree};
+use crate::swift::graph::{Builder, Context, Envelope, List, NameBuffer, Pool, Tree};
 use crate::swift::node::{
     Accessor, AttributeKind, DeinitializerKind, GenericSpecializationKind, Global, GlobalOperand,
     Kind,
 };
+use crate::swift::parser::decode_name;
 use crate::swift::text;
 
 /// Standard library module name.
@@ -1249,31 +1250,37 @@ impl<'a> LegacyParser<'a, '_, '_> {
             // is escaped rather than decoded.
             return self.text_node(kind, &text::cow(slice, Escape::Identifier));
         }
-        let mut decoded = [0_u8; 512];
-        let text = if punycoded {
-            let len = crate::swift::parser::punycode_decode(slice, &mut decoded)?;
-            &decoded[..len]
+        let mut name = self.context.take_name();
+        let node = self.decoded_identifier(slice, punycoded, is_operator, kind, &mut name);
+        self.context.give_name(name);
+        node
+    }
+
+    /// The node of an operator, or of a name in Punycode.
+    fn decoded_identifier(
+        &mut self,
+        slice: &[u8],
+        punycoded: bool,
+        is_operator: bool,
+        kind: Kind,
+        name: &mut NameBuffer,
+    ) -> Option<NodeId> {
+        if punycoded {
+            decode_name(slice, &mut self.input, name)?;
         } else {
-            decoded.get_mut(..slice.len())?.copy_from_slice(slice);
-            &decoded[..slice.len()]
-        };
-        if text.is_empty() {
+            name.text.extend_from_slice(slice);
+        }
+        if name.text.is_empty() {
             return None;
         }
-        if is_operator {
-            let mut decoded_operator = [0_u8; 512];
-            if text.len() > decoded_operator.len() {
-                return None;
-            }
-            for (index, byte) in text.iter().copied().enumerate() {
-                let symbol = operator_symbol(byte)?;
-                decoded_operator[index] = symbol;
-            }
-            // Operator table bytes are ASCII: the conversion cannot fail.
-            let text = core::str::from_utf8(&decoded_operator[..text.len()]).ok()?;
-            return self.text_node(kind, text);
+        if !is_operator {
+            return self.text_node(kind, &text::cow(&name.text, Escape::Identifier));
         }
-        self.text_node(kind, &text::cow(text, Escape::Identifier))
+        for byte in &mut name.text {
+            *byte = operator_symbol(*byte)?;
+        }
+        // An operator letter becomes an ASCII symbol; other bytes may not be UTF-8.
+        self.text_node(kind, core::str::from_utf8(&name.text).ok()?)
     }
 
     /// `substitution ::= 'S' ('o' | 'C' | <stdlib-code> | index)`

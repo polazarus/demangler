@@ -57,6 +57,10 @@ const SYMBOLS: &[&str] = &[
     #[cfg(feature = "swift")]
     "$s4main1AVSDyACAC_G_ACt",
     #[cfg(feature = "swift")]
+    "$s15raw_identifiers0018_3times_pgaIGJCFbhayyF",
+    #[cfg(feature = "swift")]
+    "$s8mangling12GenericUnionO3FooyACyxGSicAEmlF",
+    #[cfg(feature = "swift")]
     "_TFC3red11BaseClassEHcfzT1aSi_S0_",
     #[cfg(feature = "kotlin-native")]
     "kfun:a.B#f@kotlin.Array<out|a.C>(kotlin.Int?;0:1...){0\u{a7}<a.D&a.E>}kotlin.Int",

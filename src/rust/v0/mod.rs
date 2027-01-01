@@ -216,26 +216,21 @@ fn decode_punycode(
     let Ok(ascii_text) = core::str::from_utf8(ascii) else {
         return punycode_fallback(ascii, punycode, builder);
     };
-    let mut out: Vec<char> = Vec::new();
-    let mut budget = Ok(());
-    let decoded = punycode_decode(ascii_text, punycode, |index, c| {
-        if index > out.len() {
-            return Err(());
-        }
-        if let Err(error) = builder.charge(out.len() - index + 1) {
-            budget = Err(error);
-            return Err(());
-        }
-        out.insert(index, c);
-        Ok(())
+    let mut points: Vec<u32> = ascii_text.chars().map(u32::from).collect();
+    builder.charge(points.len())?;
+    let digits = punycode.iter().map(|&byte| match byte {
+        b'a'..=b'z' => Some(u32::from(byte - b'a')),
+        b'0'..=b'9' => Some(u32::from(byte - b'0') + 26),
+        _ => None,
     });
-    budget?;
-    if decoded.is_err() {
+    if !crate::parse::decode_punycode(&mut points, digits, |units| builder.charge(units))?
+        || points.iter().any(|&point| char::from_u32(point).is_none())
+    {
         return punycode_fallback(ascii, punycode, builder);
     }
     builder.generate(|text| {
         let mut buf = [0_u8; 4];
-        for c in out {
+        for c in points.into_iter().filter_map(char::from_u32) {
             text.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
         }
         Ok(())
@@ -258,92 +253,6 @@ fn punycode_fallback(
         text.push(b'}');
         Ok(())
     })
-}
-
-/// Decode RFC 3492 punycode, reporting every insertion through `insert`.
-///
-/// `insert` returns `Err` to abort the decoding. Ported from the reference
-/// decoder, including its overflow checks.
-#[expect(
-    clippy::many_single_char_names,
-    reason = "the variable names follow RFC 3492's decoding procedure"
-)]
-fn punycode_decode<F>(ascii: &str, punycode: &[u8], mut insert: F) -> Result<(), ()>
-where
-    F: FnMut(usize, char) -> Result<(), ()>,
-{
-    let mut punycode_bytes = punycode.iter().copied().peekable();
-    if punycode_bytes.peek().is_none() {
-        return Err(());
-    }
-
-    let mut len = 0_usize;
-
-    // The ASCII part comes first, unencoded.
-    for c in ascii.chars() {
-        insert(len, c)?;
-        len += 1;
-    }
-
-    // Punycode parameters and initial state.
-    let base = 36_usize;
-    let t_min = 1_usize;
-    let t_max = 26_usize;
-    let skew = 38_usize;
-    let mut damp = 700_usize;
-    let mut bias = 72_usize;
-    let mut i = 0_usize;
-    let mut n = 0x80_usize;
-
-    loop {
-        // Read one delta value.
-        let mut delta = 0_usize;
-        let mut w = 1_usize;
-        let mut k = 0_usize;
-        loop {
-            k += base;
-            let t = k.saturating_sub(bias).clamp(t_min, t_max);
-
-            let digit = match punycode_bytes.next() {
-                Some(digit @ b'a'..=b'z') => digit - b'a',
-                Some(digit @ b'0'..=b'9') => 26 + (digit - b'0'),
-                _ => return Err(()),
-            };
-            let digit = usize::from(digit);
-            delta = delta
-                .checked_add(digit.checked_mul(w).ok_or(())?)
-                .ok_or(())?;
-            if digit < t {
-                break;
-            }
-            w = w.checked_mul(base - t).ok_or(())?;
-        }
-
-        // Compute the new insert position and character.
-        len += 1;
-        i = i.checked_add(delta).ok_or(())?;
-        n = n.checked_add(i / len).ok_or(())?;
-        i %= len;
-
-        let scalar = u32::try_from(n).ok().and_then(char::from_u32).ok_or(())?;
-        insert(i, scalar)?;
-        i += 1;
-
-        if punycode_bytes.peek().is_none() {
-            return Ok(());
-        }
-
-        // Perform bias adaptation.
-        delta /= damp;
-        damp = 2;
-        delta += delta / len;
-        let mut k = 0_usize;
-        while delta > ((base - t_min) * t_max) / 2 {
-            delta /= base - t_min;
-            k += base;
-        }
-        bias = k + ((base - t_min + 1) * delta) / (delta + skew);
-    }
 }
 
 /// The value of one lowercase hex nibble.

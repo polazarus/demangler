@@ -1,4 +1,5 @@
 use super::*;
+use crate::BudgetKind;
 use crate::budget::DEFAULT_INPUT;
 
 /// Render a raw byte symbol through the byte entry point.
@@ -183,6 +184,52 @@ fn punycoded_identifier_separator_is_consumed() {
         render_bytes(b"$s15raw_identifiers0018_3times_pgaIGJCFb"),
         None
     );
+}
+
+#[test]
+fn assembled_names_have_no_length_cap() {
+    // `ascii` letters, then `count` times `\u{e9}`. The first has Python's digits, and
+    // each of the others is a zero.
+    for (ascii, count, digits, zeros) in [
+        (1, 1, "bg", 1),
+        (126, 1, "vIk", 0),
+        (127, 1, "wcl", 0),
+        (128, 1, "xfl", 0),
+        (5, 200, "fs", 200),
+        (1000, 300, "uvAg", 299),
+    ] {
+        let ascii = "a".repeat(ascii);
+        let encoded = alloc::format!("{ascii}_{digits}{}", "a".repeat(zeros));
+        let name = alloc::format!("{ascii}{}", "\u{e9}".repeat(count));
+        let stable = alloc::format!("$s4main00{}{encoded}yyF", encoded.len());
+        let text = render_bytes(stable.as_bytes());
+        assert_eq!(text, Some(alloc::format!("main.{name}() -> ()")));
+        let legacy = alloc::format!("_TtC4mainX{}{encoded}", encoded.len());
+        let text = render_bytes(legacy.as_bytes());
+        assert_eq!(text, Some(alloc::format!("main.{name}")));
+    }
+    // A word may be as long as the name it is from.
+    let word = "w".repeat(600);
+    let symbol = alloc::format!("$s600{word}0A1xyyF");
+    let text = render_bytes(symbol.as_bytes());
+    assert_eq!(text, Some(alloc::format!("{word}.{word}x() -> ()")));
+}
+
+#[test]
+fn assembled_names_are_charged_as_work() {
+    let error = |symbol: &str| {
+        let budget = crate::Scheme::SwiftStable.default_budget();
+        parse_bytes_with_budget(symbol.as_bytes(), budget)
+            .map_or_else(|error| error.budget_kind(), |_| panic!("accepted"))
+    };
+    // Each letter repeats a word of 30,000 bytes.
+    let word = "w".repeat(30_000);
+    let bomb = alloc::format!("$s30000{word}0{}A1xyyF", "a".repeat(30_000));
+    assert_eq!(error(&bomb), Some(BudgetKind::Work));
+    // Each character goes near the start, so each moves the others.
+    let encoded = alloc::format!("{}_{}", "a".repeat(30_000), "ba".repeat(10_000));
+    let bomb = alloc::format!("$s4main00{}{encoded}yyF", encoded.len());
+    assert_eq!(error(&bomb), Some(BudgetKind::Work));
 }
 
 #[test]

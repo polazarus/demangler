@@ -9,8 +9,8 @@
 use crate::BudgetKind;
 use crate::arena::NodeId;
 use crate::budget::ParseLimits;
-use crate::parse::{Cursor, Escape};
-use crate::swift::graph::{Builder, Context, List, Param, Pool};
+use crate::parse::{Cursor, Escape, decode_punycode};
+use crate::swift::graph::{Builder, Context, List, NameBuffer, Param, Pool};
 use crate::swift::node::{
     Accessor, AttributeKind, AutoDiffCode, DeinitializerKind, GenericSpecializationKind, Global,
     GlobalOperand, KeyPathKind, Kind, LayoutCode, MacroRole, NodeData, NodeRef, ResumeStyle,
@@ -732,8 +732,22 @@ impl<'a, 's> Parser<'a, 's> {
             self.context.add_sub(node);
             return Ok(node);
         }
-        let mut assembled: [u8; 512] = [0; 512];
-        let mut len = 0_usize;
+        let mut name = self.context.take_name();
+        let node = self
+            .assemble_identifier(&mut name, punycoded)
+            .and_then(|()| {
+                let text = text::cow(&name.text, Escape::Identifier);
+                self.alloc_text(Kind::Identifier, &text)
+            });
+        self.context.give_name(name);
+        let node = node?;
+        self.context.add_sub(node);
+        Ok(node)
+    }
+
+    /// Put together an identifier that repeats earlier words, or is in Punycode.
+    fn assemble_identifier(&mut self, name: &mut NameBuffer, punycoded: bool) -> PResult<()> {
+        let mut word_substs = !punycoded;
         loop {
             while word_substs {
                 let Some(byte) = self.peek() else { break };
@@ -747,12 +761,9 @@ impl<'a, 's> Parser<'a, 's> {
                     (usize::from(byte - b'A'), true)
                 };
                 let bytes = self.context.word(index).ok_or(Failure)?;
-                let end = len.checked_add(bytes.len()).ok_or(Failure)?;
-                if end > assembled.len() {
-                    return Err(Failure);
-                }
-                assembled[len..end].copy_from_slice(bytes);
-                len = end;
+                // One letter can stand for a word of any length.
+                self.input.charge(bytes.len()).map_err(|_| Failure)?;
+                name.text.extend_from_slice(bytes);
                 if last {
                     word_substs = false;
                 }
@@ -773,21 +784,9 @@ impl<'a, 's> Parser<'a, 's> {
             }
             let slice = self.input.advance(count).map_err(|_| Failure)?;
             if punycoded {
-                let mut decoded = [0_u8; 512];
-                let decoded_len = punycode_decode(slice, &mut decoded).ok_or(Failure)?;
-                let dst = len.checked_add(decoded_len).ok_or(Failure)?;
-                if dst > assembled.len() {
-                    return Err(Failure);
-                }
-                assembled[len..dst].copy_from_slice(&decoded[..decoded_len]);
-                len = dst;
+                decode_name(slice, &mut self.input, name).ok_or(Failure)?;
             } else {
-                let dst = len.checked_add(slice.len()).ok_or(Failure)?;
-                if dst > assembled.len() {
-                    return Err(Failure);
-                }
-                assembled[len..dst].copy_from_slice(slice);
-                len = dst;
+                name.text.extend_from_slice(slice);
             }
             // Record words from the literal slice.
             self.collect_words(slice);
@@ -795,13 +794,10 @@ impl<'a, 's> Parser<'a, 's> {
                 break;
             }
         }
-        if len == 0 {
+        if name.text.is_empty() {
             return Err(Failure);
         }
-        let text = text::cow(&assembled[..len], Escape::Identifier);
-        let node = self.alloc_text(Kind::Identifier, &text)?;
-        self.context.add_sub(node);
-        Ok(node)
+        Ok(())
     }
 
     /// Record the word-substitution table for one identifier's bytes, the last
@@ -2512,24 +2508,19 @@ impl<'a, 's> Parser<'a, 's> {
                 self.global_index(global, None, index)
             }
             b'e' => {
-                let mut params = [0_u8; 8];
+                let params = self.input.remaining();
                 let mut len = 0_usize;
                 if !self.next_if(b'_') {
                     let kind = self.next_byte().ok_or(Failure)?;
                     if !matches!(kind, b'o' | b'p' | b'a' | b'm') {
                         return Err(Failure);
                     }
-                    params[0] = kind;
                     len = 1;
-                    loop {
-                        if self.next_if(b'_') {
-                            break;
-                        }
+                    while !self.next_if(b'_') {
                         let byte = self.next_byte().ok_or(Failure)?;
-                        if !matches!(byte, b'n' | b'b' | b'g') || len >= params.len() {
+                        if !matches!(byte, b'n' | b'b' | b'g') {
                             return Err(Failure);
                         }
-                        params[len] = byte;
                         len += 1;
                     }
                 }
@@ -2608,24 +2599,15 @@ impl<'a, 's> Parser<'a, 's> {
     }
 
     fn index_subset(&mut self) -> PResult {
-        let mut text = [0_u8; 64];
-        let mut len = 0_usize;
-        while let Some(byte) = self.peek() {
-            if byte != b'S' && byte != b'U' {
-                break;
-            }
-            if len >= text.len() {
-                return Err(Failure);
-            }
-            text[len] = byte;
-            len += 1;
-            self.advance(1)?;
-        }
+        let rest = self.input.remaining();
+        let is_mark = |byte: &&u8| matches!(byte, b'S' | b'U');
+        let len = rest.iter().take_while(is_mark).count();
         if len == 0 {
             return Err(Failure);
         }
+        self.advance(len)?;
         // `S`/`U` bytes only: the conversion cannot fail.
-        let text = core::str::from_utf8(&text[..len]).map_err(|_| Failure)?;
+        let text = core::str::from_utf8(&rest[..len]).map_err(|_| Failure)?;
         self.alloc_text(Kind::IndexSubset, text)
     }
 
@@ -3372,12 +3354,9 @@ impl<'a, 's> Parser<'a, 's> {
     fn operator_identifier(&mut self) -> PResult {
         const TABLE: &[u8; 26] = b"& @/= >    <*!|+?%-~   ^ .";
         let ident = self.pop_kind(Kind::Identifier).ok_or(Failure)?;
-        let mut text = [0_u8; 64];
+        let mut name = self.context.take_name();
         let source = self.context.node(ident).text().unwrap_or("");
-        if source.len() > text.len() {
-            return Err(Failure);
-        }
-        for (index, byte) in source.bytes().enumerate() {
+        for byte in source.bytes() {
             if !byte.is_ascii_lowercase() {
                 return Err(Failure);
             }
@@ -3385,19 +3364,20 @@ impl<'a, 's> Parser<'a, 's> {
             if mapped == b' ' {
                 return Err(Failure);
             }
-            text[index] = mapped;
+            name.text.push(mapped);
         }
-        let len = source.len();
-        // Lowercase ASCII mapped through an ASCII table: the conversion cannot
-        // fail.
-        let text = core::str::from_utf8(&text[..len]).map_err(|_| Failure)?;
         let kind = match self.next_byte().ok_or(Failure)? {
             b'i' => Kind::InfixOperator,
             b'p' => Kind::PrefixOperator,
             b'P' => Kind::PostfixOperator,
             _ => return Err(Failure),
         };
-        self.alloc_text(kind, text)
+        // Lowercase ASCII mapped through an ASCII table: the conversion cannot
+        // fail.
+        let text = core::str::from_utf8(&name.text).map_err(|_| Failure)?;
+        let node = self.alloc_text(kind, text);
+        self.context.give_name(name);
+        node
     }
 
     fn integer_type(&mut self) -> PResult {
@@ -3442,101 +3422,38 @@ const fn specialization_kind(code: u8) -> Option<GenericSpecializationKind> {
     })
 }
 
-fn punycode_digit(byte: u8) -> Option<u32> {
-    match byte {
+/// Append the text of a name in Swift's Punycode, whose work `input` counts.
+///
+/// Swift writes `_` for the delimiter, `A` to `J` for the last ten digits, and an ASCII
+/// character that is not for identifiers as a surrogate.
+pub fn decode_name(name: &[u8], input: &mut Cursor<'_, '_>, out: &mut NameBuffer) -> Option<()> {
+    let (basic, encoded) = name.iter().rposition(|&byte| byte == b'_').map_or_else(
+        || (&[][..], name),
+        |index| (&name[..index], &name[index + 1..]),
+    );
+    if !basic.is_ascii() {
+        return None;
+    }
+    let digits = encoded.iter().map(|&byte| match byte {
         b'a'..=b'z' => Some(u32::from(byte - b'a')),
         b'A'..=b'J' => Some(u32::from(byte - b'A') + 26),
         _ => None,
+    });
+    let NameBuffer { text, points } = out;
+    points.clear();
+    points.extend(basic.iter().copied().map(u32::from));
+    if !decode_punycode(points, digits, |units| input.charge(units)).ok()? {
+        return None;
     }
-}
-
-fn punycode_adapt(delta: i64, points: i64, first: bool) -> i32 {
-    let mut delta = if first { delta / 700 } else { delta / 2 };
-    delta += delta / points;
-    let mut k = 0_i64;
-    while delta > ((36 - 1) * 26) / 2 {
-        delta /= 36 - 1;
-        k += 36;
-    }
-    let value = k + ((36 - 1 + 1) * delta) / (delta + 38);
-    i32::try_from(value).unwrap_or(0)
-}
-
-pub fn punycode_decode(input: &[u8], out: &mut [u8]) -> Option<usize> {
-    let mut points = [0_u32; 128];
-    let mut count = 0_usize;
-    let (basic, encoded) = input.iter().rposition(|&byte| byte == b'_').map_or_else(
-        || (&[][..], input),
-        |index| (&input[..index], &input[index + 1..]),
-    );
-    for &byte in basic {
-        if byte > 0x7f || count >= points.len() {
-            return None;
-        }
-        points[count] = u32::from(byte);
-        count += 1;
-    }
-    let mut n = 128_u32;
-    let mut i = 0_i64;
-    let mut bias = 72_i32;
-    let mut position = 0_usize;
-    while position < encoded.len() {
-        let old = i;
-        let mut weight = 1_i64;
-        let mut k = 36_i64;
-        loop {
-            let byte = *encoded.get(position)?;
-            position += 1;
-            let digit = i64::from(punycode_digit(byte)?);
-            i = i.checked_add(digit.checked_mul(weight)?)?;
-            let bias64 = i64::from(bias);
-            let t = if k <= bias64 {
-                1
-            } else if k >= bias64 + 26 {
-                26
-            } else {
-                k - bias64
-            };
-            if digit < t {
-                break;
-            }
-            weight = weight.checked_mul(36 - t)?;
-            k += 36;
-        }
-        let points_now = i64::try_from(count).ok()?.checked_add(1)?;
-        bias = punycode_adapt(i - old, points_now, old == 0);
-        let quotient = u32::try_from(i / points_now).ok()?;
-        n = n.checked_add(quotient)?;
-        i %= points_now;
-        if n < 0x80 || count >= points.len() {
-            return None;
-        }
-        let at = usize::try_from(i).ok()?;
-        if at > count {
-            return None;
-        }
-        points.copy_within(at..count, at + 1);
-        points[at] = n;
-        count += 1;
-        i += 1;
-    }
-    let mut len = 0_usize;
-    for point in &points[..count] {
-        let mut point = *point;
-        if (0xD800..0xD880).contains(&point) {
-            point -= 0xD800;
-        }
-        let ch = char::from_u32(point)?;
+    for &point in points.iter() {
+        let point = match point {
+            0xD800..0xD880 => point - 0xD800,
+            _ => point,
+        };
         let mut buf = [0_u8; 4];
-        let text = ch.encode_utf8(&mut buf);
-        let end = len.checked_add(text.len())?;
-        if end > out.len() {
-            return None;
-        }
-        out[len..end].copy_from_slice(text.as_bytes());
-        len = end;
+        text.extend_from_slice(char::from_u32(point)?.encode_utf8(&mut buf).as_bytes());
     }
-    Some(len)
+    Some(())
 }
 
 /// Builtin type names (`B` + kind) that carry no extra payload.

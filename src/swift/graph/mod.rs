@@ -290,6 +290,15 @@ pub struct Scratch {
     pub(super) params: Vec<Param>,
     /// What each node costs to print.
     envelopes: Vec<Envelope>,
+    name: NameBuffer,
+}
+
+/// Where a name that is not in the input as it is gets put together.
+#[derive(Debug, Default)]
+pub struct NameBuffer {
+    pub(super) text: Vec<u8>,
+    /// The code points of a Punycode name.
+    pub(super) points: Vec<u32>,
 }
 
 impl Room for Scratch {
@@ -302,6 +311,8 @@ impl Room for Scratch {
             .max(self.entries.capacity())
             .max(self.params.capacity())
             .max(self.envelopes.capacity())
+            .max(self.name.text.capacity())
+            .max(self.name.points.capacity())
     }
 }
 
@@ -726,6 +737,18 @@ impl<'a> Context<'a> {
     /// Forget every substitution.
     pub(super) fn clear_subs(&mut self) {
         self.loan.scratch.subs.clear();
+    }
+
+    /// Borrow the empty name buffer, until [`Self::give_name`].
+    pub(super) fn take_name(&mut self) -> NameBuffer {
+        let mut name = core::mem::take(&mut self.loan.scratch.name);
+        name.text.clear();
+        name
+    }
+
+    /// Keep the memory of the name buffer for the next name.
+    pub(super) fn give_name(&mut self, name: NameBuffer) {
+        self.loan.scratch.name = name;
     }
 
     /// Remember a word by its place in the input.

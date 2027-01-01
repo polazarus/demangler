@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Results that you keep from one `Demangler` take a third to almost half less memory.
 
+### Fixed
+
+- Swift names with long non-ASCII identifiers, or ones put together from long words, are no
+  longer rejected.
+
 ## [0.6.2] - 2026-12-30
 
 Fixes completion in fish. The library is the same as in 0.6.0.
