@@ -33,6 +33,66 @@ fn print_envelope_counts_shared_references() {
     );
 }
 
+/// The charge of each kind has room for a separator too: in a long list of the shortest
+/// nodes, nothing else can make up for one byte that is not counted.
+#[test]
+fn print_bytes_cover_long_lists() {
+    for (start, item, end) in [
+        ("_RMC0WaO", "N", "E"),
+        ("_RMC0WaO", "Rh1_h2_", "E"),
+        ("_RMC0T", "TuE", "E"),
+        ("_RMC0T", "TE", "E"),
+        ("_RMC0T", "Su", "E"),
+        ("_RMC0T", "Aup", "E"),
+        ("_RMC0T", "Ou", "E"),
+        ("_RMC0T", "Pu", "E"),
+        ("_RMC0T", "Qu", "E"),
+        ("_RMC0T", "QL_u", "E"),
+        ("_RMC0T", "WuN", "E"),
+        ("_RMC0T", "wu", "E"),
+        ("_RMC0T", "FUKCEu", "E"),
+        ("_RMC0T", "FUKCEh", "E"),
+        ("_RMC0T", "DEL_", "E"),
+        ("_RMC0T", "DC0EL_", "E"),
+        ("_RMC0T", "MC0u", "E"),
+        ("_RMC0T", "YuC0", "E"),
+        ("_RMC0T", "Cszzzzzzzzz_0", "E"),
+        ("_RMC0T", "NCC0szzzzzzzzz_0", "E"),
+        ("_RMC0T", "IC0E", "E"),
+        ("_RMC0DC0", "p0u", "EL_"),
+        ("_RMC0DC0", "p0Kb0_", "EL_"),
+        ("_RMC0D", "C0", "EL_"),
+        ("_RMC0D", "C0p0u", "EL_"),
+        ("_RIC0", "L_", "E"),
+        ("_RIC0", "Kp", "E"),
+        ("_RIC0", "Kb0_", "E"),
+        ("_RIC0", "Kan0_", "E"),
+        ("_RIC0", "Ke_", "E"),
+        ("_RIC0", "KRe_", "E"),
+        ("_RIC0", "KQp", "E"),
+        ("_RIC0", "KAE", "E"),
+        ("_RIC0", "KTE", "E"),
+        ("_RIC0", "KTpE", "E"),
+        ("_RIC0", "KVC0U", "E"),
+        ("_RIC0", "KVC0TE", "E"),
+        ("_RIC0", "KVC0SE", "E"),
+        ("_RIC0KVC0S", "0p", "EE"),
+    ] {
+        let symbol = alloc::format!("{start}{}{end}", item.repeat(100));
+        let Ok(ast) = parse_pooled(symbol.as_bytes(), crate::Budget::new(), None) else {
+            panic!("{start}{item}..{end}: rejected");
+        };
+        for text in [alloc::format!("{ast}"), alloc::format!("{ast:#}")] {
+            assert!(
+                text.len() <= ast.envelope().bytes,
+                "{start}{item}..{end}: {} bytes rendered, envelope {}",
+                text.len(),
+                ast.envelope().bytes
+            );
+        }
+    }
+}
+
 /// The byte counter is an upper bound: rendering a parser-built tree never
 /// writes more than its root's charge.
 #[test]
@@ -48,6 +108,8 @@ fn print_bytes_cover_rendered_bytes() {
         // Binders, and lifetimes past `'z`.
         "_RMC0FG_Eu",
         "_RMC0FGzz_Eu",
+        // A long list of alternatives.
+        "_RYWaONNNNNNNNNNNNNEC1bCs_1a",
         // A literal of control characters.
         "_RIC0Ke01010101010101010101010101010101_E",
     ] {

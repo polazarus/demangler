@@ -517,51 +517,45 @@ const BINDER_LIFETIME_BYTES: usize = 12;
 
 const _: () = assert!(crate::budget::HARD_EXPANSION_BYTES / BINDER_LIFETIME_BYTES < 100_000_000);
 
-/// Fixed rendered bytes charged for one node's own syntax.
+/// Rendered bytes of the longest separator in a list: ` | ` or ` + `.
+const SEPARATOR_BYTES: usize = 3;
+
+/// Fixed rendered bytes charged for one node's own syntax and the separator before it.
 ///
-/// Every value is an upper bound on what the printer writes for that kind
-/// beyond the node's text and children. The longest single-node literal is
-/// `::{closure:#<disambiguator>}` (35 bytes with a 20-digit disambiguator) and
-/// the longest separator is ` + ` (3 bytes); every kind is charged at least
-/// that separator, so a node's separators are covered by its children's
-/// charges.
-#[expect(clippy::match_same_arms, reason = "one charge per node kind")]
+/// Every value is an upper bound on what the printer writes for that kind beyond the
+/// node's text and children, in its longest form.
 const fn syntax_bytes(kind: Kind) -> usize {
-    match kind {
+    let own = match kind {
         // `[` + 16 hex digits + `]`.
         Kind::CrateRoot => 18,
-        // `::` + `::{closure:` + `:` + `#` + 20 digits + `}`.
-        Kind::Nested => 35,
-        // `<` + ` as ` + `>`.
-        Kind::Impl => 6,
-        // `::` + `<` + `>`.
-        Kind::GenericArgs => 4,
-        // `[` + `; ` + `]`.
-        Kind::Array => 4,
-        // `*` + `mut `/`const `.
-        Kind::RawPtr => 7,
-        // `&` + `mut ` + ` `.
-        Kind::Ref => 6,
-        // `'` + `_` + 20 digits.
+        // `::{closure:` + `#` + 20 digits + `}`.
+        Kind::Nested => 33,
+        // `<` + ` as ` + `>`, or `&` + ` ` + `mut `.
+        Kind::Impl | Kind::Ref => 6,
+        // `::<` + `>`, `[` + `; ` + `]`, `dyn ` or ` is `.
+        Kind::GenericArgs | Kind::Array | Kind::Dyn | Kind::PatternType => 4,
+        // `*const `, or `{` + ` { ` + ` }` + `}` and `{&mut ` + `}` of a value.
+        Kind::RawPtr | Kind::ConstValue => 7,
+        // `'_` + 20 digits.
         Kind::Lifetime => 22,
         // `unsafe ` + `extern "` + `" ` + `fn(` + `)` + ` -> `.
         Kind::Fn => 25,
-        // `dyn `.
-        Kind::Dyn => 4,
-        // `<` + `>` + `, `.
-        Kind::DynTrait => 4,
         // `#[rustc_splat] `.
         Kind::Splat => 15,
-        // `..=` / `!null` / ` | `.
+        // `!null`.
         Kind::Pattern => 5,
-        // `{` + `}` plus `false`, `*`, quotes and ` { ` + ` } `.
-        Kind::ConstValue => 6,
-        // `(` + `,` + `)`, `[` + `]` and `::` separators.
-        Kind::Tuple | Kind::Slice | Kind::LegacyPath => 3,
-        // `::` + `::{closure:` above; every remaining kind only separates its
-        // children or prints nothing.
-        _ => 3,
-    }
+        // `(` + `,)` or ` = `.
+        Kind::Tuple | Kind::DynAssocBinding => 3,
+        // `[` + `]`, `<` + `>` or `: `.
+        Kind::Slice | Kind::DynTrait | Kind::AdtField => 2,
+        Kind::InstantiatingCrate
+        | Kind::Ident
+        | Kind::BasicType
+        | Kind::Const
+        | Kind::LegacyPath
+        | Kind::LegacyElement => 0,
+    };
+    SEPARATOR_BYTES + own
 }
 
 /// Rendered bytes a `for<...>` binder of `bound` lifetimes writes.

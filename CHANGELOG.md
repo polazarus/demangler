@@ -13,7 +13,7 @@ names. Includes the speed and memory gains of 0.6.3, which was not published.
 ### Fixed
 
 - A crafted Rust v0 name could parse and then panic in `to_string()`. It is now rejected.
-- Rust v0 names with many lifetimes or control characters no longer print more than
+- Rust v0 names with many lifetimes, patterns or control characters no longer print more than
   `expansion_bytes`, and some malformed names are now rejected.
 - Some crafted Microsoft C++ names also panicked in `to_string()`. They now print or are rejected.
 - Microsoft C++ function types show `noexcept`, and `__unaligned` and `__restrict` are written
