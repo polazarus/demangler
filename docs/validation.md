@@ -54,6 +54,10 @@ to print, and never print more than `expansion_bytes`, or 32 times its length wh
 budget does not apply. Rust names are also compared with `rustc-demangle`, and at most
 one legacy C++ dialect may take a name. A finding becomes a unit test of its backend.
 
+The `Fuzz` workflow runs each target for 20 minutes twice a week, or for a chosen time when
+started by hand, and keeps its corpus between runs. A failed run has the input as an
+artifact: `cargo +nightly fuzz fmt <target> <file>` shows it, and `fuzz run` replays it.
+
 ## Scheme and language selection
 
 `Scheme` names the exact grammar/encoding and `Language` groups the schemes of
